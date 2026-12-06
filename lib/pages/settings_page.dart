@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 import '../services/app_skin.dart';
 import '../services/app_theme.dart';
 import '../services/audio_preferences.dart';
+import '../services/proxy_settings.dart';
 import '../services/native_player.dart';
 import '../services/player_enhance.dart';
 import '../services/builtin_core_mode.dart';
@@ -42,6 +43,7 @@ import 'hongguo_route_status_page.dart';
 import 'library_backup_page.dart';
 import 'onekey_py_page.dart';
 import 'parse_center_page.dart';
+import 'proxy_settings_page.dart';
 import 'settings_category_page.dart';
 import 'source_management_page.dart';
 import 'system_tts_settings_page.dart';
@@ -60,6 +62,9 @@ class SettingsPage extends StatelessWidget {
     // 开关读的是 ValueNotifier：先把持久化的值读出来，读到后自动重绘。
     unawaited(BookOpenPreferences.instance.load());
     unawaited(LiveSettingsStore.instance.load());
+    // 内置代理不在设置首页 build 里触发 load：出口应用已在启动时
+    // 由 main 统一做，进代理设置页时再读；首页行只读状态标签，
+    // 避免每次重建都去读系统代理（还会在测试里留悬挂计时器）。
     final categories = <SettingsCategory>[
       SettingsCategory(
         icon: LucideIcons.palette,
@@ -307,6 +312,12 @@ class SettingsPage extends StatelessWidget {
           ),
           _clearHistItem(),
         ],
+      ),
+      SettingsCategory(
+        icon: LucideIcons.network,
+        title: '网络',
+        subtitle: '内置代理与出口设置',
+        items: [_proxyItem()],
       ),
       SettingsCategory(
         icon: LucideIcons.cpu,
@@ -1309,6 +1320,36 @@ class SettingsPage extends StatelessWidget {
 
   /// 总开关（默认开）：按搜索 / 详情 / 播放成功率学习站点健康度，
   /// 供搜索调度与选站弹窗状态点使用；关时不打点不排序。
+  /// 内置代理入口：尾部实时显示当前出口形态（直连／系统代理／
+  /// 手动代理），点进代理设置页细调。
+  SettingsItem _proxyItem() => SettingsItem(
+    icon: LucideIcons.network,
+    title: '内置代理',
+    subtitle: '手动代理、系统代理与直连的出口设置',
+    trailingBuilder: (context) => ValueListenableBuilder<String>(
+      valueListenable: ProxySettingsStore.instance.statusLabel,
+      builder: (context, value, _) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            value,
+            style: const TextStyle(fontSize: 13, color: moyiMutedOnDark),
+          ),
+          const SizedBox(width: 4),
+          const Icon(
+            LucideIcons.chevron_right,
+            size: 18,
+            color: moyiMutedOnDark,
+          ),
+        ],
+      ),
+    ),
+    onTap: (context, _) => Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const ProxySettingsPage()),
+    ),
+  );
+
   SettingsItem _siteHealthEnabledItem() => SettingsItem(
     icon: LucideIcons.activity,
     title: '站点健康排序',

@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+import '../../services/egress_http.dart';
 import '../../services/file_text_picker.dart';
 import 'haikuo_clipboard.dart';
 import 'haikuo_codec.dart';
@@ -238,6 +239,27 @@ class _HaikuoRunnerPageState extends State<HaikuoRunnerPage>
   // 代理请求共用一个 HttpClient：连接复用（keep-alive），反复取数
   // 不再每次重建 TCP+TLS；页面关闭时才关掉。
   HttpClient? _httpClient;
+
+  /// 共用客户端的上次出口代数：内置代理出口变更（代数 +1）后，
+  /// 下次取数按新出口重建，不吃旧出口的连接。
+  int _httpClientGeneration = -1;
+
+  /// 取数共用客户端：统一经 Dart 出口工厂造（带当前出口的
+  /// findProxy），出口变更后按代重建；超时口径与原先一致。
+  HttpClient get _egressHttpClient {
+    final generation = EgressHttp.generation;
+    final existing = _httpClient;
+    if (existing != null && _httpClientGeneration == generation) {
+      return existing;
+    }
+    existing?.close();
+    final created = EgressHttp.createHttpClient()
+      ..connectionTimeout = const Duration(seconds: 20)
+      ..idleTimeout = const Duration(seconds: 15);
+    _httpClient = created;
+    _httpClientGeneration = generation;
+    return created;
+  }
   // 规则库（跨规则取页/收藏/历史/导入用，默认自给自足）。
   final HaikuoStore _store = HaikuoStore();
   // 初始搜索/详情只触发一次（页面加载完成时）。
@@ -820,9 +842,7 @@ class _HaikuoRunnerPageState extends State<HaikuoRunnerPage>
     if (fileName.isEmpty) fileName = 'download';
     fileName = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
     try {
-      final client = _httpClient ??= HttpClient()
-        ..connectionTimeout = const Duration(seconds: 20)
-        ..idleTimeout = const Duration(seconds: 15);
+      final client = _egressHttpClient;
       final req = await client.getUrl(uri);
       final resp = await req.close().timeout(const Duration(seconds: 60));
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
@@ -862,9 +882,7 @@ class _HaikuoRunnerPageState extends State<HaikuoRunnerPage>
     if (fileName.isEmpty) fileName = 'image';
     fileName = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
     try {
-      final client = _httpClient ??= HttpClient()
-        ..connectionTimeout = const Duration(seconds: 20)
-        ..idleTimeout = const Duration(seconds: 15);
+      final client = _egressHttpClient;
       final req = await client.getUrl(uri);
       final resp = await req.close().timeout(const Duration(seconds: 60));
       if (resp.statusCode < 200 || resp.statusCode >= 300) return false;
@@ -2206,9 +2224,7 @@ class _HaikuoRunnerPageState extends State<HaikuoRunnerPage>
         final jarCookie = _cookieJar.headerFor(uri.host);
         if (jarCookie.isNotEmpty) merged['Cookie'] = jarCookie;
       }
-      final client = _httpClient ??= HttpClient()
-        ..connectionTimeout = const Duration(seconds: 20)
-        ..idleTimeout = const Duration(seconds: 15);
+      final client = _egressHttpClient;
       final req = await client.getUrl(uri).timeout(const Duration(seconds: 30));
       merged.forEach((key, value) {
         if (value.isEmpty) return;
@@ -3408,14 +3424,14 @@ class _HaikuoRunnerPageState extends State<HaikuoRunnerPage>
   }) async {
     // 共用客户端：同一主机的连接复用，不再每次取数都重建 TCP+TLS。
     // UA 走下面逐请求的头设置，不再写客户端默认值（多请求会互相串）。
-    final client = _httpClient ??= HttpClient()
-      ..connectionTimeout = const Duration(seconds: 20)
-      ..idleTimeout = const Duration(seconds: 15);
-    // 规则 proxy 字段（规则作者配置）优先于默认直连。
+    final client = _egressHttpClient;
+    // 规则 proxy 字段（规则作者配置）优先于 App 出口设置；没写规则
+    // 代理时回到出口工厂的当前口径（每次都明确赋值，避免上一个
+    // 规则的代理串到下一个规则的请求上）。
     final proxy = _ruleProxy;
-    if (proxy != null) {
-      client.findProxy = (_) => 'PROXY $proxy';
-    }
+    client.findProxy = proxy != null
+        ? (_) => 'PROXY $proxy'
+        : EgressHttp.findProxyCallback();
     // 只要响应头且是 GET：发 HEAD，省得拉正文。
     final effectiveMethod = onlyHeaders && method == 'GET' ? 'HEAD' : method;
     final req = await client.openUrl(effectiveMethod, uri).timeout(timeout);

@@ -19,9 +19,10 @@ import 'platform_channel.dart';
 /// - 无代理时显式传空串清掉，核心回直连。不能“读不到就不管”：用户关掉
 ///   VPN 后核心里可能还留着旧代理，再请求就会走一个已经不存在的代理而
 ///   失败，所以每次应用都要明确表态。
-/// 手动代理设置同理：清空手动代理时也要调一次空串清掉，不要只删本地存储
-/// （见 [clearEgressProxy]，供将来的手动代理设置页调用；树里目前还没有
-/// 手动代理设置入口，所以这里只留方法、不另起设置页）。
+/// 手动代理设置同理：清空手动代理时也要调一次空串清掉，不要只删本地存储。
+/// 手动设置与优先级裁决在 [ProxySettingsStore]（proxy_settings.dart），
+/// 它裁决出的最终出口统一经 [applyEgressUrl] 下发；本类只管系统代理
+/// 这一来源与核心/jar 两路的下发动作。
 ///
 /// FRB 绑定：[_setEgressProxy] 调 Rust 侧 `set_egress_proxy`
 /// （rust/src/api/mod.rs）生成的顶层包装 `setEgressProxy`
@@ -75,8 +76,16 @@ class SystemProxyService {
   /// 同一份代理也会交给 jar 侧（见 [_setJarProxy]），返回值只反映核心那一路。
   static Future<bool> applyEgressProxy() async {
     final proxyUrl = await getProxyUrl();
-    final coreOk = await _setEgressProxy(proxyUrl ?? '');
-    await _setJarProxy(proxyUrl ?? '');
+    return applyEgressUrl(proxyUrl ?? '');
+  }
+
+  /// 把一份明确的出口 URL 下发核心＋jar（空串＝清掉回直连）。
+  /// 供 [ProxySettingsStore] 按「手动＞系统＞直连」的优先级裁决后
+  /// 统一表态：不管最终落到哪一层，都经这里明确下发一次，不许只改
+  /// 本地存储让核心留旧代理。成功返回 true；失败返回 false，不抛错。
+  static Future<bool> applyEgressUrl(String proxyUrl) async {
+    final coreOk = await _setEgressProxy(proxyUrl);
+    await _setJarProxy(proxyUrl);
     return coreOk;
   }
 
