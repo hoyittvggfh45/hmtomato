@@ -17,6 +17,12 @@ enum PlayerTrackSection { all, audio, video, subtitles }
 /// 打开时向宿主实时枚举轨道，点选即切、切完重新枚举刷新选中态；
 /// 字幕首条恒「关闭字幕」。枚举不到任何轨道时明说「当前视频没有
 /// 可选轨道」，不给假入口。
+///
+/// 字幕弹层打开即自动搜挂在线字幕（1280 批）：此前弹层只在点
+/// 「搜索字幕」时才搜，打开时状态区空白、结果区空白，用户只能
+/// 看到宿主轨的「字幕 ✓」却没有任何字幕内容。自动搜挂只在
+/// [subtitleService] 未挂载时触发，已挂载不重搜不顶掉手动选择；
+/// 关键词为空时不发空请求，给明确空态。
 Future<void> showPlayerTrackPicker({
   required BuildContext context,
   required NativePlayer player,
@@ -24,6 +30,9 @@ Future<void> showPlayerTrackPicker({
 
   /// 当前影片名（在线字幕按片名/番号搜索的预填词）。
   String seriesTitle = '',
+
+  /// 在线字幕服务（仅测试注入假服务用；生产默认新建）。
+  OnlineSubtitleService? subtitleService,
 }) {
   final title = switch (section) {
     PlayerTrackSection.all => '音轨与字幕',
@@ -39,6 +48,7 @@ Future<void> showPlayerTrackPicker({
         player: player,
         section: section,
         seriesTitle: seriesTitle,
+        subtitleService: subtitleService,
       ),
     ],
   );
@@ -49,11 +59,13 @@ class _TrackPickerBody extends StatefulWidget {
     required this.player,
     required this.section,
     this.seriesTitle = '',
+    this.subtitleService,
   });
 
   final NativePlayer player;
   final PlayerTrackSection section;
   final String seriesTitle;
+  final OnlineSubtitleService? subtitleService;
 
   @override
   State<_TrackPickerBody> createState() => _TrackPickerBodyState();
@@ -155,7 +167,10 @@ class _TrackPickerBodyState extends State<_TrackPickerBody> {
           for (final entry in subtitleMenu)
             _TrackRow(entry: entry, onTap: () => _pickSubtitle(entry)),
           const _SectionTitle('在线字幕'),
-          _OnlineSubtitleBlock(seriesTitle: widget.seriesTitle),
+          _OnlineSubtitleBlock(
+            seriesTitle: widget.seriesTitle,
+            service: widget.subtitleService,
+          ),
         ],
       ],
     );
@@ -204,23 +219,58 @@ class _TrackRow extends StatelessWidget {
 /// 在线字幕块（字幕批）：按片名/番号搜字幕库/射手网/Subhd，
 /// 点选下载解压挂载；本地文件导入兜底；已挂载时给开关/延迟/
 /// 字号微调与卸载。
+///
+/// 1280 批：打开弹层即自动搜挂（此前只在点「搜索字幕」时才搜，
+/// 打开时状态区与结果区全空白）。弹层打开是用户明确要字幕的
+/// 意图，与后台自动挂载（AutoSubtitle，受 `auto_subtitle_enabled`
+/// 开关与本会话只试一次限制）不同路：这里每次打开都重搜一次，
+/// 是详情预取失败后的重试点；有匹配结果默认挂最佳一条并打开
+/// 字幕显示（与选轨点选即开显示同口径）。
 class _OnlineSubtitleBlock extends StatefulWidget {
-  const _OnlineSubtitleBlock({required this.seriesTitle});
+  const _OnlineSubtitleBlock({required this.seriesTitle, this.service});
 
   final String seriesTitle;
+
+  /// 仅测试注入假服务用；生产默认新建 [OnlineSubtitleService]。
+  final OnlineSubtitleService? service;
 
   @override
   State<_OnlineSubtitleBlock> createState() => _OnlineSubtitleBlockState();
 }
 
 class _OnlineSubtitleBlockState extends State<_OnlineSubtitleBlock> {
-  final _service = OnlineSubtitleService();
+  late final OnlineSubtitleService _service =
+      widget.service ?? OnlineSubtitleService();
   late final TextEditingController _keyword = TextEditingController(
     text: widget.seriesTitle,
   );
   bool _busy = false;
   String _status = '';
+
+  /// 是否已完成至少一次搜索（区分「还没搜」与「搜过但无结果」，
+  /// 无结果时给明确空态而不是空白）。
+  bool _searched = false;
+
+  /// 本次打开是否已尝试自动挂载（只试一次；用户卸载后不再
+  /// 自动重挂回来，手动点选仍可用）。
+  bool _autoMountTried = false;
   List<OnlineSubtitle> _results = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    // 打开即自动搜：已挂同片不重搜；关键词为空不发空请求，
+    // 直接给明确空态。首帧后再搜，避免 initState 内 setState。
+    if (mountedSubtitle.value != null) return;
+    if (AutoSubtitle.keywordForTitle(widget.seriesTitle).isEmpty) {
+      _status = '无片名，请输入片名或番号搜索在线字幕';
+      return;
+    }
+    _status = '正在搜索在线字幕…';
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _search(autoMount: true);
+    });
+  }
 
   @override
   void dispose() {
@@ -228,9 +278,10 @@ class _OnlineSubtitleBlockState extends State<_OnlineSubtitleBlock> {
     super.dispose();
   }
 
-  Future<void> _search() async {
+  Future<void> _search({bool autoMount = false}) async {
     setState(() {
       _busy = true;
+      _searched = true;
       _status = '搜索中…';
     });
     try {
@@ -238,8 +289,28 @@ class _OnlineSubtitleBlockState extends State<_OnlineSubtitleBlock> {
       if (!mounted) return;
       setState(() {
         _results = results;
-        _status = results.isEmpty ? '三站都没搜到，换个关键词试试' : '共 ${results.length} 条';
+        _status = results.isEmpty
+            ? '暂无在线字幕：三站都没搜到，换个关键词试试'
+            : '共 ${results.length} 条';
       });
+      // 自动挂载：有匹配结果且尚未挂载时，默认挂最佳一条并
+      // 打开字幕显示；失败则留结果列表给用户手动点选。
+      if (autoMount &&
+          !_autoMountTried &&
+          results.isNotEmpty &&
+          mountedSubtitle.value == null) {
+        _autoMountTried = true;
+        final best = AutoSubtitle.pickBest(
+          results,
+          AutoSubtitle.keywordForTitle(_keyword.text),
+        );
+        if (best != null) {
+          await _download(best, autoMount: true);
+          if (mounted && mountedSubtitle.value == null) {
+            setState(() => _status = '自动挂载失败，请手动点选一条字幕');
+          }
+        }
+      }
     } catch (e) {
       if (mounted) setState(() => _status = '搜索失败：$e');
     } finally {
@@ -263,7 +334,7 @@ class _OnlineSubtitleBlockState extends State<_OnlineSubtitleBlock> {
     _recordSnapshot(next);
   }
 
-  Future<void> _download(OnlineSubtitle sub) async {
+  Future<void> _download(OnlineSubtitle sub, {bool autoMount = false}) async {
     setState(() {
       _busy = true;
       _status = '下载 ${sub.site.label} 字幕…';
@@ -272,6 +343,11 @@ class _OnlineSubtitleBlockState extends State<_OnlineSubtitleBlock> {
       final mountedSub = await _service.download(sub);
       mountedSubtitle.value = mountedSub;
       _recordSnapshot(mountedSub);
+      if (autoMount) {
+        // 自动挂载默认开显示：与选轨点选即开显示同口径，否则
+        // 挂上了也可能因显示开关处于关而不见字幕。
+        unawaited(PlayerMenuPreferences.setSubtitleVisible(true));
+      }
       if (mounted) {
         setState(() => _status = '已挂载：${mountedSub.name}');
       }
@@ -374,10 +450,15 @@ class _OnlineSubtitleBlockState extends State<_OnlineSubtitleBlock> {
               ),
             ],
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
+                  // 长标题换行显示（此前单行，JQJ-019 这类长标题
+                  // 在框里被截断，只能看到前半截）。
                   child: TextField(
                     controller: _keyword,
+                    minLines: 1,
+                    maxLines: 3,
                     decoration: const InputDecoration(
                       hintText: '片名 / 番号',
                       isDense: true,
@@ -402,6 +483,16 @@ class _OnlineSubtitleBlockState extends State<_OnlineSubtitleBlock> {
                   _status,
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
+              ),
+            // 明确空态：搜过但无结果且未挂载时，不留空白区，
+            // 直接告诉用户下一步（换关键词 / 本地导入）。
+            if (_searched &&
+                _results.isEmpty &&
+                !_busy &&
+                mounted == null)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 4),
+                child: Text('可修改上方关键词再搜，或点本地导入'),
               ),
             for (final sub in _results)
               ListTile(
