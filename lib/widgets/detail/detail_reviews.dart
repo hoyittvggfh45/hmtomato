@@ -4,9 +4,11 @@ import 'package:flutter/material.dart';
 import '../../models/book_comment.dart';
 import '../../models/book_detail.dart';
 import '../../services/poster_cache.dart';
+import '../author_liked_badge.dart';
 import '../copyable_text.dart';
 import '../home/home_design.dart';
 import '../home/home_shelf.dart';
+import 'detail_comment_tile.dart';
 import 'detail_states.dart';
 
 export 'detail_comment_tile.dart' show DetailCommentTile, ReviewReplyLoader;
@@ -112,6 +114,10 @@ class _PreviewReview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 服务端折叠的书评不画四行摘要，改走完整评论 tile。
+    // sync18: upstream eee4a132 (PR #642)。
+    if (comment.collapsedByServer) return DetailCommentTile(comment: comment);
+
     final palette = HomePalette.of(context);
     final score = comment.score;
     final scoreLabel = score == score.roundToDouble()
@@ -138,6 +144,14 @@ class _PreviewReview extends StatelessWidget {
                   ),
                 ),
               ),
+              // sync18: upstream d4e977a2 (PR #616 follow-up)。
+              if (comment.authorLiked) ...[
+                const SizedBox(width: 6),
+                AuthorLikedBadge(
+                  key: ValueKey('detail_preview_author_liked_${comment.id}'),
+                  mutedColor: palette.muted,
+                ),
+              ],
               if (comment.score > 0) ...[
                 const SizedBox(width: 8),
                 Text(

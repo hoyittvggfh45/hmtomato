@@ -1488,6 +1488,77 @@ class ApiClient {
     }
   }
 
+  /// 批量剧集详情：一次最多 [batchSize] 个 id（官方极限流一屏 5 部）。
+  ///
+  /// 上游 `POST /novel/player/multi_video_detail/v1/`，由核心
+  /// `/api/v1/series/batch` 转发；响应 `data.<series_id>.video_data` 与单条详情
+  /// 同构。注意**每一项只带 `video_data`**：`video_relate_book`（原著书卡）与
+  /// `comment_cnt`（播放页评论入口）不在其中。所以批量结果只是「列表级」——
+  /// 播放页 band、详情页这些需要完整字段的地方仍走 [seriesDetail]。
+  ///
+  /// 整批失败或个别 id 缺失时逐条回落单条接口；返回的 map 只包含真拿到数据的 id。
+  ///
+  /// sync18: ported from upstream ch6vip/fqapp fb6ef159 (PR #653); adapted —
+  /// hmtomato 的 [SeriesDetail.fromPayload] 不取 `requestedSeriesId` 具名参数，
+  /// seriesId 由条目内 `series_id_str`/`series_id` 推导。
+  Future<Map<String, SeriesDetail>> seriesDetailBatch(
+    Iterable<String> seriesIds, {
+    int batchSize = 5,
+  }) async {
+    final ids = <String>[];
+    for (final raw in seriesIds) {
+      final id = raw.trim();
+      if (id.isNotEmpty && !ids.contains(id)) ids.add(id);
+    }
+    final out = <String, SeriesDetail>{};
+    final step = batchSize < 1 ? 1 : batchSize;
+    for (var start = 0; start < ids.length; start += step) {
+      final end = (start + step) > ids.length ? ids.length : start + step;
+      out.addAll(await _seriesDetailBatchChunk(ids.sublist(start, end)));
+    }
+    return out;
+  }
+
+  Future<Map<String, SeriesDetail>> _seriesDetailBatchChunk(
+    List<String> ids,
+  ) async {
+    var parsed = <String, SeriesDetail>{};
+    try {
+      final response = await _get(
+        _url('/api/v1/series/batch', {'series_ids': ids.join(',')}),
+      );
+      final status = response.statusCode;
+      final bytes = response.bodyBytes;
+      parsed = await Isolate.run(() {
+        final payload = _decodeEnvelope(status, bytes);
+        final data = payload['data'];
+        if (data is! Map) return <String, SeriesDetail>{};
+        final batch = <String, SeriesDetail>{};
+        for (final id in ids) {
+          final entry = data[id];
+          if (entry is! Map) continue;
+          final detail = SeriesDetail.fromPayload({
+            'code': 0,
+            'data': entry,
+          });
+          if (!detail.isEmpty) batch[id] = detail;
+        }
+        return batch;
+      });
+    } on Exception {
+      parsed = <String, SeriesDetail>{};
+    }
+    final missing = ids.where((id) => !parsed.containsKey(id));
+    if (missing.isEmpty) return parsed;
+    // 缺项回落单条：批量口改字段、掉了一个 id、或者整批失败都走这里。
+    final out = Map<String, SeriesDetail>.from(parsed);
+    for (final id in missing) {
+      final single = await seriesDetail(id);
+      if (!single.isEmpty) out[id] = single;
+    }
+    return out;
+  }
+
   Future<List<RelatedSeries>> relatedSeries(String seriesId) async {
     final response = await _get(
       _url('/api/v1/series/${Uri.encodeComponent(seriesId)}/related', {}),

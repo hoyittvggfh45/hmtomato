@@ -33,6 +33,7 @@ import '../services/playback_format.dart';
 import '../services/player_history.dart';
 import '../services/player_style_config.dart';
 import '../services/screen_awake.dart';
+import '../services/series_detail_cache.dart';
 import '../services/shelf_store.dart';
 import '../services/short_series_font_scale.dart';
 import '../services/swipe_guide_store.dart';
@@ -1024,6 +1025,34 @@ class _DramaPageState extends ConsumerState<DramaPage>
           unawaited(_inline.prefetchNextDrama(items[next]));
         }
       }
+      // 一屏 5 部剧的详情一次批量取回（官方 `multi_video_detail/v1`，核心
+      // `/api/v1/series/batch`）。只有列表级字段，播放页 band 仍走单条。
+      // sync18: upstream fb6ef159 (PR #653)。
+      unawaited(
+        SeriesDetailCache.instance.warm(
+          _upcomingSeriesIds(items, _screenIndex),
+        ),
+      );
+    }
+  }
+
+  /// 当前屏及之后若干部剧的 series id，用于批量预热详情。
+  Iterable<String> _upcomingSeriesIds(
+    List<MediaItem> items,
+    int from, {
+    int count = 5,
+  }) sync* {
+    for (
+      var index = from;
+      index < items.length && index < from + count;
+      index++
+    ) {
+      final item = items[index];
+      if (!isVideoKind(item.kind)) continue;
+      // 混入卡不预热：它不是番茄剧，拿站方 id 去撞番茄批量口没有意义。
+      if (_isAdultMixItem(item)) continue;
+      final seriesId = item.seriesId;
+      yield (seriesId == null || seriesId.isEmpty) ? item.id : seriesId;
     }
   }
 

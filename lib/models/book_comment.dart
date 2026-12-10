@@ -24,6 +24,8 @@ class BookComment {
     this.userName = '',
     this.userAvatar = '',
     this.isAuthor = false,
+    this.authorLiked = false,
+    this.collapsedByServer = false,
     this.userId = '',
     this.groupId = '',
   });
@@ -43,6 +45,15 @@ class BookComment {
   final String userName;
   final String userAvatar;
   final bool isAuthor;
+
+  /// 书籍作者给这条评论点过赞：段评看 `user_action.author_digg_time`，
+  /// 书评看 `has_author_digg`。官方在昵称后挂一个「作者赞过」小标。
+  /// sync18: upstream 2f056695 (PR #616)。
+  final bool authorLiked;
+
+  /// 服务端折叠的评论（`comment_expand_status`）：详情页书评预览里不展开
+  /// 摘要，改走完整评论 tile。sync18: upstream 29ab2d3d (PR #642)。
+  final bool collapsedByServer;
   final String userId;
   final String groupId;
 
@@ -111,6 +122,8 @@ class BookComment {
       userName: _string(userMap['user_name']),
       userAvatar: _string(userMap['user_avatar']),
       isAuthor: userMap['is_author'] == true,
+      authorLiked: _authorLikedOf(raw),
+      collapsedByServer: _flag(raw['comment_expand_status']),
     );
   }
 }
@@ -259,10 +272,14 @@ BookComment? _paragraphComment(dynamic comment, dynamic stat) {
     userName: _string(baseMap['user_name']),
     userAvatar: _string(baseMap['user_avatar']),
     isAuthor: tagMap['is_author'] == true,
+    authorLiked: _authorLikedOf(comment),
     userId: _string(
       baseMap['user_id_str'] ?? baseMap['user_id'] ?? userMap['user_id'],
     ),
     groupId: _string(comment['group_id'] ?? commonMap['group_id']),
+    collapsedByServer: _flag(
+      comment['comment_expand_status'] ?? commonMap['comment_expand_status'],
+    ),
   );
 }
 
@@ -293,6 +310,29 @@ String formatCount(int value) {
   }
   final text = (value / 100000000).toStringAsFixed(1);
   return '${text.endsWith('.0') ? text.substring(0, text.length - 2) : text}亿';
+}
+
+/// 上游用布尔、数字与字符串三种形态表示开关：bool 直取，数字非零为真，
+/// 字符串按 `true`/`1`/非空（`false`/`0`/空串除外）判定。
+/// sync18: upstream 2f056695 (PR #616)；函数体按上游 compare 补丁还原。
+bool _flag(dynamic value) {
+  if (value == null) return false;
+  if (value is bool) return value;
+  if (value is num) return value != 0;
+  final text = '$value'.trim();
+  return text.isNotEmpty && text != '0' && text.toLowerCase() != 'false';
+}
+
+/// 作者是否赞过这条评论。
+///
+/// 段评只给 `user_action.author_digg_time`（点赞时间戳，0/缺省表示没点过），
+/// 书评列表给扁平字段 `has_author_digg`；两种都接受。
+/// sync18: upstream 2f056695 (PR #616)。
+bool _authorLikedOf(dynamic raw) {
+  if (raw is! Map) return false;
+  if (_flag(raw['has_author_digg'])) return true;
+  final action = raw['user_action'];
+  return action is Map && _flag(action['author_digg_time']);
 }
 
 /// Upstream timestamps are seconds; tolerate milliseconds as well.

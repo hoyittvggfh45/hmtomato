@@ -7,6 +7,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/book_comment.dart';
 import '../../models/comment_reply.dart';
 import '../../services/poster_cache.dart';
+import '../author_liked_badge.dart';
 import '../comment_images.dart';
 import '../copyable_text.dart';
 import '../home/home_design.dart';
@@ -38,8 +39,28 @@ class DetailCommentTile extends StatefulWidget {
 
 class _DetailCommentTileState extends State<DetailCommentTile> {
   CommentReplyPage? _replies;
+  bool _bodyExpanded = false;
   bool _loading = false;
   bool _failed = false;
+  int _replyRequest = 0;
+
+  @override
+  void didUpdateWidget(DetailCommentTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.comment.id != widget.comment.id ||
+        (!oldWidget.comment.collapsedByServer &&
+            widget.comment.collapsedByServer)) {
+      _bodyExpanded = false;
+      _resetReplies();
+    }
+  }
+
+  void _resetReplies() {
+    _replyRequest++;
+    _replies = null;
+    _loading = false;
+    _failed = false;
+  }
 
   /// Replies load on first tap: a review list is long, and most reviews are
   /// never expanded.
@@ -51,13 +72,14 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
     }
     final loader = widget.replyLoader;
     if (loader == null) return;
+    final request = ++_replyRequest;
     setState(() {
       _loading = true;
       _failed = false;
     });
     try {
       final page = await loader(widget.comment.id);
-      if (!mounted) return;
+      if (!mounted || request != _replyRequest) return;
       // 上游在错误命名空间里回的是 200 + 空列表 + total 0。这时把「回复」数改写成 0
       // 会让人以为这条书评没有回复，所以保留列表自带的计数，并按失败处理（可重试）。
       final emptyButClaimed = page.isEmpty && widget.comment.replyCount > 0;
@@ -67,7 +89,7 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
         _loading = false;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || request != _replyRequest) return;
       setState(() {
         _failed = true;
         _loading = false;
@@ -81,6 +103,9 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
     final comment = widget.comment;
     final time = comment.relativeTime();
     final readLabel = comment.readDurationLabel;
+    // 服务端折叠的评论默认只露头（昵称行），正文/图片/点赞回复行收起，
+    // 点「展开折叠评论」才展开。sync18: upstream 29ab2b3d (PR #642)。
+    final bodyVisible = !comment.collapsedByServer || _bodyExpanded;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: Column(
@@ -109,6 +134,16 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
                             ),
                           ),
                         ),
+                        // sync18: upstream d4e977a2 (PR #616 follow-up)。
+                        if (comment.authorLiked) ...[
+                          const SizedBox(width: 6),
+                          AuthorLikedBadge(
+                            key: ValueKey(
+                              'detail_author_liked_badge_${comment.id}',
+                            ),
+                            mutedColor: palette.muted,
+                          ),
+                        ],
                         if (comment.score > 0) ...[
                           const SizedBox(width: 8),
                           DetailStarRow(stars: comment.stars, size: 10),
@@ -131,15 +166,23 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
               ),
             ],
           ),
-          if (readLabel.isNotEmpty) ...[
+          if (comment.collapsedByServer)
+            TextButton(
+              onPressed: () => setState(() {
+                _bodyExpanded = !_bodyExpanded;
+                if (!_bodyExpanded) _resetReplies();
+              }),
+              child: Text(bodyVisible ? '收起评论' : '展开折叠评论'),
+            ),
+          if (bodyVisible && readLabel.isNotEmpty) ...[
             const SizedBox(height: 6),
             Text(
               readLabel,
               style: TextStyle(color: palette.muted, fontSize: 11, height: 1.3),
             ),
           ],
-          const SizedBox(height: 6),
-          if (comment.text.isNotEmpty)
+          if (bodyVisible) const SizedBox(height: 6),
+          if (bodyVisible && comment.text.isNotEmpty)
             // #477：书评正文可长按选中复制。
             CopyableText(
               comment.text,
@@ -154,11 +197,12 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
                 height: 1.65,
               ),
             ),
-          if (comment.imageUrls.isNotEmpty) ...[
+          if (bodyVisible && comment.imageUrls.isNotEmpty) ...[
             if (comment.text.isNotEmpty) const SizedBox(height: 8),
             CommentImages(imageUrls: comment.imageUrls),
           ],
-          if (comment.diggCount > 0 || comment.replyCount > 0) ...[
+          if (bodyVisible &&
+              (comment.diggCount > 0 || comment.replyCount > 0)) ...[
             const SizedBox(height: 8),
             Row(
               children: [
@@ -176,7 +220,7 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
               ],
             ),
           ],
-          if (_failed) ...[
+          if (bodyVisible && _failed) ...[
             const SizedBox(height: 8),
             Text(
               '回复加载失败',
@@ -184,7 +228,7 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
               style: TextStyle(color: palette.muted, fontSize: 11.5),
             ),
           ],
-          if (_replies case final CommentReplyPage loaded)
+          if (_replies case final CommentReplyPage loaded when bodyVisible)
             _ReplyList(
               key: ValueKey('detail_replies_${comment.id}'),
               page: loaded,
