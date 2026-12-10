@@ -27,6 +27,7 @@ import '../services/source_registry.dart';
 import '../services/home_continue_preferences.dart';
 import '../services/home_page_affinity.dart';
 import '../services/library_store.dart';
+import '../services/list_scroll_smooth.dart';
 import '../services/reading_zone_sites.dart';
 import '../services/video_category_tags.dart';
 import '../services/zone_source_gate.dart';
@@ -1111,6 +1112,9 @@ class _HomePageState extends ConsumerState<HomePage> {
                         child: CustomScrollView(
                           key: const Key('home_feed'),
                           controller: _scroll,
+                          // 列表滑动（12.80）：视口外多预渲染 1200px，封面在进屏前
+                          // 完成解码，快滑不白块；见 list_scroll_smooth.dart。
+                          scrollCacheExtent: ListScrollSmooth.gridCacheExtent,
                           // 顶栏用反向位移钉在屏幕上（SwipeStationary），会被画到
                           // 视口之外。视口默认 Clip.hardEdge 只认自己的 bounds，会把
                           // 品牌行右半截和末位标签裁掉；裁剪统一交给 TabSwipeArea
@@ -2280,6 +2284,13 @@ class _HomePageState extends ConsumerState<HomePage> {
         gridDelegate: homeShelfDelegate(context, gridWidth),
         delegate: SliverChildBuilderDelegate((context, index) {
           final item = entries[index];
+          // 列表滑动（12.80）：顺手预取后 6 张封面；离屏卡不保活
+          // （卡片无跨屏状态，StoryCover 重试态丢了可重建）。
+          CoverPrefetcher.instance.prefetchUpcomingMedia(
+            context,
+            entries,
+            index,
+          );
           final key = '${item.kind}:${item.id}';
           return HomeEntrance(
             key: ValueKey(key),
@@ -2292,7 +2303,7 @@ class _HomePageState extends ConsumerState<HomePage> {
               onTap: () => _openItem(item),
             ),
           );
-        }, childCount: entries.length),
+        }, childCount: entries.length, addAutomaticKeepAlives: false),
       ),
     );
   }
@@ -2330,6 +2341,12 @@ class _HomePageState extends ConsumerState<HomePage> {
         gridDelegate: moyiGridDelegate(context, gridWidth),
         delegate: SliverChildBuilderDelegate((context, index) {
           final item = entries[index];
+          // 列表滑动（12.80）：顺手预取后 6 张封面；离屏卡不保活。
+          CoverPrefetcher.instance.prefetchUpcomingMedia(
+            context,
+            entries,
+            index,
+          );
           final key = '${item.kind}:${item.id}';
           return HomeEntrance(
             key: ValueKey(key),
@@ -2342,7 +2359,7 @@ class _HomePageState extends ConsumerState<HomePage> {
               onTap: () => _openItem(item),
             ),
           );
-        }, childCount: entries.length),
+        }, childCount: entries.length, addAutomaticKeepAlives: false),
       ),
     );
   }

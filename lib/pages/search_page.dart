@@ -22,6 +22,7 @@ import '../services/drama_site_play.dart';
 import '../services/drama_site_search.dart';
 import '../services/drama_sites.dart';
 import '../services/desktop_platform.dart';
+import '../services/list_scroll_smooth.dart';
 import '../services/search_history_store.dart';
 import '../services/source_registry.dart';
 import '../services/user_facing_error.dart';
@@ -1222,6 +1223,8 @@ class _SearchPageState extends State<SearchPage> {
         builder: (context, constraints) {
           final width = constraints.maxWidth;
           return CustomScrollView(
+            // 列表滑动（12.80）：视口外多预渲染 1200px。
+            scrollCacheExtent: ListScrollSmooth.gridCacheExtent,
             slivers: [
               for (final group in _siteResults)
                 SliverMainAxisGroup(
@@ -1247,6 +1250,13 @@ class _SearchPageState extends State<SearchPage> {
                         gridDelegate: homeShelfDelegate(context, width),
                         delegate: SliverChildBuilderDelegate((context, i) {
                           final item = group.items[i];
+                          // 列表滑动（12.80）：顺手预取后 6 张封面；离屏卡不保活。
+                          CoverPrefetcher.instance.prefetchUpcoming(
+                            context,
+                            itemCount: group.items.length,
+                            index: i,
+                            coverOf: (j) => group.items[j].cover,
+                          );
                           return HomeMediaCard(
                             item: MediaItem(
                               id: item.id,
@@ -1264,7 +1274,9 @@ class _SearchPageState extends State<SearchPage> {
                             onTap: () =>
                                 openDramaSiteItem(context, group.siteId, item),
                           );
-                        }, childCount: group.items.length),
+                        },
+                        childCount: group.items.length,
+                        addAutomaticKeepAlives: false),
                       ),
                     ),
                   ],
@@ -1293,6 +1305,8 @@ class _SearchPageState extends State<SearchPage> {
             _listView,
           )),
           controller: _scrollController,
+          // 列表滑动（12.80）：视口外多预渲染 1200px。
+          scrollCacheExtent: ListScrollSmooth.gridCacheExtent,
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           slivers: [
             SliverToBoxAdapter(child: _toolbar(context)),
@@ -1307,6 +1321,8 @@ class _SearchPageState extends State<SearchPage> {
               sliver: _listView
                   ? SliverList.builder(
                       itemCount: items.length,
+                      // 列表滑动（12.80）：行无跨屏状态，离屏不保活。
+                      addAutomaticKeepAlives: false,
                       itemBuilder: (context, i) =>
                           _resultRow(context, items[i]),
                     )
@@ -1314,13 +1330,21 @@ class _SearchPageState extends State<SearchPage> {
                       gridDelegate: homeShelfDelegate(context, width),
                       delegate: SliverChildBuilderDelegate((context, i) {
                         final item = items[i];
+                        // 列表滑动（12.80）：顺手预取后 6 张封面。
+                        CoverPrefetcher.instance.prefetchUpcomingMedia(
+                          context,
+                          items,
+                          i,
+                        );
                         return HomeMediaCard(
                           item: item,
                           coverWidth: homeShelfCardWidth(context, width),
                           showLength: true,
                           onTap: () => _openItem(item),
                         );
-                      }, childCount: items.length),
+                      },
+                      childCount: items.length,
+                      addAutomaticKeepAlives: false),
                     ),
             ),
             ..._actressSectionSlivers(context, width),
@@ -1512,6 +1536,13 @@ class _SearchPageState extends State<SearchPage> {
                 gridDelegate: homeShelfDelegate(context, width),
                 delegate: SliverChildBuilderDelegate((context, i) {
                   final item = group.items[i];
+                  // 列表滑动（12.80）：顺手预取后 6 张封面；离屏卡不保活。
+                  CoverPrefetcher.instance.prefetchUpcoming(
+                    context,
+                    itemCount: group.items.length,
+                    index: i,
+                    coverOf: (j) => group.items[j].cover,
+                  );
                   return HomeMediaCard(
                     item: MediaItem(
                       id: item.id,
@@ -1530,7 +1561,7 @@ class _SearchPageState extends State<SearchPage> {
                       readingCore: group.readingCore,
                     ),
                   );
-                }, childCount: group.items.length),
+                }, childCount: group.items.length, addAutomaticKeepAlives: false),
               ),
             ),
           ],

@@ -1,8 +1,11 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 
 import '../../actress/actress_avatar.dart';
 import '../../actress/actress_global_search.dart';
 import '../../actress/actress_neon.dart';
+import '../../services/list_scroll_smooth.dart';
+import '../../services/poster_cache.dart';
 import '../home/home_shelf.dart';
 import '../series_detail/moyi_detail_theme.dart';
 
@@ -88,8 +91,15 @@ List<Widget> actressSearchSectionSlivers({
           gridDelegate: homeShelfDelegate(context, width),
           delegate: SliverChildBuilderDelegate((context, i) {
             final row = result.works[i];
+            // 列表滑动（12.80）：顺手预取后 6 张封面；离屏卡不保活。
+            CoverPrefetcher.instance.prefetchUpcoming(
+              context,
+              itemCount: result.works.length,
+              index: i,
+              coverOf: (j) => (result.works[j]['pic'] ?? '').toString(),
+            );
             return ActressSearchWorkCard(row: row, onTap: () => onWork(row));
-          }, childCount: result.works.length),
+          }, childCount: result.works.length, addAutomaticKeepAlives: false),
         ),
       ),
     ],
@@ -242,10 +252,26 @@ class ActressSearchWorkCard extends StatelessWidget {
                           style: TextStyle(color: Neon.textDim, fontSize: 12),
                         ),
                       )
-                    : Image.network(
-                        pic,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    // 列表滑动（12.80）：裸 Image.network 无磁盘缓存、每次
+                    // 重建全尺寸解码；改走共用 PosterCache + 按卡宽限解码，
+                    // 占位尺寸由外层 Expanded + Stack 固定，不抖动。
+                    : LayoutBuilder(
+                        builder: (context, constraints) => RepaintBoundary(
+                          child: CachedNetworkImage(
+                            imageUrl: pic,
+                            cacheManager: PosterCache.instance,
+                            fit: BoxFit.cover,
+                            memCacheWidth:
+                                (constraints.maxWidth *
+                                        MediaQuery.devicePixelRatioOf(
+                                          context,
+                                        ))
+                                    .ceil()
+                                    .clamp(1, 1200),
+                            errorWidget: (_, _, _) =>
+                                const SizedBox.shrink(),
+                          ),
+                        ),
                       ),
               ),
             ),

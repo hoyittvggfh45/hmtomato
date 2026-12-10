@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -8,6 +9,8 @@ import '../widgets/film_strip/film_strip_preview.dart';
 import '../widgets/film_strip/hourly_rotation.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import '../widgets/xp/xp_whos_crawl_window.dart';
+import '../services/list_scroll_smooth.dart';
+import '../services/poster_cache.dart';
 import 'actress_av_style.dart';
 import 'actress_avatar.dart';
 import 'actress_database.dart';
@@ -2152,6 +2155,9 @@ class _ActressListPageState extends State<ActressListPage> {
     return GridView.builder(
       key: const ValueKey('actress-person-list'),
       controller: _scrollController,
+      // 列表滑动（12.80）：视口外多预渲染 1200px；人物卡无跨屏状态，离屏不保活。
+      scrollCacheExtent: ListScrollSmooth.gridCacheExtent,
+      addAutomaticKeepAlives: false,
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
       gridDelegate: _gridDelegate,
       itemCount:
@@ -2215,6 +2221,9 @@ class _ActressListPageState extends State<ActressListPage> {
     return GridView.builder(
       key: const ValueKey('actress-site-work-grid'),
       controller: _scrollController,
+      // 列表滑动（12.80）：视口外多预渲染 1200px；作品卡无跨屏状态，离屏不保活。
+      scrollCacheExtent: ListScrollSmooth.gridCacheExtent,
+      addAutomaticKeepAlives: false,
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
         maxCrossAxisExtent: 160,
@@ -2228,6 +2237,13 @@ class _ActressListPageState extends State<ActressListPage> {
           return const Center(child: CircularProgressIndicator());
         }
         final drama = _siteWorks[index];
+        // 列表滑动（12.80）：顺手预取后 6 张封面。
+        CoverPrefetcher.instance.prefetchUpcoming(
+          context,
+          itemCount: _siteWorks.length,
+          index: index,
+          coverOf: (j) => _siteWorks[j].cover,
+        );
         return _GenericWorkCard(
           key: ValueKey('site-work-${drama.id}'),
           work: _siteWorkCard(drama),
@@ -2248,6 +2264,8 @@ class _ActressListPageState extends State<ActressListPage> {
     return CustomScrollView(
       key: const ValueKey('actress-person-list'),
       controller: _scrollController,
+      // 列表滑动（12.80）：视口外多预渲染 1200px。
+      scrollCacheExtent: ListScrollSmooth.gridCacheExtent,
       slivers: [
         for (final entry in groups.entries) ...[
           SliverToBoxAdapter(
@@ -2267,6 +2285,8 @@ class _ActressListPageState extends State<ActressListPage> {
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
             sliver: SliverGrid.builder(
               gridDelegate: _gridDelegate,
+              // 列表滑动（12.80）：人物卡无跨屏状态，离屏不保活。
+              addAutomaticKeepAlives: false,
               itemCount: entry.value.length,
               itemBuilder: (context, index) {
                 final person = entry.value[index];
@@ -2544,15 +2564,31 @@ class _GenericWorkCard extends StatelessWidget {
                             ),
                           )
                         else
-                          Image.network(
-                            work.coverUrl,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => Center(
-                              child: Icon(
-                                Icons.movie_outlined,
-                                color: Neon.textDim,
-                              ),
-                            ),
+                          // 列表滑动（12.80）：裸 Image.network 无磁盘缓存、
+                          // 每次重建全尺寸解码；改走共用 PosterCache + 按卡宽
+                          // 限解码，占位尺寸由外层 Expanded + Stack 固定，不抖动。
+                          LayoutBuilder(
+                            builder: (context, constraints) =>
+                                RepaintBoundary(
+                                  child: CachedNetworkImage(
+                                    imageUrl: work.coverUrl,
+                                    cacheManager: PosterCache.instance,
+                                    fit: BoxFit.cover,
+                                    memCacheWidth:
+                                        (constraints.maxWidth *
+                                                MediaQuery.devicePixelRatioOf(
+                                                  context,
+                                                ))
+                                            .ceil()
+                                            .clamp(1, 1200),
+                                    errorWidget: (_, _, _) => Center(
+                                      child: Icon(
+                                        Icons.movie_outlined,
+                                        color: Neon.textDim,
+                                      ),
+                                    ),
+                                  ),
+                                ),
                           ),
                         if (work.playable)
                           Positioned(

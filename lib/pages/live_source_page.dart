@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/live_api.dart';
+import '../services/list_scroll_smooth.dart';
 import '../services/live_platform.dart';
 import '../services/live_sources.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
@@ -121,6 +122,9 @@ class _ListChannelsPage extends StatelessWidget {
               );
             }
             return ListView.builder(
+              // 列表滑动（12.80）：视口外多预渲染 800px；行无跨屏状态，离屏不保活。
+              scrollCacheExtent: ListScrollSmooth.listCacheExtent,
+              addAutomaticKeepAlives: false,
               itemCount: channels.length,
               itemBuilder: (context, index) => _ChannelTile(
                 channels: channels,
@@ -252,6 +256,9 @@ class _PingtaiChannelsPage extends StatelessWidget {
               );
             }
             return ListView.builder(
+              // 列表滑动（12.80）：视口外多预渲染 800px；行无跨屏状态，离屏不保活。
+              scrollCacheExtent: ListScrollSmooth.listCacheExtent,
+              addAutomaticKeepAlives: false,
               itemCount: channels.length,
               itemBuilder: (context, index) => _ChannelTile(
                 channels: channels,
