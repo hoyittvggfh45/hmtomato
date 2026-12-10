@@ -16,15 +16,20 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/drama_site_content.dart';
 import '../services/drama_site_play.dart';
+import 'auto_offline.dart';
 import 'cloud_115_offline.dart';
+import 'cloud_credential_store.dart';
 import 'cloud_drive_engine.dart';
 import 'cloud_drive_factory.dart';
 import 'cloud_drive_types.dart';
 import 'cloud_providers.dart';
 import 'magnet_offline.dart';
+import 'tg_bot_magnet.dart';
 
 typedef Pan115TasksLoader = Future<List<Pan115OfflineTask>> Function();
 typedef Pan115QuotaLoader = Future<({int total, int used})?> Function();
@@ -34,6 +39,16 @@ typedef Pan115FileOpener =
     Future<void> Function(BuildContext context, CloudDriveFile file);
 typedef Pan115MagnetSubmitter = Future<Pan115SubmitResult> Function(String url);
 typedef Pan115ClipboardReader = Future<String?> Function();
+
+/// TG 机器人轮询器构造器（组件测试注入假件；为空走生产实现：
+/// http 直调 Bot API getUpdates + 引擎的 115 提交/任务列表）。
+typedef TgBotPollerBuilder =
+    TgBotMagnetPoller Function({
+      required TgBotFetchUpdates fetchUpdates,
+      required Future<Pan115SubmitResult> Function(String url) submit,
+      required Future<List<Pan115OfflineTask>> Function() listTasks,
+      required void Function(TgMagnetJob job) onEvent,
+    });
 
 /// 任务状态文案（只由 done/percent 推导，见文件头）。
 String pan115OfflineTaskStatusLabel(Pan115OfflineTask task) {
@@ -54,6 +69,8 @@ class CloudPan115OfflinePage extends StatefulWidget {
     this.openFile,
     this.submitMagnet,
     this.readClipboard,
+    this.botTokenStore,
+    this.buildBotPoller,
   });
 
   /// 注入接缝（组件测试用）；为空走引擎单例的生产实现。
@@ -63,6 +80,13 @@ class CloudPan115OfflinePage extends StatefulWidget {
   final Pan115FileOpener? openFile;
   final Pan115MagnetSubmitter? submitMagnet;
   final Pan115ClipboardReader? readClipboard;
+
+  /// TG 机器人 key 存储（为空现建：SharedPreferences +
+  /// CloudCredentialStore，本机混淆存、不上传、无默认值）。
+  final TgBotTokenStore? botTokenStore;
+
+  /// TG 轮询器构造器（为空走生产实现）。
+  final TgBotPollerBuilder? buildBotPoller;
 
   static Future<List<Pan115OfflineTask>> _defaultLoadTasks() async {
     final engine = await CloudDriveFactory.engine();
@@ -119,6 +143,17 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
   bool _submittingBatch = false;
   List<MagnetBatchItemResult> _batchResults = const [];
 
+  // TG 机器人收磁力：key 输入 + 轮询开关 + 任务快照。
+  final _botTokenController = TextEditingController();
+  TgBotTokenStore? _botTokenStore;
+  String? _botTokenTail;
+  bool _botPollEnabled = false;
+  TgBotMagnetPoller? _botPoller;
+  List<TgMagnetJob> _botJobs = const [];
+  String _botStatus = '';
+  static const _botEnabledPrefsKey = 'tg_bot_magnet_poll_enabled';
+  static const _botOffsetPrefsKey = 'tg_bot_magnet_update_offset';
+
   Pan115TasksLoader get _loadTasks =>
       widget.loadTasks ?? CloudPan115OfflinePage._defaultLoadTasks;
   Pan115QuotaLoader get _loadQuota =>
@@ -137,13 +172,188 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
     super.initState();
     unawaited(_refresh());
     unawaited(_fillFromClipboard());
+    unawaited(_loadBotSettings());
   }
 
   @override
   void dispose() {
+    _botPoller?.stop();
     _magnetController.dispose();
+    _botTokenController.dispose();
     super.dispose();
   }
+
+  /// TG 机器人设置读取：key 有没有 + 轮询开关；开关开着
+  /// 且 key 在，就接着上一轮的 offset 继续轮询。
+  Future<void> _loadBotSettings() async {
+    try {
+      final store =
+          widget.botTokenStore ??
+          TgBotTokenStore(
+            CloudCredentialStore(await SharedPreferences.getInstance()),
+          );
+      final prefs = await SharedPreferences.getInstance();
+      final token = store.loadToken();
+      final enabled = prefs.getBool(_botEnabledPrefsKey) ?? false;
+      if (!mounted) return;
+      setState(() {
+        _botTokenStore = store;
+        _botTokenTail = token == null ? null : tgBotTokenTail(token);
+        _botPollEnabled = enabled;
+      });
+      if (enabled && token != null) _startBotPoller(token);
+    } catch (_) {
+      // key/开关读不出来：轮询不启动，页面其余功能不受影响。
+    }
+  }
+
+  Future<TgBotTokenStore> _botStore() async =>
+      _botTokenStore ??
+      TgBotTokenStore(
+        CloudCredentialStore(await SharedPreferences.getInstance()),
+      );
+
+  Future<void> _saveBotToken() async {
+    final value = _botTokenController.text.trim();
+    if (!tgBotTokenLooksValid(value)) {
+      _snack('key 格式不对：去 @BotFather 领形如 123456:ABC… 的 Bot Token');
+      return;
+    }
+    final store = await _botStore();
+    final ok = await store.saveToken(value);
+    if (!mounted) return;
+    if (!ok) {
+      _snack('保存失败，请重试');
+      return;
+    }
+    _botTokenController.clear();
+    setState(() {
+      _botTokenStore = store;
+      _botTokenTail = tgBotTokenTail(value);
+      _botStatus = 'key 已保存（${tgBotTokenTail(value)}），打开轮询开关开始收磁力';
+    });
+    _snack('TG 机器人 key 已保存到本机');
+  }
+
+  Future<void> _clearBotToken() async {
+    _botPoller?.stop();
+    _botPoller = null;
+    final store = await _botStore();
+    await store.clearToken();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_botEnabledPrefsKey, false);
+    if (!mounted) return;
+    setState(() {
+      _botTokenStore = store;
+      _botTokenTail = null;
+      _botPollEnabled = false;
+      _botJobs = const [];
+      _botStatus = 'key 已清除，轮询已停';
+    });
+  }
+
+  Future<void> _toggleBotPoll(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (value) {
+      final store = await _botStore();
+      final token = store.loadToken();
+      if (token == null) {
+        _snack('先在上面保存 TG 机器人 key，再开轮询');
+        return;
+      }
+      await prefs.setBool(_botEnabledPrefsKey, true);
+      if (!mounted) return;
+      setState(() => _botPollEnabled = true);
+      _startBotPoller(token);
+    } else {
+      _botPoller?.stop();
+      _botPoller = null;
+      await prefs.setBool(_botEnabledPrefsKey, false);
+      if (!mounted) return;
+      setState(() {
+        _botPollEnabled = false;
+        _botStatus = '轮询已停，已提交的任务不受影响';
+      });
+    }
+  }
+
+  /// 起轮询：生产走 Bot API long polling + 引擎 115 提交/
+  /// 任务列表；去重指纹与自动离线共用 SubmittedOfflineLinks。
+  void _startBotPoller(String token) {
+    _botPoller?.stop();
+    final builder =
+        widget.buildBotPoller ??
+        ({
+          required fetchUpdates,
+          required submit,
+          required listTasks,
+          required onEvent,
+        }) => TgBotMagnetPoller(
+          fetchUpdates: fetchUpdates,
+          submit: submit,
+          listTasks: listTasks,
+          onEvent: onEvent,
+          wasSubmitted: SubmittedOfflineLinks.contains,
+          markSubmitted: SubmittedOfflineLinks.add,
+          loadOffset: () async {
+            final prefs = await SharedPreferences.getInstance();
+            return prefs.getInt(_botOffsetPrefsKey);
+          },
+          saveOffset: (offset) async {
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setInt(_botOffsetPrefsKey, offset);
+          },
+        );
+    final poller = builder(
+      fetchUpdates: TgBotMagnetPoller.productionFetch(http.Client(), token),
+      submit: _submit,
+      listTasks: _loadTasks,
+      onEvent: _onBotEvent,
+    );
+    _botPoller = poller;
+    setState(() => _botStatus = '轮询进行中：发磁力给机器人即可自动离线');
+    unawaited(poller.start());
+  }
+
+  /// 轮询事件：刷新任务快照；完成时弹通知并刷新任务列表
+  /// （已完成任务在离线列表里也能点播）。
+  void _onBotEvent(TgMagnetJob job) {
+    if (!mounted) return;
+    setState(() {
+      _botJobs = _botPoller?.jobs ?? const [];
+      _botStatus = _botPoller?.lastError ?? _botStatusText();
+    });
+    if (job.status == TgMagnetJobStatus.completed) {
+      _snack('离线完成：${job.taskName.isNotEmpty ? job.taskName : job.magnet}，可以播放');
+      unawaited(_refresh());
+    } else if (job.status == TgMagnetJobStatus.failed) {
+      _snack('磁力提交失败：${job.message}');
+    }
+  }
+
+  String _botStatusText() {
+    if (_botPoller == null) return _botStatus;
+    final last = _botPoller!.lastPollAt;
+    final pending = _botJobs
+        .where((j) => !j.isDone)
+        .length;
+    final done = _botJobs
+        .where((j) => j.status == TgMagnetJobStatus.completed)
+        .length;
+    final when = last == null
+        ? '尚未轮询'
+        : '上次轮询 ${last.hour.toString().padLeft(2, '0')}:'
+              '${last.minute.toString().padLeft(2, '0')}';
+    return '轮询进行中（$when）：等完成 $pending 条，已完成 $done 条';
+  }
+
+  String _botJobStatusText(TgMagnetJob job) => switch (job.status) {
+    TgMagnetJobStatus.submitted => '已提交，离线中…',
+    TgMagnetJobStatus.alreadySubmitted => '已提交过，等待离线完成',
+    TgMagnetJobStatus.failed => '提交失败：${job.message}',
+    TgMagnetJobStatus.completed => '离线完成，可以播放',
+    TgMagnetJobStatus.timedOut => '等待超时：${job.message}',
+  };
 
   /// 剪贴板有磁力且输入框为空：自动填入（不覆盖手输内容）。
   Future<void> _fillFromClipboard() async {
@@ -300,6 +510,103 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(16),
         children: [
+          Card(
+            key: const ValueKey('tg-bot-magnet-card'),
+            margin: const EdgeInsets.only(bottom: 12),
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'TG 机器人收磁力',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    '把磁力链接发给自己的机器人（@BotFather 领 key），壳内轮询收到后自动提交 115 离线，完成后通知、可播。key 只存本机，不上传。',
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    key: const ValueKey('tg-bot-token-input'),
+                    controller: _botTokenController,
+                    obscureText: true,
+                    enableSuggestions: false,
+                    autocorrect: false,
+                    decoration: InputDecoration(
+                      labelText: _botTokenTail == null
+                          ? 'TG 机器人 key'
+                          : 'TG 机器人 key（已保存 $_botTokenTail）',
+                      hintText: '123456:ABC…',
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      FilledButton(
+                        key: const ValueKey('tg-bot-token-save'),
+                        onPressed: () => unawaited(_saveBotToken()),
+                        child: const Text('保存 key'),
+                      ),
+                      const SizedBox(width: 8),
+                      if (_botTokenTail != null)
+                        OutlinedButton(
+                          key: const ValueKey('tg-bot-token-clear'),
+                          onPressed: () => unawaited(_clearBotToken()),
+                          child: const Text('清除 key'),
+                        ),
+                    ],
+                  ),
+                  SwitchListTile(
+                    key: const ValueKey('tg-bot-poll-switch'),
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('轮询接收并自动离线'),
+                    subtitle: const Text('开着时壳内每 30 秒问一次机器人，收到磁力就提交 115'),
+                    value: _botPollEnabled,
+                    onChanged: (value) => unawaited(_toggleBotPoll(value)),
+                  ),
+                  if (_botStatus.isNotEmpty)
+                    Text(
+                      _botStatus,
+                      key: const ValueKey('tg-bot-status'),
+                    ),
+                  for (var i = 0; i < _botJobs.length; i++)
+                    Padding(
+                      key: ValueKey('tg-bot-job-$i'),
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${_botJobStatusText(_botJobs[i])}：${_botJobs[i].taskName.isNotEmpty ? _botJobs[i].taskName : _botJobs[i].magnet}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (_botJobs[i].status ==
+                              TgMagnetJobStatus.completed)
+                            TextButton(
+                              key: ValueKey('tg-bot-job-play-$i'),
+                              onPressed: () => unawaited(
+                                _onTaskTap(
+                                  Pan115OfflineTask(
+                                    infoHash: _botJobs[i].infoHash,
+                                    name: _botJobs[i].taskName,
+                                    percent: 1,
+                                    done: true,
+                                  ),
+                                ),
+                              ),
+                              child: const Text('播放'),
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
           Card(
             key: const ValueKey('pan115-magnet-batch'),
             margin: const EdgeInsets.only(bottom: 12),

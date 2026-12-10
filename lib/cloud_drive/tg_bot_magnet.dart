@@ -1,0 +1,495 @@
+/// TG 机器人收磁力 → 115 自动离线（2026-12-10）。
+///
+/// 流程：用户在 115 离线任务页填入自己机器人的 Bot Token
+/// （@BotFather 处领取，形如 `123456:ABC...`）→ 壳内用该
+/// key 轮询 Bot API `getUpdates`（long polling）→ 消息里
+/// 的磁力链接逐条提交 115 离线 → 轮询 115 任务列表，任务
+/// 完成即通知、可播。
+///
+/// 边界与诚实说明：
+/// - key 只存本机：走 [CloudCredentialStore]（与网盘凭证
+///   同一套 SharedPreferences + 每安装随机密钥 XOR 混淆，
+///   见 cloud_credential_store.dart 文件头——只是混淆，
+///   不是 Keystore 级加密）；不上传、不内置默认值、不进
+///   代码、不写日志（getUpdates 的 URL 含 key，绝不打日志）。
+/// - 不是 TG 登入：不碰用户 TG 账号、不碰鉴权（auth/ 零
+///   触碰）；机器人只能收到发给它自己的消息/频道帖，收不
+///   到用户私聊别人的消息——这是 Bot API 的既有限制。
+/// - 轮询只在开关开着且 key 已保存且 115 已登录时跑；
+///   未登录 115 时只收不交（任务记为失败并写明原因）。
+/// - 本文件只做判定与编排、不碰 BuildContext：网络
+///   （getUpdates）、提交、任务列表都由调用方注入，测试
+///   注入假件；页面只负责摆状态、弹通知、点已完成任务起播。
+library;
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import 'cloud_115_offline.dart';
+import 'cloud_credential_store.dart';
+import 'auto_offline.dart';
+import 'magnet_offline.dart';
+
+/// Bot Token 形状校验：`数字id:35 位左右字符`（BotFather
+/// 下发格式）。只做形状检查，不联网校验——联网校验由首
+/// 次 getUpdates 的 401/403 结果说话。
+bool tgBotTokenLooksValid(String token) {
+  final value = token.trim();
+  return RegExp(r'^\d{5,}:[A-Za-z0-9_-]{30,}$').hasMatch(value);
+}
+
+/// Token 末 4 位（上屏用，绝不显示完整 key）。
+String tgBotTokenTail(String token) {
+  final value = token.trim();
+  if (value.length <= 4) return '****';
+  return '****${value.substring(value.length - 4)}';
+}
+
+/// TG 机器人 key 的本机存取：复用网盘凭证存储
+/// （CloudCredentialStore，providerId `tg_bot`、字段
+/// `bot_token`），只存本机、不上传；没有默认值——没保存
+/// 时 [loadToken] 回 null，轮询不启动。
+class TgBotTokenStore {
+  TgBotTokenStore(this._store);
+
+  final CloudCredentialStore _store;
+
+  static const providerId = 'tg_bot';
+  static const fieldName = 'bot_token';
+
+  String? loadToken() {
+    final creds = _store.load(providerId);
+    final token = creds?.fields[fieldName] ?? '';
+    return token.isEmpty ? null : token;
+  }
+
+  bool get hasToken => loadToken() != null;
+
+  Future<bool> saveToken(String token) {
+    final value = token.trim();
+    if (!tgBotTokenLooksValid(value)) return Future.value(false);
+    return _store.save(
+      providerId,
+      CloudCredentials(
+        fields: {fieldName: value},
+        savedAtMs: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+  }
+
+  Future<bool> clearToken() => _store.clear(providerId);
+}
+
+/// 一条 getUpdates 消息（只取轮询要用的字段）。
+class TgBotUpdate {
+  const TgBotUpdate({
+    required this.updateId,
+    required this.text,
+    this.chatId = 0,
+  });
+
+  final int updateId;
+
+  /// 消息正文（text 为空时取 caption；两者都空不进列表）。
+  final String text;
+
+  final int chatId;
+}
+
+/// getUpdates 响应 → 消息列表（宽容解析：`ok` 非真或
+/// result 不是列表回空；message / channel_post /
+/// edited_message / edited_channel_post 都认；无文本的
+/// 消息跳过，不抛错）。
+List<TgBotUpdate> tgBotUpdatesOf(String body) {
+  try {
+    final decoded = jsonDecode(body);
+    if (decoded is! Map || decoded['ok'] != true) return const [];
+    final result = decoded['result'];
+    if (result is! List) return const [];
+    final updates = <TgBotUpdate>[];
+    for (final row in result) {
+      if (row is! Map) continue;
+      final updateId = row['update_id'];
+      if (updateId is! int) continue;
+      Map? message;
+      for (final key in const [
+        'message',
+        'channel_post',
+        'edited_message',
+        'edited_channel_post',
+      ]) {
+        if (row[key] is Map) {
+          message = row[key] as Map;
+          break;
+        }
+      }
+      if (message == null) continue;
+      final text =
+          (message['text'] ?? message['caption'] ?? '').toString();
+      if (text.isEmpty) continue;
+      final chat = message['chat'];
+      final chatId = chat is Map && chat['id'] is int
+          ? chat['id'] as int
+          : 0;
+      updates.add(TgBotUpdate(updateId: updateId, text: text, chatId: chatId));
+    }
+    return updates;
+  } catch (_) {
+    return const [];
+  }
+}
+
+/// getUpdates 请求地址（key 在 path 里——Bot API 的规
+/// 定写法；调用方绝不把这个 URL 记日志）。
+Uri tgBotGetUpdatesUrl(
+  String token, {
+  int? offset,
+  int timeoutSeconds = 25,
+}) {
+  final query = <String, String>{
+    'timeout': '$timeoutSeconds',
+    if (offset != null) 'offset': '$offset',
+  };
+  return Uri.parse(
+    'https://api.telegram.org/bot${token.trim()}/getUpdates',
+  ).replace(queryParameters: query);
+}
+
+/// 一条磁力从 TG 到 115 的全程状态。
+enum TgMagnetJobStatus {
+  /// 已提交到 115 离线下载，等任务完成。
+  submitted,
+
+  /// 本地指纹表/115 任务里已有：没重交，直接等完成。
+  alreadySubmitted,
+
+  /// 提交失败（message 带中文原因）。
+  failed,
+
+  /// 115 任务已完成，可播（taskName 带任务名）。
+  completed,
+
+  /// 等完成超时（maxWait 到点任务还没完）。
+  timedOut,
+}
+
+/// 一条 TG 磁力任务。
+class TgMagnetJob {
+  TgMagnetJob({
+    required this.magnet,
+    required this.infoHash,
+    required this.status,
+    this.taskName = '',
+    this.message = '',
+    this.submittedAtMs = 0,
+    this.completedAtMs = 0,
+  });
+
+  final String magnet;
+  final String infoHash;
+  TgMagnetJobStatus status;
+  String taskName;
+  String message;
+  final int submittedAtMs;
+  int completedAtMs;
+
+  bool get isDone =>
+      status == TgMagnetJobStatus.completed ||
+      status == TgMagnetJobStatus.failed ||
+      status == TgMagnetJobStatus.timedOut;
+}
+
+/// getUpdates 拉取函数（测试注入假件；生产走
+/// [TgBotMagnetPoller.productionFetch]）。
+typedef TgBotFetchUpdates =
+    Future<String> Function({int? offset, int timeoutSeconds});
+
+/// TG 机器人收磁力轮询器：long polling 一轮 → 提取磁力
+/// → 去重 → 提交 115 → 每轮顺带查已提交任务的完成情况。
+/// 完成/失败都经 [onEvent] 推给页面（页面弹通知、刷新
+/// 任务列表、给已完成任务挂播放入口）。
+class TgBotMagnetPoller {
+  TgBotMagnetPoller({
+    required this.fetchUpdates,
+    required this.submit,
+    required this.listTasks,
+    required this.onEvent,
+    Future<bool> Function(String fingerprint)? wasSubmitted,
+    Future<void> Function(String fingerprint)? markSubmitted,
+    Future<int?> Function()? loadOffset,
+    Future<void> Function(int offset)? saveOffset,
+    this.pollInterval = const Duration(seconds: 30),
+    this.longPollTimeoutSeconds = 25,
+    this.maxWait = const Duration(minutes: 30),
+  }) : _wasSubmitted = wasSubmitted,
+       _markSubmitted = markSubmitted,
+       _loadOffset = loadOffset,
+       _saveOffset = saveOffset;
+
+  /// 拉一轮 getUpdates（原始响应体）。
+  final TgBotFetchUpdates fetchUpdates;
+
+  /// 提交一条磁力到 115 离线下载。
+  final Future<Pan115SubmitResult> Function(String url) submit;
+
+  /// 当前 115 离线任务列表（完成判定用）。
+  final Future<List<Pan115OfflineTask>> Function() listTasks;
+
+  /// 任务状态变化回调（提交/完成/失败/超时都推一次）。
+  final void Function(TgMagnetJob job) onEvent;
+
+  final Future<bool> Function(String fingerprint)? _wasSubmitted;
+  final Future<void> Function(String fingerprint)? _markSubmitted;
+  final Future<int?> Function()? _loadOffset;
+  final Future<void> Function(int offset)? _saveOffset;
+
+  /// 轮询间隔：30 秒一轮（getUpdates long polling 25 秒
+  /// 占大头，两轮之间不停顿会连成长连接；更密只招限频）。
+  final Duration pollInterval;
+
+  /// long polling 超时秒数（Bot API 上限 50，默认 25）。
+  final int longPollTimeoutSeconds;
+
+  /// 一条磁力等完成的上限：30 分钟。到点任务还没完记
+  /// 超时（用户可从离线任务页继续看，不无限等）。
+  final Duration maxWait;
+
+  final _jobs = <TgMagnetJob>[];
+  final _seenFingerprints = <String>{};
+  int? _offset;
+  Timer? _timer;
+  bool _inFlight = false;
+  String? _lastError;
+  DateTime? _lastPollAt;
+
+  /// 已收到的全部任务（新在前）。
+  List<TgMagnetJob> get jobs => List.unmodifiable(_jobs);
+
+  bool get running => _timer != null;
+
+  /// 最近一次轮询失败原因（无失败为 null，页面状态行用）。
+  String? get lastError => _lastError;
+
+  DateTime? get lastPollAt => _lastPollAt;
+
+  /// 生产拉取函数：http 直调 Bot API（key 只放 URL path，
+  /// 不记日志、不进 query 以外的任何地方）。
+  static TgBotFetchUpdates productionFetch(
+    http.Client client,
+    String token,
+  ) => ({int? offset, int? timeoutSeconds}) async {
+    final url = tgBotGetUpdatesUrl(
+      token,
+      offset: offset,
+      timeoutSeconds: timeoutSeconds ?? 25,
+    );
+    final response = await client
+        .get(url)
+        .timeout(const Duration(seconds: 35));
+    if (response.statusCode == 401 || response.statusCode == 403) {
+      throw Exception('TG 机器人 key 无效（Bot API 返回 ${response.statusCode}）');
+    }
+    if (response.statusCode != 200) {
+      throw Exception('TG 轮询失败（HTTP ${response.statusCode}）');
+    }
+    return response.body;
+  };
+
+  /// 启动轮询（已在跑时不重复起）；先立刻跑一轮再按间隔跑。
+  Future<void> start() async {
+    if (_timer != null) return;
+    _offset ??= await _loadPersistedOffset();
+    _timer = Timer.periodic(pollInterval, (_) => unawaited(_tick()));
+    await _tick();
+  }
+
+  /// 停轮询（在飞的一轮跑完即停，不取消已提交的任务）。
+  void stop() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  Future<int?> _loadPersistedOffset() async {
+    try {
+      return await _loadOffset?.call();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _savePersistedOffset(int offset) async {
+    try {
+      await _saveOffset?.call(offset);
+    } catch (_) {
+      // offset 存不上只是重启后重读旧消息（去重闸会拦
+      // 下已交过的），不算失败。
+    }
+  }
+
+  Future<void> _tick() async {
+    if (_inFlight) return;
+    _inFlight = true;
+    try {
+      await pollOnce();
+    } catch (e) {
+      _lastError = e is Exception
+          ? e.toString().replaceFirst('Exception: ', '')
+          : 'TG 轮询失败，请检查网络后重试';
+    } finally {
+      _inFlight = false;
+    }
+  }
+
+  /// 跑一轮：拉更新 → 提磁力 → 去重 → 提交 → 查完成。
+  /// 返回本轮新产生的任务；拉取失败抛错（由 [_tick]
+  /// 记进 lastError，start 的定时器不受影响）。
+  Future<List<TgMagnetJob>> pollOnce() async {
+    final body = await fetchUpdates(
+      offset: _offset,
+      timeoutSeconds: longPollTimeoutSeconds,
+    );
+    _lastPollAt = DateTime.now();
+    _lastError = null;
+    final updates = tgBotUpdatesOf(body);
+    var maxId = _offset;
+    final created = <TgMagnetJob>[];
+    for (final update in updates) {
+      if (maxId == null || update.updateId >= maxId) {
+        maxId = update.updateId + 1;
+      }
+      for (final link in extractMagnetLinks(update.text)) {
+        final job = await _submitOne(link);
+        if (job != null) created.add(job);
+      }
+    }
+    if (maxId != null && maxId != _offset) {
+      _offset = maxId;
+      await _savePersistedOffset(maxId);
+    }
+    await checkCompletions();
+    return created;
+  }
+
+  /// 提交一条（去重三道闸：本轮内存指纹 → 本地指纹表 →
+  /// 提交；已交过的不重交，记 alreadySubmitted 等完成）。
+  Future<TgMagnetJob?> _submitOne(String link) async {
+    final fingerprint = offlineLinkFingerprint(link);
+    if (_seenFingerprints.contains(fingerprint)) return null;
+    _seenFingerprints.add(fingerprint);
+    final infoHash = pan115InfoHashOf(link);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    bool submittedBefore = false;
+    try {
+      submittedBefore = await _wasSubmitted?.call(fingerprint) ?? false;
+    } catch (_) {
+      submittedBefore = false;
+    }
+    if (submittedBefore) {
+      final job = TgMagnetJob(
+        magnet: link,
+        infoHash: infoHash,
+        status: TgMagnetJobStatus.alreadySubmitted,
+        message: '已提交过，等待离线完成',
+        submittedAtMs: nowMs,
+      );
+      _jobs.insert(0, job);
+      onEvent(job);
+      return job;
+    }
+    try {
+      final result = await submit(link);
+      if (!result.ok) {
+        final job = TgMagnetJob(
+          magnet: link,
+          infoHash: infoHash,
+          status: TgMagnetJobStatus.failed,
+          message: MagnetOfflineSubmitter.genericFailureMessage,
+          submittedAtMs: nowMs,
+        );
+        _jobs.insert(0, job);
+        onEvent(job);
+        return job;
+      }
+      await _mark(fingerprint);
+      final job = TgMagnetJob(
+        magnet: link,
+        infoHash: infoHash,
+        status: TgMagnetJobStatus.submitted,
+        message: '已提交到 115 离线下载',
+        submittedAtMs: nowMs,
+      );
+      _jobs.insert(0, job);
+      onEvent(job);
+      return job;
+    } catch (e) {
+      final job = TgMagnetJob(
+        magnet: link,
+        infoHash: infoHash,
+        status: TgMagnetJobStatus.failed,
+        message: MagnetOfflineSubmitter.failureMessageOf(e),
+        submittedAtMs: nowMs,
+      );
+      _jobs.insert(0, job);
+      onEvent(job);
+      return job;
+    }
+  }
+
+  Future<void> _mark(String fingerprint) async {
+    try {
+      await _markSubmitted?.call(fingerprint);
+    } catch (_) {
+      // 指纹记不上只是下次多查一轮，不算失败。
+    }
+  }
+
+  /// 查已提交任务的完成情况：按 infohash 匹配任务列表，
+  /// 完成 → completed（带任务名，页面可播）；任务失败 →
+  /// failed；超 maxWait → timedOut。每项只推一次事件。
+  Future<void> checkCompletions() async {
+    final pending = _jobs
+        .where(
+          (j) =>
+              j.status == TgMagnetJobStatus.submitted ||
+              j.status == TgMagnetJobStatus.alreadySubmitted,
+        )
+        .toList();
+    if (pending.isEmpty) return;
+    List<Pan115OfflineTask> tasks;
+    try {
+      tasks = await listTasks();
+    } catch (_) {
+      return;
+    }
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    for (final job in pending) {
+      Pan115OfflineTask? matched;
+      if (job.infoHash.isNotEmpty) {
+        for (final task in tasks) {
+          if (task.infoHash == job.infoHash) {
+            matched = task;
+            break;
+          }
+        }
+      }
+      if (matched != null && matched.failed) {
+        job.status = TgMagnetJobStatus.failed;
+        job.message = '115 离线下载失败，可换一个磁力再试';
+        onEvent(job);
+      } else if (matched != null && matched.done) {
+        job.status = TgMagnetJobStatus.completed;
+        job.taskName = matched.name;
+        job.message = '离线完成，可以播放';
+        job.completedAtMs = nowMs;
+        onEvent(job);
+      } else if (nowMs - job.submittedAtMs >=
+          maxWait.inMilliseconds) {
+        job.status = TgMagnetJobStatus.timedOut;
+        job.message = '等待离线完成超时，片子下好后从离线任务页播放';
+        onEvent(job);
+      }
+    }
+  }
+}
