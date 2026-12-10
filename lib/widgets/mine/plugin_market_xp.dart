@@ -200,14 +200,15 @@ class _PluginMarketSectionState extends State<PluginMarketSection> {
 
   List<String> get _categories {
     // 「内核」是固定分类：换引擎本体也走这个市场。
-    // 固定区：内核(空壳隐藏)/idj/enc（2026-12-09 用户令删 app/env、
-    // 新增 idj 与 enc 插件区，条目按类型归位见 entry.zone）。
-    final names = <String>{'全部插件', if (!kShellOnly) '内核', 'idj', 'enc'};
+    // 固定区：内核(空壳隐藏)/idj（2026-12-09 用户令删 app/env、
+    // 新增 idj 插件区，条目按类型归位见 entry.zone；enc 区随
+    // enc 整套下线一起删，2026-12-10）。
+    final names = <String>{'全部插件', if (!kShellOnly) '内核', 'idj'};
     for (final entry in _entries.where((e) => e.installable)) {
       if (entry.zone.isEmpty) continue;
       names.add(entry.zone);
     }
-    const order = ['全部插件', '内核', '影视', '短剧', '听书', '小说', '漫画', 'idj', 'enc'];
+    const order = ['全部插件', '内核', '影视', '短剧', '听书', '小说', '漫画', 'idj'];
     final list = <String>[];
     for (final name in order) {
       if (names.contains(name)) list.add(name);

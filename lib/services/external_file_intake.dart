@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 import '../actress/actress_db_import.dart';
 import '../actress/actress_db_source.dart';
 import '../actress/import_job_service.dart';
-import 'enc_plugin_store.dart';
 import 'idj_plugin_store.dart';
 import 'local_file_import.dart';
 import 'site_library.dart';
@@ -38,8 +37,8 @@ enum ExternalIntakeRoute {
   /// .idjplugin 插件包：走插件商店安装链。
   idjPlugin,
 
-  /// .webox.enc 插件包：走 enc 插件店安装登记。
-  encPlugin,
+  /// 已下架的 .webox.enc 插件包：不再安装，直接给中文说明。
+  removedEnc,
 
   /// 数据库文件：走统一导入认库分发链。
   library,
@@ -59,8 +58,8 @@ ExternalIntakeRoute routeExternalIntakeFile(
   final lowerName = name.toLowerCase();
   final ext = lowerName.contains('.') ? lowerName.split('.').last : '';
   if (ext == 'idjplugin') return ExternalIntakeRoute.idjPlugin;
-  if (looksLikeEncPlugin(lowerName, head)) {
-    return ExternalIntakeRoute.encPlugin;
+  if (lowerName.endsWith('.webox.enc') || lowerName.endsWith('.enc')) {
+    return ExternalIntakeRoute.removedEnc;
   }
   if (ext == 'jar') return ExternalIntakeRoute.localJar;
   if (ext == 'sql' || ext == 'db' || ext == 'gz') {
@@ -177,7 +176,11 @@ class ExternalFileIntakeService {
     return switch (route) {
       ExternalIntakeRoute.text => await _importText(name, bytes),
       ExternalIntakeRoute.idjPlugin => await _importIdjPlugin(name, bytes),
-      ExternalIntakeRoute.encPlugin => await _importEncPlugin(name, bytes),
+      ExternalIntakeRoute.removedEnc => ExternalIntakeResult(
+        fileName: name,
+        ok: false,
+        message: 'enc 插件已下架：加密包无宿主密钥不能播，已从市场移除',
+      ),
       ExternalIntakeRoute.library => await _importLibrary(name, path),
       ExternalIntakeRoute.localJar => ExternalIntakeResult(
         fileName: name,
@@ -229,29 +232,6 @@ class ExternalFileIntakeService {
         fileName: name,
         ok: false,
         message: idjPluginUserErrorText(e, '安装失败，请稍后重试'),
-      );
-    }
-  }
-
-  Future<ExternalIntakeResult> _importEncPlugin(
-    String name,
-    List<int> bytes,
-  ) async {
-    try {
-      final info = await EncPluginStore.instance.installBytes(
-        bytes,
-        name: name.replaceAll(RegExp(r'\.webox\.enc$|\.enc$'), ''),
-      );
-      return ExternalIntakeResult(
-        fileName: name,
-        ok: true,
-        message: '已安装 enc 插件「${info.name}」',
-      );
-    } catch (e) {
-      return ExternalIntakeResult(
-        fileName: name,
-        ok: false,
-        message: e is FormatException ? e.message : 'enc 插件安装失败',
       );
     }
   }

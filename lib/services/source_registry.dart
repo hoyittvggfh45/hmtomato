@@ -548,12 +548,17 @@ class SourceRegistry {
 
   Future<void> load() async {
     if (_loaded) return;
+    // enc 下线（2026-12-10 用户令「那就删除」）：kind 已删，
+    // 旧持久化里的 encPlugin 行在 fromJson 里认不出、直接丢弃；
+    // 读到过就立刻写回一次，不留残留行。
+    var hadEncRows = false;
     try {
       final preferences = await SharedPreferences.getInstance();
       final raw = preferences.getString(_customKey);
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
         if (decoded is List) {
+          hadEncRows = raw.contains('encPlugin');
           _custom = [
             for (final entry in decoded)
               if (entry is Map<String, dynamic>) SourceEntry.fromJson(entry),
@@ -621,7 +626,7 @@ class SourceRegistry {
       }
     } catch (_) {}
     _loaded = true;
-    if (_sqlMigrationRemoved) {
+    if (_sqlMigrationRemoved || hadEncRows) {
       _sqlMigrationRemoved = false;
       await _persist();
     }
@@ -878,9 +883,7 @@ class SourceRegistry {
   /// 行与裸行同站多形）。归一 id、seedId、sqlCanon 任一命中已卸载
   /// 模块即算。模块表未装载时 isUninstalled 恒假，行为与旧版一致。
   bool _isUninstalledBuiltinRow(SourceEntry entry) {
-    if (BuiltinSiteModules.isUninstalled(
-      adultSiteIdForUnifiedId(entry.id),
-    )) {
+    if (BuiltinSiteModules.isUninstalled(adultSiteIdForUnifiedId(entry.id))) {
       return true;
     }
     final seedId = entry.extra['seedId'];

@@ -81,6 +81,7 @@ import 'services/rank_cache.dart';
 import 'services/player_style_config.dart';
 import 'services/site_library.dart';
 import 'services/source_registry.dart';
+import 'services/fxp/plugin_market_store.dart';
 import 'services/idj_plugin_store.dart';
 import 'services/idj_runtime.dart';
 import 'services/jar_bridge.dart';
@@ -207,8 +208,9 @@ Future<void> _prepareRuntime() async {
   // 插件回 false 表示没能调起选择器（没有可分享的应用），必须原样返回：
   // 「调不起来」与「已分享」是两件事。
   SharePlusLite.handler = ({required title, required text}) async {
-    final launched = await const AppMethodChannel('fqapp/share')
-        .invokeMethod<bool>('shareText', {'title': title, 'text': text});
+    final launched = await const AppMethodChannel(
+      'fqapp/share',
+    ).invokeMethod<bool>('shareText', {'title': title, 'text': text});
     return launched ?? false;
   };
   // Rust 核心日志的读取入口：日志页「Rust」视图读 runtime_dir/rust.log。
@@ -411,6 +413,9 @@ Future<void> _initializeLocalData() async {
   } catch (error, stack) {
     AppLog.w('startup', '插件系统接线失败，插件功能本会话不可用', error: error, stack: stack);
   }
+  // enc 整套下线（2026-12-10 用户令「那就删除」）：启动时清掉老
+  // 版本已装 enc 包的载荷与已装账，登记行由登记表 load 自己丢弃。
+  unawaited(PluginMarketStore.instance.purgeRemovedEncPlugins());
   // 内置代理设置（一期）：读盘并按「手动＞系统＞直连」裁决应用一次
   // 出口；失败退化为直连继续，不拖启动。
   unawaited(ProxySettingsStore.instance.load());
@@ -1008,8 +1013,9 @@ class _RootShellState extends State<RootShell>
   Future<void> _onHideNavTab(String id) async {
     final ok = await _bottomNavPrefs.hide(id);
     if (!ok && mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('至少保留一个页签')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('至少保留一个页签')));
     }
   }
 
