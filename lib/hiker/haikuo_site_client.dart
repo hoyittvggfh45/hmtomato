@@ -1324,7 +1324,6 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
     }
     return !s.contains('lazy 解析失败');
   }
-  }
 
   Future<Map<String, dynamic>> _runScript({
     required String script,
