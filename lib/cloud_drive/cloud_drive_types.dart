@@ -101,6 +101,44 @@ class CloudDriveFile {
     thumbnailUrl: thumbnailUrl,
     extra: extra,
   );
+
+  /// 落盘用：文件信息缓存（进程重启后恢复）只存这些字段，不含凭证。
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'isFolder': isFolder,
+    'kind': kind.name,
+    'sizeBytes': sizeBytes,
+    'modifiedMs': modifiedMs,
+    if (durationSeconds != null) 'durationSeconds': durationSeconds,
+    'thumbnailUrl': thumbnailUrl,
+    'extra': extra,
+  };
+
+  factory CloudDriveFile.fromJson(Map<String, dynamic> json) {
+    final kindName = json['kind'] as String? ?? 'other';
+    final kind = CloudFileKind.values.firstWhere(
+      (v) => v.name == kindName,
+      orElse: () => CloudFileKind.other,
+    );
+    final extraRaw = json['extra'];
+    return CloudDriveFile(
+      id: json['id'] as String? ?? '',
+      name: json['name'] as String? ?? '',
+      isFolder: json['isFolder'] == true,
+      kind: kind,
+      sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
+      modifiedMs: (json['modifiedMs'] as num?)?.toInt() ?? 0,
+      durationSeconds: (json['durationSeconds'] as num?)?.toInt(),
+      thumbnailUrl: json['thumbnailUrl'] as String? ?? '',
+      extra: extraRaw is Map
+          ? {
+              for (final e in extraRaw.entries)
+                e.key as String: (e.value ?? '').toString(),
+            }
+          : const {},
+    );
+  }
 }
 
 /// 扩展名 → 类型映射（小写比较，不带点）。

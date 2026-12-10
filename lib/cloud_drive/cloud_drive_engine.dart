@@ -62,10 +62,18 @@ class _FolderPageEntry {
 
 /// 目录里一条卡片的缓存条目（详情/播放时取回文件信息与封面来源）。
 class _CachedEntry {
-  const _CachedEntry({required this.file, required this.coverSource});
+  const _CachedEntry({
+    required this.file,
+    required this.coverSource,
+    this.parentFolderId = '',
+  });
 
   final CloudDriveFile file;
   final CloudCoverSource coverSource;
+
+  /// 该文件所在的父文件夹 id（空表示未知）：内存缓存丢了之后，
+  /// 靠它去父目录重列找回文件，不再回“已过期”。
+  final String parentFolderId;
 }
 
 /// 剧集分组条目：成员文件按集号排序，详情时展开为选集。
@@ -194,6 +202,24 @@ class CloudDriveEngine {
   Future<void>? _diskLoadFuture;
   Timer? _diskWriteTimer;
   final Future<Directory> Function()? _catalogCacheDir;
+
+  /// 文件信息落盘缓存（2026-12-10 文件信息过期修复批）：
+  /// 内存缓存（[_cache]/[_groups]/[_discs]，上限 500 条 FIFO）
+  /// 丢了是旧详情页报“已过期”的根因——进程重启、
+  /// 满 500 条顶掉、引擎重建都会丢，丢了就回空选集加过期
+  /// 提示。文件本身没有期限，丢的只是内存里那条信息。
+  /// 所以三张表各加一层落盘（上限 2000 条，比内存层大，
+  /// 内存顶掉的条目盘里还在）：详情/播放缓存未命中时先从
+  /// 盘里恢复，再走父目录重列，实在找不回来才报真实原因，
+  /// “已过期”这句不再出现。凭证刷新/会话过期时
+  /// 整表清掉（见 [_clearCatalogCaches]），不给换账号后看
+  /// 旧账号文件的机会。落盘只存文件信息与封面来源，不含凭证。
+  final Map<String, _CachedEntry> _diskFileEntries = {};
+  final Map<String, _GroupedEntry> _diskGroups = {};
+  final Map<String, _DiscEntry> _diskDiscs = {};
+  static const _diskFileCap = 2000;
+  Future<void>? _fileCacheLoadFuture;
+  Timer? _fileCacheWriteTimer;
 
   /// 目录页静默刷新发现新文件的钩子（2026-11-29 刮削后台
   /// 自动批挂）：刷新成功且新页里有旧页没有的文件 id 时，
@@ -653,11 +679,37 @@ class CloudDriveEngine {
     }
   }
 
-  void _remember(String key, CloudDriveFile file, CloudCoverSource coverSource) {
+  void _remember(
+    String key,
+    CloudDriveFile file,
+    CloudCoverSource coverSource, {
+    String parentFolderId = '',
+  }) {
     if (_cache.length >= _cacheCap) {
       _cache.remove(_cache.keys.first);
     }
-    _cache[key] = _CachedEntry(file: file, coverSource: coverSource);
+    final entry = _CachedEntry(
+      file: file,
+      coverSource: coverSource,
+      parentFolderId: parentFolderId,
+    );
+    _cache[key] = entry;
+    // 落盘层同记（上限比内存层大，内存顶掉的条目盘里还在，
+    // 详情/播放冷开靠它恢复；已有条目只刷新父文件夹，
+    // 不把旧的父文件夹信息丢掉）。
+    final oldDisk = _diskFileEntries[key];
+    _diskFileEntries.remove(key);
+    _diskFileEntries[key] = parentFolderId.isEmpty && oldDisk != null
+        ? _CachedEntry(
+            file: file,
+            coverSource: coverSource,
+            parentFolderId: oldDisk.parentFolderId,
+          )
+        : entry;
+    while (_diskFileEntries.length > _diskFileCap) {
+      _diskFileEntries.remove(_diskFileEntries.keys.first);
+    }
+    _scheduleFileCacheWrite();
   }
 
   /// 预置一条文件条目进卡片缓存（2026-11-30 镜像批件①：
@@ -679,6 +731,12 @@ class CloudDriveEngine {
       _groups.remove(_groups.keys.first);
     }
     _groups[key] = entry;
+    _diskGroups.remove(key);
+    _diskGroups[key] = entry;
+    while (_diskGroups.length > _diskFileCap) {
+      _diskGroups.remove(_diskGroups.keys.first);
+    }
+    _scheduleFileCacheWrite();
   }
 
   void _rememberDisc(String key, _DiscEntry entry) {
@@ -686,6 +744,12 @@ class CloudDriveEngine {
       _discs.remove(_discs.keys.first);
     }
     _discs[key] = entry;
+    _diskDiscs.remove(key);
+    _diskDiscs[key] = entry;
+    while (_diskDiscs.length > _diskFileCap) {
+      _diskDiscs.remove(_diskDiscs.keys.first);
+    }
+    _scheduleFileCacheWrite();
   }
 
   // -------------------------------------------------------------------------
@@ -732,7 +796,11 @@ class CloudDriveEngine {
   void _clearCatalogCaches() {
     _folderPages.clear();
     _diskPages.clear();
+    _diskFileEntries.clear();
+    _diskGroups.clear();
+    _diskDiscs.clear();
     _scheduleDiskWrite();
+    _scheduleFileCacheWrite();
   }
 
   Future<File?> _diskCacheFile() async {
@@ -743,6 +811,151 @@ class CloudDriveEngine {
       return File('${dir.path}/cloud_catalog_pages.json');
     } catch (_) {
       return null;
+    }
+  }
+
+  /// 文件信息落盘缓存的文件（与目录页缓存分文件写，
+  /// 两个写盘定时器互不干扰）。
+  Future<File?> _fileCacheFile() async {
+    final dirFn = _catalogCacheDir;
+    if (dirFn == null) return null;
+    try {
+      final dir = await dirFn();
+      return File('${dir.path}/cloud_file_cache.json');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 懒加载文件信息落盘缓存：只在详情/播放缓存未命中时触发，
+  /// 启动与浏览不因此多一次读盘。损坏或格式不对就当没有，
+  /// 网络现拉为准，不抛错。
+  Future<void> _ensureFileCacheLoaded() {
+    return _fileCacheLoadFuture ??= () async {
+      final file = await _fileCacheFile();
+      if (file == null) return;
+      try {
+        if (!await file.exists()) return;
+        final decoded = jsonDecode(await file.readAsString());
+        if (decoded is! Map) return;
+        final files = decoded['files'];
+        if (files is Map) {
+          for (final entry in files.entries) {
+            final value = entry.value;
+            if (value is! Map) continue;
+            final fileJson = value['file'];
+            if (fileJson is! Map) continue;
+            final coverName = value['cover'] as String? ?? 'placeholder';
+            _diskFileEntries[entry.key as String] = _CachedEntry(
+              file: CloudDriveFile.fromJson(
+                Map<String, dynamic>.from(fileJson),
+              ),
+              coverSource: CloudCoverSource.values.firstWhere(
+                (v) => v.name == coverName,
+                orElse: () => CloudCoverSource.placeholder,
+              ),
+              parentFolderId: value['parent'] as String? ?? '',
+            );
+          }
+        }
+        final groups = decoded['groups'];
+        if (groups is Map) {
+          for (final entry in groups.entries) {
+            final value = entry.value;
+            if (value is! Map) continue;
+            final members = <CloudDriveFile>[];
+            for (final row in value['members'] as List? ?? const []) {
+              if (row is Map) {
+                members.add(
+                  CloudDriveFile.fromJson(Map<String, dynamic>.from(row)),
+                );
+              }
+            }
+            if (members.isEmpty) continue;
+            _diskGroups[entry.key as String] = _GroupedEntry(
+              members: members,
+              episodeTitles: [
+                for (final t in value['titles'] as List? ?? const [])
+                  (t ?? '').toString(),
+              ],
+              episodeNumbers: [
+                for (final n in value['numbers'] as List? ?? const [])
+                  (n as num?)?.toInt() ?? 0,
+              ],
+              coverSource: CloudCoverSource.values.firstWhere(
+                (v) => v.name == (value['cover'] as String? ?? 'placeholder'),
+                orElse: () => CloudCoverSource.placeholder,
+              ),
+              forceMpv: value['forceMpv'] == true,
+            );
+          }
+        }
+        final discs = decoded['discs'];
+        if (discs is Map) {
+          for (final entry in discs.entries) {
+            final value = entry.value;
+            if (value is! Map) continue;
+            _diskDiscs[entry.key as String] = _DiscEntry(
+              providerId: value['provider'] as String? ?? '',
+              folderId: value['folder'] as String? ?? '',
+              discType: value['type'] as String? ?? '',
+              encrypted: value['encrypted'] == true,
+            );
+          }
+        }
+      } catch (_) {
+        // 缓存文件损坏就当没有，网络现拉为准。
+      }
+    }();
+  }
+
+  void _scheduleFileCacheWrite() {
+    if (_catalogCacheDir == null) return;
+    _fileCacheWriteTimer?.cancel();
+    _fileCacheWriteTimer = Timer(const Duration(milliseconds: 400), () {
+      unawaited(_writeFileCache());
+    });
+  }
+
+  Future<void> _writeFileCache() async {
+    final file = await _fileCacheFile();
+    if (file == null) return;
+    try {
+      await file.parent.create(recursive: true);
+      final data = <String, dynamic>{
+        'files': {
+          for (final entry in _diskFileEntries.entries)
+            entry.key: {
+              'file': entry.value.file.toJson(),
+              'cover': entry.value.coverSource.name,
+              'parent': entry.value.parentFolderId,
+            },
+        },
+        'groups': {
+          for (final entry in _diskGroups.entries)
+            entry.key: {
+              'members': [
+                for (final m in entry.value.members) m.toJson(),
+              ],
+              'titles': entry.value.episodeTitles,
+              'numbers': entry.value.episodeNumbers,
+              'cover': entry.value.coverSource.name,
+              'forceMpv': entry.value.forceMpv,
+            },
+        },
+        'discs': {
+          for (final entry in _diskDiscs.entries)
+            entry.key: {
+              'provider': entry.value.providerId,
+              'folder': entry.value.folderId,
+              'type': entry.value.discType,
+              'encrypted': entry.value.encrypted,
+            },
+        },
+      };
+      await file.writeAsString(jsonEncode(data), flush: true);
+    } catch (_) {
+      // 落盘失败不影响内存缓存继续顶。
     }
   }
 
@@ -847,6 +1060,7 @@ class CloudDriveEngine {
             hasMore: result.hasMore,
             page: page,
             isRoot: isRoot,
+            folderId: folderId,
           ),
         );
         // 新文件信号（刮削后台自动批）：新页里旧页没有的
@@ -961,6 +1175,7 @@ class CloudDriveEngine {
           hasMore: memory.hasMore,
           page: page,
           isRoot: isRoot,
+          folderId: folderId,
         );
       }
       final disk = force ? null : _diskPages[key];
@@ -981,6 +1196,7 @@ class CloudDriveEngine {
         hasMore: result.hasMore,
         page: page,
         isRoot: isRoot,
+        folderId: folderId,
       );
       if (result.files.isNotEmpty) {
         _rememberFolderPage(
@@ -1030,6 +1246,7 @@ class CloudDriveEngine {
       hasMore: false,
       page: page,
       isRoot: false,
+      folderId: folderId,
     );
     if (fallbackNote.isNotEmpty) {
       return CatalogPage(
@@ -1190,6 +1407,7 @@ class CloudDriveEngine {
     required bool hasMore,
     required int page,
     required bool isRoot,
+    String folderId = '',
   }) {
     // 同夹图片索引：base 名 → 缩略图（视频封面第二级兜底用）。
     final imageThumbs = <String, String>{};
@@ -1247,7 +1465,8 @@ class CloudDriveEngine {
         continue;
       }
       final key = dramaId(providerId, folder.id);
-      _remember(key, folder, CloudCoverSource.placeholder);
+      _remember(key, folder, CloudCoverSource.placeholder,
+          parentFolderId: folderId);
       items.add(
         Drama(
           id: key,
@@ -1289,15 +1508,15 @@ class CloudDriveEngine {
       }
     }
     if (vobs.isNotEmpty) {
-      items.add(_vobGroupDrama(providerId, vobs, imageThumbs));
+      items.add(_vobGroupDrama(providerId, vobs, imageThumbs, folderId));
     }
     items.addAll(
-      _seriesGroupDramas(providerId, groupables, imageThumbs, singles),
+      _seriesGroupDramas(providerId, groupables, imageThumbs, singles, folderId),
     );
     for (final file in singles) {
       final cover = _coverFor(file, imageThumbs);
       final key = dramaId(providerId, file.id);
-      _remember(key, file, cover.source);
+      _remember(key, file, cover.source, parentFolderId: folderId);
       items.add(
         Drama(
           id: key,
@@ -1331,6 +1550,7 @@ class CloudDriveEngine {
     String providerId,
     List<CloudDriveFile> vobs,
     Map<String, String> imageThumbs,
+    String folderId,
   ) {
     final sorted = [...vobs]
       ..sort((a, b) => b.sizeBytes.compareTo(a.sizeBytes));
@@ -1341,7 +1561,8 @@ class CloudDriveEngine {
       providerId,
       'vobgroup:${_fnv1aHex(sortedIds.join('|'))}',
     );
-    _remember(dramaId(providerId, main.id), main, cover.source);
+    _remember(dramaId(providerId, main.id), main, cover.source,
+        parentFolderId: folderId);
     _rememberGroup(
       key,
       _GroupedEntry(
@@ -1371,6 +1592,7 @@ class CloudDriveEngine {
     List<CloudDriveFile> groupables,
     Map<String, String> imageThumbs,
     List<CloudDriveFile> leftovers,
+    String folderId,
   ) {
     final buckets = <String, List<(CloudDriveFile, ParsedCloudFileName)>>{};
     final order = <String>[];
@@ -1415,6 +1637,7 @@ class CloudDriveEngine {
           dramaId(providerId, member.$1.id),
           member.$1,
           _coverFor(member.$1, imageThumbs).source,
+          parentFolderId: folderId,
         );
       }
       _rememberGroup(
@@ -1527,13 +1750,151 @@ class CloudDriveEngine {
   }
 
   // -------------------------------------------------------------------------
+  // 缓存未命中恢复（2026-12-10 文件信息过期修复批）
+  // -------------------------------------------------------------------------
+
+  /// 内存目录页里找文件：命中直接拿文件 + 父文件夹 id，
+  /// 不走网络。聚合页（`__all__`）里的文件父文件夹未知，
+  /// 只拿文件、父文件夹记空。
+  ({CloudDriveFile file, String folderId})? _findFileInMemoryPages(
+    String providerId,
+    String fileId,
+  ) {
+    for (final entry in _folderPages.entries) {
+      final parts = entry.key.split('|');
+      if (parts.length < 4 || parts.first != providerId) continue;
+      final found =
+          entry.value.files.where((f) => f.id == fileId).firstOrNull;
+      if (found == null) continue;
+      final folderId = parts.sublist(2, parts.length - 1).join('|');
+      return (
+        file: found,
+        folderId: folderId == cloudDriveAllCategory ? '' : folderId,
+      );
+    }
+    return null;
+  }
+
+  /// 落盘目录页里找卡片所在的父文件夹 id（只拿文件夹 id，
+  /// 文件详情要现列父目录再取）。键是
+  /// '<网盘>|<账号段>|<文件夹>|<页>'，文件夹段里不含 '|'。
+  Future<String?> _findParentFolderIdInDiskPages(
+    String providerId,
+    String dramaIdValue,
+  ) async {
+    await _ensureDiskLoaded();
+    for (final entry in _diskPages.entries) {
+      final parts = entry.key.split('|');
+      if (parts.length < 4 || parts.first != providerId) continue;
+      if (entry.value.items.any((d) => d.id == dramaIdValue)) {
+        final folderId = parts.sublist(2, parts.length - 1).join('|');
+        if (folderId == cloudDriveAllCategory) return null;
+        return folderId;
+      }
+    }
+    return null;
+  }
+
+  /// 内存缓存未命中时找回一条文件信息，按顺序试三路：
+  /// ① 落盘缓存（进程重启、满 500 条顶掉都还在）；
+  /// ② 内存目录页里直接有这条文件（同实例刚拉过目录）；
+  /// ③ 落盘目录页找父文件夹，再现列一遍父目录。
+  /// 三路都找不到回 null；现列父目录时网络报错不吞，抛出去让
+  /// 调用方报真实原因，绝不再谎称“已过期”。
+  Future<_CachedEntry?> _recoverFileEntry(
+    String providerId,
+    String dramaIdValue,
+  ) async {
+    await _ensureFileCacheLoaded();
+    final diskEntry = _diskFileEntries[dramaIdValue];
+    if (diskEntry != null) {
+      _remember(
+        dramaIdValue,
+        diskEntry.file,
+        diskEntry.coverSource,
+        parentFolderId: diskEntry.parentFolderId,
+      );
+      return _cache[dramaIdValue];
+    }
+    final fileId = fileIdOf(dramaIdValue);
+    final inMemoryPage = _findFileInMemoryPages(providerId, fileId);
+    if (inMemoryPage != null) {
+      _remember(
+        dramaIdValue,
+        inMemoryPage.file,
+        CloudCoverSource.placeholder,
+        parentFolderId: inMemoryPage.folderId,
+      );
+      return _cache[dramaIdValue];
+    }
+    final parentFolderId = await _findParentFolderIdInDiskPages(
+      providerId,
+      dramaIdValue,
+    );
+    if (parentFolderId == null) return null;
+    final provider = _provider(providerId);
+    if (provider == null) return null;
+    final credentials = _credentials(providerId);
+    final listing = await provider.listFolder(
+      _httpClient,
+      credentials,
+      parentFolderId,
+      1,
+    );
+    final found = listing.files.where((f) => f.id == fileId).firstOrNull;
+    if (found == null) return null;
+    _remember(
+      dramaIdValue,
+      found,
+      CloudCoverSource.placeholder,
+      parentFolderId: parentFolderId,
+    );
+    return _cache[dramaIdValue];
+  }
+
+  /// 剧集分组缓存未命中时从落盘恢复，成员单卡一并回填内存，
+  /// 播放 resolve 直接命中。
+  Future<_GroupedEntry?> _recoverGroup(String groupKey) async {
+    await _ensureFileCacheLoaded();
+    final diskEntry = _diskGroups[groupKey];
+    if (diskEntry == null) return null;
+    _rememberGroup(groupKey, diskEntry);
+    final providerId = groupKey.contains(':')
+        ? groupKey.substring(0, groupKey.indexOf(':'))
+        : '';
+    for (final member in diskEntry.members) {
+      final memberKey = dramaId(providerId, member.id);
+      final memberDisk = _diskFileEntries[memberKey];
+      if (memberDisk != null) {
+        _remember(
+          memberKey,
+          memberDisk.file,
+          memberDisk.coverSource,
+          parentFolderId: memberDisk.parentFolderId,
+        );
+      }
+    }
+    return _groups[groupKey];
+  }
+
+  /// 光盘条目缓存未命中时从落盘恢复（光盘卡 id 里只有文件夹 id，
+  /// 类型无法反推，只能靠落盘）。
+  Future<_DiscEntry?> _recoverDisc(String discKey) async {
+    await _ensureFileCacheLoaded();
+    final diskEntry = _diskDiscs[discKey];
+    if (diskEntry == null) return null;
+    _rememberDisc(discKey, diskEntry);
+    return _discs[discKey];
+  }
+
+  // -------------------------------------------------------------------------
   // 详情
   // -------------------------------------------------------------------------
 
   Future<DramaDetail> detail(Drama drama) async {
-    final disc = _discs[drama.id];
+    final disc = _discs[drama.id] ?? await _recoverDisc(drama.id);
     if (disc != null) return _discDetail(drama, disc);
-    final group = _groups[drama.id];
+    final group = _groups[drama.id] ?? await _recoverGroup(drama.id);
     if (group != null) {
       return DramaDetail(
         drama,
@@ -1554,14 +1915,28 @@ class CloudDriveEngine {
         ],
       );
     }
-    final entry = _cache[drama.id];
+    // 缓存未命中（进程重启后直接打开旧详情、满 500 条被顶掉、
+    // 引擎重建）：先按落盘缓存 → 内存目录页 → 父目录重列三路
+    // 找回文件信息；找不回来才如实说找不到，取数失败报真实
+    // 原因。文件本身没有期限，“已过期”这句不再出现。
+    _CachedEntry? entry = _cache[drama.id];
+    String? recoverError;
     if (entry == null) {
-      // 缓存未命中（进程重启后直接打开旧详情）：只剩卡片自带信息，
-      // 如实提示返回列表刷新，不编文件信息。
+      try {
+        entry = await _recoverFileEntry(providerIdOf(drama.source), drama.id);
+      } on CloudDriveException catch (e) {
+        recoverError = e.message;
+      } on AppFailure catch (e) {
+        recoverError = e.message;
+      }
+    }
+    if (entry == null) {
       return DramaDetail(
         drama,
         const [],
-        warning: '文件信息已过期，请返回列表重新打开',
+        warning: recoverError == null
+            ? '找不到该文件的信息，请返回列表重新打开'
+            : '文件信息获取失败：$recoverError',
       );
     }
     final file = entry.file;
@@ -1704,9 +2079,21 @@ class CloudDriveEngine {
     }
     final fileId = episode.id.isNotEmpty ? episode.id : fileIdOf(drama.id);
     final key = dramaId(providerId, fileId);
-    final entry = _cache[key] ?? _cache[drama.id];
+    _CachedEntry? entry = _cache[key] ?? _cache[drama.id];
     if (entry == null) {
-      throw AppFailure('文件信息已过期，请返回列表重新打开');
+      // 缓存未命中：先按落盘缓存 → 内存目录页 → 父目录重列三路
+      // 找回文件信息；找不回来才报找不到，取数失败报真实原因。
+      try {
+        entry = await _recoverFileEntry(providerId, key);
+        entry ??= key == drama.id
+            ? null
+            : await _recoverFileEntry(providerId, drama.id);
+      } on CloudDriveException catch (e) {
+        throw AppFailure(e.message);
+      }
+    }
+    if (entry == null) {
+      throw AppFailure('找不到该文件的信息，请返回列表重新打开');
     }
     final file = entry.file;
     if (file.kind != CloudFileKind.video &&

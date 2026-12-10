@@ -355,18 +355,26 @@ void main() {
       );
     });
 
-    test('seed 后 detail 命中、resolve 不再抛过期', () async {
+    test('seed 后 detail 命中、resolve 不再抛找不到', () async {
       const drama = Drama(
         id: 'stub:f1',
         source: 'cloud:stub',
         title: 'f1',
       );
-      // 种之前：冷开未命中（既有口径）。
+      // 种之前：冷开未命中（既有口径）：三路恢复都找不回来，
+      // 如实报找不到，不再谎称“已过期”。
       final before = await engine.detail(drama);
-      expect(before.warning, contains('文件信息已过期'));
+      expect(before.warning, contains('找不到该文件的信息'));
+      expect(before.warning, isNot(contains('已过期')));
       await expectLater(
         engine.resolve(drama, Episode(const {'id': 'f1', 'title': 'x'}, 1)),
-        throwsA(anything),
+        throwsA(
+          isA<AppFailure>().having(
+            (e) => e.message,
+            'message',
+            contains('找不到该文件的信息'),
+          ),
+        ),
       );
 
       final seeded = engine.seedFileEntry(
