@@ -102,6 +102,47 @@ class LinkHostSwapOutcome {
   int get totalChanged => changedByColumn.values.fold(0, (sum, n) => sum + n);
 }
 
+/// 一份库的批量盘点行：只含指定老域名命中（命中 0 也保留
+/// 一行，界面明示「不用换」）。
+class BatchLinkScanEntry {
+  const BatchLinkScanEntry({
+    required this.name,
+    required this.dbPath,
+    required this.isImported,
+    required this.legacyRows,
+    required this.rowsByColumn,
+    this.scanErrorZh,
+  });
+
+  final String name;
+  final String dbPath;
+
+  /// true=导入库，false=挂载库。
+  final bool isImported;
+
+  /// 指定域名总行数（= rowsByColumn 之和）。
+  final int legacyRows;
+
+  /// 列 label → 行数。
+  final Map<String, int> rowsByColumn;
+
+  /// 扫不动时中文原因，该库不可勾选。
+  final String? scanErrorZh;
+}
+
+/// 一份库的批量执行结果：复用 LinkHostSwapOutcome，另加
+/// restored（失败后是否已从 .bak 把原文件拷回）。
+class BatchLinkSwapEntry {
+  const BatchLinkSwapEntry({required this.outcome, required this.restored});
+
+  /// 含 old/new/changedByColumn/backupPath/needed/
+  /// residualRows/errorZh。
+  final LinkHostSwapOutcome outcome;
+
+  /// 失败后是否已从 .bak 把原文件拷回。
+  final bool restored;
+}
+
 /// 链接 host 形态：scheme://[userinfo@]host[:port]，host
 /// 至少含一个点（公网域名/IP 的实际形态）；盘点与替换共
 /// 用同一条正则，保证「数出来的条数」与「能改的行」严格
@@ -774,9 +815,166 @@ class ActressDbLinkRewriter {
     }
   }
 
+  /// 一份库的批量盘点行：只含指定老域名命中（命中 0 也保留
+  /// 一行，界面明示「不用换」）。
+  /// [searchHost] 为空时查 who's 老域名（自动查找）；手动
+  /// 查找时由调用方传入用户输入的域名。
+  /// 注意：手动查找只数命中、不给替换入口——替换源在数据层
+  /// 锁死只换 who's 老域名，别家域名只展示。
+  /// 批量扫描：逐库串行。先 fileHasLegacyHost() 做字节预筛
+  /// ——文件里连老域名都没有的库直接记 0 行、不开库全扫；
+  /// 有命中才 scanByPath() 全表全列数出按列分布。单库扫失败
+  /// 不挡其他库，该库记 scanErrorZh、界面置灰不可勾选。
+  /// 扫描全程只读，不备份、不写库、不记戳记。
+  Future<List<BatchLinkScanEntry>> scanAllWhosLegacy(
+    List<({String name, String dbPath, bool isImported})> libraries, {
+    String? searchHost,
+  }) async {
+    final host = (searchHost ?? '').trim().toLowerCase();
+    final target = host.isEmpty ? kWhosLegacyLinkHost : host;
+    final out = <BatchLinkScanEntry>[];
+    for (final lib in libraries) {
+      try {
+        if (target == kWhosLegacyLinkHost &&
+            !await fileHasLegacyHost(lib.dbPath)) {
+          out.add(
+            BatchLinkScanEntry(
+              name: lib.name,
+              dbPath: lib.dbPath,
+              isImported: lib.isImported,
+              legacyRows: 0,
+              rowsByColumn: const {},
+            ),
+          );
+          continue;
+        }
+        final stats = await scanByPath(lib.dbPath);
+        final hit = stats.where((s) => s.host == target).toList();
+        final rows = hit.isEmpty
+            ? const <String, int>{}
+            : hit.first.rowsByColumn;
+        out.add(
+          BatchLinkScanEntry(
+            name: lib.name,
+            dbPath: lib.dbPath,
+            isImported: lib.isImported,
+            legacyRows: rows.values.fold(0, (sum, n) => sum + n),
+            rowsByColumn: rows,
+          ),
+        );
+      } catch (e) {
+        out.add(
+          BatchLinkScanEntry(
+            name: lib.name,
+            dbPath: lib.dbPath,
+            isImported: lib.isImported,
+            legacyRows: 0,
+            rowsByColumn: const {},
+            scanErrorZh: importFailureZh(e),
+          ),
+        );
+      }
+    }
+    return out;
+  }
+
+  /// 一份库的批量执行结果：复用 LinkHostSwapOutcome，另加
+  /// restored（失败后是否已从 .bak 把原文件拷回）。
+  /// 批量执行：逐库串行（写库是单事务活，并发互相踩备份），
+  /// onProgress 逐库报 (done, total, dbPath)。每库：先
+  /// backupLibraryFile() 备份 → swapWhosLegacyHost() 执行 →
+  /// 抛错，或 outcome.residualRows > 0（补刀后仍残留），就把
+  /// .bak 拷回原路径、删 -wal/-shm，restored=true；其余成功/
+  /// 不用换（needed=false）原样返回。一库失败不挡后库。
+  /// isCancelled 为真时停掉剩余未跑的库（已跑完的不动、正在
+  /// 跑的那一份跑完当前事务为止，不中途掐事务）。
+  /// 记忆口径不变：只有 residualRows == 0 的成功库由 swapHost
+  /// 内 recordSwap() 记戳记；失败/回滚的库不记。
+  Future<List<BatchLinkSwapEntry>> swapAllWhosLegacyBatch({
+    required List<String> dbPaths,
+    required String newHostInput,
+    void Function(int done, int total, String dbPath)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
+    final out = <BatchLinkSwapEntry>[];
+    for (var i = 0; i < dbPaths.length; i++) {
+      final path = dbPaths[i];
+      if (isCancelled != null && isCancelled()) break;
+      onProgress?.call(i, dbPaths.length, path);
+      String? preBackup;
+      try {
+        preBackup = await backupLibraryFile(path);
+      } catch (_) {
+        preBackup = null;
+      }
+      try {
+        final outcome = await swapWhosLegacyHost(
+          dbPath: path,
+          newHostInput: newHostInput,
+        );
+        if (outcome.needed && outcome.residualRows > 0) {
+          final restored = await _restoreFromBackup(path, preBackup);
+          out.add(
+            BatchLinkSwapEntry(
+              outcome: LinkHostSwapOutcome(
+                oldHost: outcome.oldHost,
+                newHost: outcome.newHost,
+                changedByColumn: outcome.changedByColumn,
+                backupPath: outcome.backupPath ?? preBackup,
+                needed: outcome.needed,
+                residualRows: outcome.residualRows,
+                errorZh:
+                    '复核残留 ${outcome.residualRows} 条，'
+                    '${restored ? '已从备份还原' : '还原失败，请手动用 .bak 恢复'}',
+              ),
+              restored: restored,
+            ),
+          );
+        } else {
+          out.add(BatchLinkSwapEntry(outcome: outcome, restored: false));
+        }
+      } catch (e) {
+        final restored = await _restoreFromBackup(path, preBackup);
+        out.add(
+          BatchLinkSwapEntry(
+            outcome: LinkHostSwapOutcome(
+              oldHost: kWhosLegacyLinkHost,
+              newHost: parseNewHostInput(newHostInput) ?? newHostInput.trim(),
+              changedByColumn: const {},
+              backupPath: preBackup,
+              needed: false,
+              errorZh:
+                  '${importFailureZh(e)}'
+                  '${restored ? '，已从备份还原' : '，还原失败，请手动用 .bak 恢复'}',
+            ),
+            restored: restored,
+          ),
+        );
+      }
+    }
+    onProgress?.call(dbPaths.length, dbPaths.length, '');
+    return out;
+  }
+
+  /// 把 .bak 拷回原路径、清 -wal/-shm 侧车。无备份回 false。
+  Future<bool> _restoreFromBackup(String dbPath, String? backupPath) async {
+    if (backupPath == null) return false;
+    try {
+      await File(backupPath).copy(dbPath);
+      for (final suffix in ['-wal', '-shm']) {
+        try {
+          await File('$dbPath$suffix').delete();
+        } catch (_) {}
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 批量：一次把多份库里的 who's 老域名全换掉（2027-02
   /// 用户令「挂载的 db 一键修复、批量快速更换」）。逐份串行
-  /// 跑（写库本来就是单事务的活，并发会互相踩备份），一份
+  /// 跑（写库本来就是单事务的活，并发互相踩备份），一份
   /// 出错不影响后面，每份的结果都带回来汇总。
   Future<List<LinkHostSwapOutcome>> swapAllWhosLegacy({
     required List<String> dbPaths,
