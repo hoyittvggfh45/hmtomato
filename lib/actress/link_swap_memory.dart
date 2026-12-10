@@ -59,8 +59,11 @@ class LinkSwapMark {
 
 /// 换域名记忆存储（JSON 落应用私有文档目录，跟挂载登记同路数）。
 class LinkSwapMemory {
-  LinkSwapMemory({Future<Directory> Function()? directoryResolver})
-    : _directoryResolver = directoryResolver ?? _defaultDirectory;
+  LinkSwapMemory({
+    Future<Directory> Function()? directoryResolver,
+    Future<Directory?> Function()? mirrorDirectoryResolver,
+  }) : _directoryResolver = directoryResolver ?? _defaultDirectory,
+       _mirrorDirectoryResolver = mirrorDirectoryResolver;
 
   static LinkSwapMemory instance = LinkSwapMemory();
 
@@ -69,6 +72,10 @@ class LinkSwapMemory {
 
   final Future<Directory> Function() _directoryResolver;
 
+  /// 镜像目录注入（只供单测注入临时目录；生产调用方一律不动，
+  /// 默认 null 时走现行 [_mirrorDirectory]）。
+  final Future<Directory?> Function()? _mirrorDirectoryResolver;
+
   String? _defaultHost;
   Map<String, LinkSwapMark> _marks = <String, LinkSwapMark>{};
   bool _loaded = false;
@@ -76,7 +83,7 @@ class LinkSwapMemory {
   /// 外部存储上的镜像（2026-12-07）：应用私有目录在**卸载重装**时会被
   /// 系统清掉，用户说的正是「卸载重做、重新挂载又要换」。所以再往
   /// 手机存储的 MYTV 目录写一份小镜像——那个目录随手机走、重装还在。
-  /// 没有「所有文件访问权限」或目录不存在就跳过，不影响主存储。
+  /// 目录不存在时尽力建出，建不出（没权限）才跳过，不影响主存储。
   static const String mirrorFileName = '.hmtomato_link_swap.json';
 
   Future<Directory?> _mirrorDirectory() async {
@@ -87,7 +94,15 @@ class LinkSwapMemory {
       );
       if (root.isEmpty) return null;
       final dir = Directory(p.join(root, 'MYTV'));
-      if (!await dir.exists()) return null;
+      if (!await dir.exists()) {
+        // 换域名那一刻 MYTV 在就能留下镜像：目录不在先尽力建出，
+        // 建失败（没权限）仍回 null、静默跳过，不影响主存储。
+        try {
+          await dir.create(recursive: true);
+        } catch (_) {
+          return null;
+        }
+      }
       return dir;
     } catch (_) {
       return null;
@@ -95,8 +110,24 @@ class LinkSwapMemory {
   }
 
   Future<File?> _mirrorFile() async {
-    final dir = await _mirrorDirectory();
+    Directory? dir;
+    if (_mirrorDirectoryResolver != null) {
+      try {
+        dir = await _mirrorDirectoryResolver!();
+      } catch (_) {
+        return null;
+      }
+    } else {
+      dir = await _mirrorDirectory();
+    }
     if (dir == null) return null;
+    if (!await dir.exists()) {
+      try {
+        await dir.create(recursive: true);
+      } catch (_) {
+        return null;
+      }
+    }
     return File(p.join(dir.path, mirrorFileName));
   }
 
@@ -110,26 +141,30 @@ class LinkSwapMemory {
     _loaded = true;
     try {
       final file = await _file();
-      if (!await file.exists()) return;
-      final decoded = jsonDecode(await file.readAsString());
-      if (decoded is! Map) return;
-      final host = decoded['h'];
-      if (host is String && host.isNotEmpty) _defaultHost = host;
-      final marks = decoded['m'];
-      if (marks is Map) {
-        final out = <String, LinkSwapMark>{};
-        marks.forEach((key, value) {
-          if (key is String && value is Map) {
-            out[key] = LinkSwapMark.fromJson(
-              value.map((k, v) => MapEntry(k.toString(), v)),
-            );
+      if (await file.exists()) {
+        final decoded = jsonDecode(await file.readAsString());
+        if (decoded is Map) {
+          final host = decoded['h'];
+          if (host is String && host.isNotEmpty) _defaultHost = host;
+          final marks = decoded['m'];
+          if (marks is Map) {
+            final out = <String, LinkSwapMark>{};
+            marks.forEach((key, value) {
+              if (key is String && value is Map) {
+                out[key] = LinkSwapMark.fromJson(
+                  value.map((k, v) => MapEntry(k.toString(), v)),
+                );
+              }
+            });
+            _marks = out;
           }
-        });
-        _marks = out;
+        }
       }
     } catch (_) {
-      // 读不到按没有记忆处理，不挡功能。
+      // 私有文件读不到按没有记忆处理，不挡功能。
     }
+    // 无论私有文件在不在，MYTV 镜像都要吸一次：重装后私有文件必定不在，
+    // 只有镜像能把上次换成的域名接回来。
     await _absorbMirror();
   }
 
