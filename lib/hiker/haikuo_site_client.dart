@@ -14,6 +14,7 @@ import 'haikuo_js_prelude.dart';
 import 'haikuo_program.dart';
 import 'haikuo_store.dart';
 import 'haikuo_text_clean.dart';
+import 'haikuo_ticket.dart';
 import 'hghubx_site_client.dart';
 
 export 'haikuo_entities.dart' show decodeHaikuoEntities;
@@ -1048,6 +1049,13 @@ class HaikuoVarsStore {
   Map<String, dynamic> _cache = {};
   bool _loaded = false;
 
+  /// 旧版文件里 myVar 与 var 混写在同一张表里且已持久化：
+  /// 按官方内存语义，myVar 重启即失——无标记的旧文件一次丢弃
+  /// 全部内容（myVar 与 var 本就分不清，官方口径下两者都是进程
+  /// 内变量，丢一次即与官方对齐；此后写文件一律带 `__hk_myvar_split`
+  /// 标记，标记本身不进内存表）。
+  static const String _splitMarker = '__hk_myvar_split';
+
   Future<Map<String, dynamic>> read() async {
     if (_loaded) return Map.of(_cache);
     _loaded = true;
@@ -1057,7 +1065,16 @@ class HaikuoVarsStore {
         if (await f.exists()) {
           final decoded = jsonDecode(await f.readAsString());
           if (decoded is Map) {
-            _cache = {for (final e in decoded.entries) '${e.key}': e.value};
+            final map = {
+              for (final e in decoded.entries) '${e.key}': e.value,
+            };
+            if (map.containsKey(_splitMarker)) {
+              map.remove(_splitMarker);
+              _cache = map;
+            } else {
+              // 无标记 = 旧版持久化文件：内容一次丢弃，不复活。
+              _cache = {};
+            }
           }
         }
       } catch (_) {
@@ -1075,12 +1092,15 @@ class HaikuoVarsStore {
     if (f == null) return;
     try {
       await f.parent.create(recursive: true);
-      await f.writeAsString(jsonEncode(_cache));
+      await f.writeAsString(jsonEncode({..._cache, _splitMarker: 1}));
     } catch (_) {
       // 写不进只丢本次持久化，不拦规则。
     }
   }
 }
+
+/// 进程共享的 myVar 表见 `haikuo_ticket.dart` 的 [haikuoMyVarStore]
+///（官方进程级 `varMap` 的 myVar 一半）。
 
 // ---------------------------------------------------------------------------
 // 客户端
@@ -1091,15 +1111,25 @@ const String haikuoPageTabPrefix = 'page:';
 
 const String _pageTabPrefix = haikuoPageTabPrefix;
 
+/// 过期列表/搜索结果：已有更新的请求发出，本次结果已丢弃。
+/// 调用方应静默忽略，不得当错误展示、不得用它覆盖当前内容。
+class HaikuoStaleResult implements Exception {
+  const HaikuoStaleResult();
+  @override
+  String toString() => 'HaikuoStaleResult: 已有更新的请求，本次结果已丢弃';
+}
+
 class HaikuoSiteContentClient extends DramaSiteContentClient {
   HaikuoSiteContentClient({
     required this.program,
     required this.rule,
     HaikuoEvalFn? evalFn,
     HaikuoVarsStore? varsStore,
+    HaikuoMyVarStore? myVarsStore,
     String? cryptoFactorySource,
   }) : _evalFn = evalFn ?? _defaultHaikuoEval,
        _varsStore = varsStore ?? HaikuoVarsStore(),
+       _myVarsStore = myVarsStore ?? haikuoMyVarStore,
        _cryptoFactorySource =
            cryptoFactorySource ?? haikuoCryptoFactorySource();
 
@@ -1107,7 +1137,12 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
   final HaikuoRuleData rule;
   final HaikuoEvalFn _evalFn;
   final HaikuoVarsStore _varsStore;
+  final HaikuoMyVarStore _myVarsStore;
   final String _cryptoFactorySource;
+
+  /// 本规则的 MY_TICKET：进程内按 program 稳定，同名不同体票据不同。
+  String get _ticket =>
+      HaikuoTicketRegistry.instance.ticketForProgram(program.id, rule.title);
 
   /// 详情缓存：同一客户端实例内 detail 只跑一次（详情页的目录与
   /// 简介加载器共用，与 openDramaSiteItem 的缓存口径一致）。
@@ -1120,6 +1155,29 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
   /// 分类 id -> 那次点击要跑的代码。选分类时原样重放一遍。
   final Map<String, ({String code, String base})> _navTaps = {};
   int _navTapSeq = 0;
+
+  /// 防串页票据（官方 validTicket 等价物）：每次分类切换/翻页/
+  /// 搜索发新票据，旧票据的结果回来直接丢弃，不覆盖新内容。
+  /// 计数器只增不减、永不复用；客户端实例随规则走（每次打开规则
+  /// 建新客户端，天然等价于官方"每次 process 重置"）。
+  /// 分类与搜索用两个独立计数器：搜一次词不应作废正在飞的列表
+  /// 请求，反之亦然。
+  int _catalogTicket = 0;
+  int _searchTicket = 0;
+
+  int _issueCatalogTicket() => ++_catalogTicket;
+  int _issueSearchTicket() => ++_searchTicket;
+  bool _isCurrentCatalogTicket(int ticket) => ticket == _catalogTicket;
+  bool _isCurrentSearchTicket(int ticket) => ticket == _searchTicket;
+
+  /// 票据过期时抛专用异常（调用方静默忽略，不当错误展示）。
+  void _checkCatalogTicket(int ticket) {
+    if (!_isCurrentCatalogTicket(ticket)) throw const HaikuoStaleResult();
+  }
+
+  void _checkSearchTicket(int ticket) {
+    if (!_isCurrentSearchTicket(ticket)) throw const HaikuoStaleResult();
+  }
 
   Future<Map<String, dynamic>> _runScript({
     required String script,
@@ -1135,9 +1193,12 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
     int timeoutMs = 30000,
   }) async {
     final vars = await _varsStore.read();
+    final ticket = _ticket;
     final assembled = buildHaikuoEvalScript(
       cryptoFactorySource: _cryptoFactorySource,
       vars: vars,
+      myVars: _myVarsStore.snapshot(ticket),
+      ticket: ticket,
       myUrl: myUrl,
       page: page,
       cls: cls,
@@ -1158,9 +1219,15 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
       result = await _evalFn(assembled, timeoutMs: timeoutMs);
     } catch (e) {
       debugPrint('海阔规则执行失败（${program.name}）：$e');
+      // 报错行号换算（MY_PRE_LINE 口径）：组装脚本里的行号先换算回
+      // 用户规则行号，再进下面的中文口径。
+      final adjusted = haikuoAdjustErrorLine(
+        '$e',
+        _preLineOf(assembled),
+      );
       // 云盾是站点侧的限制，不是壳缺能力、也不是规则写错：原样给中文
       // 原因，别让用户拿「规则执行失败」去反复改一条本来对的规则。
-      if ('$e'.contains('Cloudflare')) {
+      if (adjusted.contains('Cloudflare')) {
         throw StateError('这个站被 Cloudflare 盾挡住了（不是规则本身的问题），需要过盾中转才能取到内容');
       }
       // 放宽口径：缺哪项宿主能力就中文点名，不给一句没头没尾的
@@ -1168,7 +1235,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
       // 本身的问题。认不出具体能力的仍走通用说法。
       final missing = RegExp(
         r'(\$?\w+) is not defined|(\$?\w+) is not a function',
-      ).firstMatch('$e');
+      ).firstMatch(adjusted);
       if (missing != null) {
         final name = missing.group(1) ?? missing.group(2) ?? '';
         if (name.isNotEmpty) {
@@ -1190,7 +1257,25 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         for (final e in newVars.entries) '${e.key}': e.value,
       });
     }
+    // myVars 只回进程内表，永不落盘（putMyVar 内存语义）。
+    final newMyVars = envelope['myVars'];
+    if (newMyVars is Map) {
+      _myVarsStore.replace(ticket, {
+        for (final e in newMyVars.entries) '${e.key}': e.value,
+      });
+    }
+    // 规则调 setError 记的账：按错误处理，不当正常结果回。
+    final reportedError = envelope['error'];
+    if (reportedError is String && reportedError.isNotEmpty) {
+      throw StateError(reportedError);
+    }
     return envelope;
+  }
+
+  /// 组装脚本首行的 `const MY_PRE_LINE = N;`（无则 0）。
+  static int _preLineOf(String assembled) {
+    final m = RegExp(r'^const MY_PRE_LINE = (\d+);').firstMatch(assembled);
+    return int.tryParse(m?.group(1) ?? '') ?? 0;
   }
 
   List<dynamic> _itemsOf(Map<String, dynamic> envelope) {
@@ -1432,6 +1517,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
     String pagePath,
     int page,
   ) async {
+    final ticket = _issueCatalogTicket();
     final code = rule.pages[pagePath] ?? '';
     if (code.trim().isEmpty) {
       return const DramaSiteCatalogPage(items: [], hasMore: false);
@@ -1449,6 +1535,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
       page: page,
       cls: '',
     );
+    _checkCatalogTicket(ticket);
     final items = haikuoMapCatalogItems(
       _itemsOf(envelope),
       fromSearch: false,
@@ -1467,6 +1554,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
     String categoryId,
     int page,
   ) async {
+    final ticket = _issueCatalogTicket();
     final ruleIdx = categoryId.indexOf('@rule=');
     final base = categoryId.substring(0, ruleIdx).replaceAll('fypage', '$page');
     var code = categoryId.substring(ruleIdx + '@rule='.length);
@@ -1489,6 +1577,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
       cls: '',
       timeoutMs: 45000,
     );
+    _checkCatalogTicket(ticket);
     final items = haikuoMapCatalogItems(
       _itemsOf(envelope),
       fromSearch: false,
@@ -1502,6 +1591,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
     int page,
     Map<String, String> filters,
   ) async {
+    final ticket = _issueCatalogTicket();
     if (rule.isHghubx) {
       return const DramaSiteCatalogPage(items: [], hasMore: false);
     }
@@ -1517,7 +1607,11 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
     // 改 myVar 换分类 + 刷新,刷新在壳里是空实现),再按新的变量
     // 跑列表。这是 Jable 这类小程序唯一的换分类方式。
     final navTap = _navTaps[categoryId];
-    if (navTap != null) await _runCategoryTap(navTap, page);
+    if (navTap != null) {
+      await _runCategoryTap(navTap, page);
+      // 点击已跑完、取列表前：已有更新的请求发出，本次不再取列表。
+      _checkCatalogTicket(ticket);
+    }
     final cls = categoryId == 'all' || navTap != null ? '' : categoryId;
     final area = filters['area'] ?? '';
     final year = filters['year'] ?? '';
@@ -1578,6 +1672,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         sort: sort,
       );
     }
+    _checkCatalogTicket(ticket);
     final items = haikuoMapCatalogItems(
       _itemsOf(envelope),
       fromSearch: false,
@@ -1588,6 +1683,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
 
   @override
   Future<List<DramaSiteItem>> search(String query) async {
+    final ticket = _issueSearchTicket();
     if (rule.isHghubx || rule.isLinkForm) return const [];
     final myUrl = haikuoSearchUrl(rule, query, 1);
     final Map<String, dynamic> envelope;
@@ -1632,6 +1728,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         keyword: query,
       );
     }
+    _checkSearchTicket(ticket);
     return haikuoMapCatalogItems(
       _itemsOf(envelope),
       fromSearch: true,
@@ -1919,9 +2016,12 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         throw StateError('该集是选择器解析，壳内暂不支持');
       }
       final vars = await _varsStore.read();
+      final ticket = _ticket;
       final assembled = buildHaikuoEvalScript(
         cryptoFactorySource: _cryptoFactorySource,
         vars: vars,
+        myVars: _myVarsStore.snapshot(ticket),
+        ticket: ticket,
         myUrl: base,
         page: 1,
         cls: '',
@@ -1936,7 +2036,10 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
       try {
         result = await _evalFn(assembled, timeoutMs: 45000);
       } catch (e) {
-        debugPrint('海阔 lazy 解析失败（${program.name}）：$e');
+        debugPrint(
+          '海阔 lazy 解析失败（${program.name}）：'
+          '${haikuoAdjustErrorLine('$e', _preLineOf(assembled))}',
+        );
         throw StateError('播放解析失败，请稍后重试');
       }
       if (result is! Map) throw StateError('播放解析没有返回结果');
@@ -1945,6 +2048,13 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
       if (newVars is Map) {
         await _varsStore.write({
           for (final e in newVars.entries) '${e.key}': e.value,
+        });
+      }
+      // myVars 只回进程内表，永不落盘（putMyVar 内存语义）。
+      final newMyVars = envelope['myVars'];
+      if (newMyVars is Map) {
+        _myVarsStore.replace(ticket, {
+          for (final e in newMyVars.entries) '${e.key}': e.value,
         });
       }
       final lazy = envelope['lazy'];

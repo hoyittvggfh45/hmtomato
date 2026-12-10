@@ -26,12 +26,14 @@ const out = {
   vars: (function () {
     putVar('alpha', '1');
     putVar('beta', '2');
+    putMyVar('m1', 'x');
+    putMyVar('m2', 'y');
     putVar('__hk_internal', 'x');
     const before = listMyVarKeys().sort();
-    clearMyVar('alpha');
+    clearMyVar('m1');
     const after = listMyVarKeys().sort();
     clearMyVar();
-    return { before: before, after: after, cleared: listMyVarKeys() };
+    return { before: before, after: after, cleared: listMyVarKeys(), varKept: getVar('alpha') };
   })(),
 };
 process.stdout.write(JSON.stringify(out));
@@ -57,9 +59,11 @@ process.stdout.write(JSON.stringify(out));
     expect(decoded['jsonBroken'], 'not json at all');
 
     final vars = Map<String, dynamic>.from(decoded['vars'] as Map);
-    // 内部旁路键（`__hk_` 前缀）不进 listMyVarKeys；清单个与清全部都生效。
-    expect(vars['before'], ['alpha', 'beta']);
-    expect(vars['after'], ['beta']);
+    // myVar 与 var 分仓（官方口径）：listMyVarKeys 只列 myVar 键，
+    // putVar 的键不进清单；clearMyVar 只清 myVar，不动 putVar。
+    expect(vars['before'], ['m1', 'm2']);
+    expect(vars['after'], ['m2']);
     expect(vars['cleared'], isEmpty);
+    expect(vars['varKept'], '1');
   });
 }

@@ -4847,42 +4847,40 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
       writeThroughSessionVars('clear', String(key), '');
     }
   }
-  // MyVar/Item 按规则隔离：键 = 前缀 + 归一化规则标题 + '_' + 键名。
-  // 读时新键优先、旧全局键兜底（老规则已存的值不丢）；写只写新键。
+  // MyVar：官方内存变量（进程内有效，重启即失），按 MY_TICKET 隔离。
+  // 一期页内只跑当前一条规则，页内内存表即票据表；旧 localStorage
+  // `mv_` 键是已持久化的幽灵变量，启动时一次清掉、永不再读——
+  // 跨重启残留的旧 myVar 不得复活。Item（setItem/getItem）是官方
+  // 持久存储口径，保持 localStorage `it_` 键不动。
+  var myVars = {};
+  try {
+    var __hkStaleMy = [];
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      if (k && k.indexOf('mv_') === 0) __hkStaleMy.push(k);
+    }
+    __hkStaleMy.forEach(function (k) { try { localStorage.removeItem(k); } catch (e) {} });
+  } catch (e) {}
+  function clearMyVar(key) {
+    if (key === undefined || key === null || key === '') myVars = {};
+    else delete myVars[String(key)];
+  }
+  function listMyVarKeys() {
+    var out = [];
+    for (var k in myVars) {
+      if (Object.prototype.hasOwnProperty.call(myVars, k)) out.push(k);
+    }
+    return out;
+  }
+  // Item 按规则隔离：键 = 前缀 + 归一化规则标题 + '_' + 键名
+  // （官方持久存储口径，保持 localStorage，不动）。
   function ruleStorageKey() {
     try {
       var rule = (typeof MY_RULE !== 'undefined' && MY_RULE) || (PROGRAM.rule || {});
       return encodeURIComponent(normalizeRuleTitleJS(rule.title || rule.name || ''));
     } catch (e) { return ''; }
   }
-  function myVarStorageKey(key) { return 'mv_' + ruleStorageKey() + '_' + String(key); }
   function itemStorageKey(key) { return 'it_' + ruleStorageKey() + '_' + String(key); }
-  function clearMyVar(key) {
-    try {
-      if (key === undefined || key === null || key === '') {
-        var prefix = 'mv_' + ruleStorageKey() + '_';
-        var keys = [];
-        for (var i = 0; i < localStorage.length; i++) {
-          var k = localStorage.key(i);
-          if (k && k.indexOf(prefix) === 0) keys.push(k);
-        }
-        keys.forEach(function (k) { localStorage.removeItem(k); });
-      } else {
-        localStorage.removeItem(myVarStorageKey(key));
-      }
-    } catch (e) {}
-  }
-  function listMyVarKeys() {
-    var out = [];
-    try {
-      var prefix = 'mv_' + ruleStorageKey() + '_';
-      for (var i = 0; i < localStorage.length; i++) {
-        var k = localStorage.key(i);
-        if (k && k.indexOf(prefix) === 0) out.push(k.slice(prefix.length));
-      }
-    } catch (e) {}
-    return out;
-  }
   // sleep：同步忙等（运行时本就是同步 XHR 模型），上限 10 秒防卡死。
   function sleep(ms) {
     var wait = Math.max(0, Math.min(10000, Number(ms) || 0));
@@ -4926,18 +4924,17 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
   }
   function getMyVar(key, fallback) {
     var fb = fallback === undefined ? '' : fallback;
-    try {
-      var v = localStorage.getItem(myVarStorageKey(key));
-      if (v !== null) return v;
-      // 旧键回落改读会话镜像（仅同会话内有效）；旧 localStorage `v_`
-      // 值不再被读到（E33 语义收紧，`mv_` 新键值不受影响）。
-      ensureSessionVars();
-      var k = String(key);
-      if (Object.prototype.hasOwnProperty.call(sessionVars, k)) return sessionVars[k];
-      return fb;
-    } catch (e) { return fb; }
+    var k = String(key);
+    if (Object.prototype.hasOwnProperty.call(myVars, k)) return myVars[k];
+    return fb;
   }
-  function putMyVar(key, value) { try { localStorage.setItem(myVarStorageKey(key), value == null ? '' : String(value)); } catch (e) {} }
+  function putMyVar(key, value) {
+    if (key !== null && typeof key === 'object') {
+      if (typeof key.key === 'string') { putMyVar(key.key, key.value); }
+      return;
+    }
+    myVars[String(key)] = value == null ? '' : String(value);
+  }
   function getItem(key, fallback) {
     var fb = fallback === undefined ? '' : fallback;
     try {
@@ -5055,7 +5052,20 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
     return '';
   }
   function getRule() { return MY_RULE; }
-  function setError(msg) { say(msg); }
+  // setError（官方口径）：报错行号用 MY_PRE_LINE 换算回用户规则真实
+  // 行号（`N - MY_PRE_LINE - 1`，仅差值为正时；一期 MY_PRE_LINE = 0，
+  // 行号即用户行号，不换算），超 2000 字符截断。
+  function setError(msg) {
+    var text = String(msg == null ? '' : (msg && msg.stack ? msg.stack : msg));
+    if (typeof MY_PRE_LINE === 'number' && MY_PRE_LINE > 0) {
+      text = text.replace(/line (\d+)/g, function (m, n) {
+        var r = Number(n) - MY_PRE_LINE - 1;
+        return 'line ' + (r > 0 ? r : n);
+      });
+    }
+    if (text.length > 2000) text = text.slice(0, 2000);
+    say(text);
+  }
   function getColTypes() {
     return ['movie_3', 'movie_3_marquee', 'movie_2', 'movie_1', 'movie_1_left_pic', 'movie_1_vertical_pic', 'movie_1_vertical_pic_blur', 'text_1', 'text_center_1', 'text_2', 'text_3', 'text_4', 'text_5', 'long_text', 'rich_text', 'pic_3', 'pic_3_square', 'pic_2', 'pic_2_card', 'pic_1', 'pic_1_full', 'pic_1_center', 'icon_4', 'icon_4_card', 'icon_small_4', 'icon_small_3', 'icon_round_4', 'icon_round_small_4', 'icon_2', 'icon_2_round', 'line', 'line_blank', 'avatar', 'text_icon', 'blank_block', 'big_blank_block', 'flex_button', 'scroll_button', 'card_pic_2', 'card_pic_1', 'card_pic_2_2', 'card_pic_2_2_left', 'card_pic_3', 'input', 'icon_1_search', 'x5_webview_single'];
   }
@@ -6069,6 +6079,14 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
   var MY_URL = homeUrl();
   var MY_RULE = PROGRAM.rule || {};
   ensureRulePageList(MY_RULE);
+  // MY_TICKET：运行页 Dart 侧按 program 发的进程内稳定票据（同名
+  // 不同体票据不同），myVar 按它隔离，不再用规则标题作命名空间。
+  // MY_PRE_LINE：一期规则代码经 Function 编译、首行即用户代码首行，
+  // 无前导行可换算，恒为 0（setError 行号换算见该函数）。
+  var MY_TICKET = String((PROGRAM.ticket || ''));
+  var MY_PRE_LINE = 0;
+  try { window.MY_TICKET = MY_TICKET; } catch (e) {}
+  try { window.MY_PRE_LINE = MY_PRE_LINE; } catch (e) {}
   var MY_TITLE = currentRuleTitle();
   var MY_PAGE = 1;
   var MY_TYPE = 'home';

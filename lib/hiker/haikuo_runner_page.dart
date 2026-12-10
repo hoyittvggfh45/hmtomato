@@ -20,6 +20,7 @@ import 'haikuo_paste_bridge.dart';
 import 'haikuo_play_bridge.dart';
 import 'haikuo_program.dart';
 import 'haikuo_runtime_html.dart';
+import 'haikuo_ticket.dart';
 import 'haikuo_store.dart';
 
 /// 宿主版本整数（/__appinfo 用）：与火蚁宿主同口径报 6，
@@ -3255,6 +3256,13 @@ class _HaikuoRunnerPageState extends State<HaikuoRunnerPage>
       'url': program.url,
       'kind': program.kind.name,
       'rule': rule,
+      // MY_TICKET：进程内按 program 稳定的票据（同名不同体票据不同），
+      // 页内 myVar 按它隔离；MY_PRE_LINE 一期为 0（规则代码经
+      // Function 编译、首行即用户代码首行，行号无需换算）。
+      'ticket': HaikuoTicketRegistry.instance.ticketForProgram(
+        program.id,
+        program.name,
+      ),
     };
   }
 
