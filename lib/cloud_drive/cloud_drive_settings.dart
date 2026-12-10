@@ -19,10 +19,17 @@ class CloudDriveSettings {
   /// 自动提交 115 离线）：默认开，网盘页 115 区可关。
   static const actressAutoOfflineKey = 'cloud_drive_actress_auto_offline';
 
+  /// 剪贴板自动离线开关（打开 115 离线页/网盘页、回到前台时
+  /// 剪贴板里的磁力自动提交 115 离线）：默认开，115 离线页
+  /// 与网盘页 115 区可关。
+  static const clipboardAutoOfflineKey =
+      'cloud_drive_clipboard_auto_offline_115';
+
   final SharedPreferences _prefs;
 
   bool _showSuspectedAdVideos = false;
   bool _actressAutoOffline = true;
+  bool _clipboardAutoOffline = true;
 
   /// 已加载的单例（引擎工厂与设置界面共用同一份缓存）。
   static CloudDriveSettings? _instance;
@@ -38,6 +45,8 @@ class CloudDriveSettings {
           prefs.getBool(showSuspectedAdVideosKey) ?? false;
       settings._actressAutoOffline =
           prefs.getBool(actressAutoOfflineKey) ?? true;
+      settings._clipboardAutoOffline =
+          prefs.getBool(clipboardAutoOfflineKey) ?? true;
       _instance = settings;
       return settings;
     }();
@@ -60,5 +69,12 @@ class CloudDriveSettings {
   Future<void> setActressAutoOffline(bool value) async {
     _actressAutoOffline = value;
     await _prefs.setBool(actressAutoOfflineKey, value);
+  }
+
+  bool get clipboardAutoOffline => _clipboardAutoOffline;
+
+  Future<void> setClipboardAutoOffline(bool value) async {
+    _clipboardAutoOffline = value;
+    await _prefs.setBool(clipboardAutoOfflineKey, value);
   }
 }
