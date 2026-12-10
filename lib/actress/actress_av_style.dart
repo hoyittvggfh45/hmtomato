@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../widgets/cover_preview.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
+import 'actress_grid_cover.dart';
+import 'actress_javdb_image.dart';
 import 'actress_magnet_enrich.dart';
 import 'actress_models.dart';
 
@@ -219,6 +221,12 @@ class AvWorkCard extends StatelessWidget {
     // →占位清洗。
     final displayCode = magnetCardDisplayCode(rawCode: code, title: title);
     final displayTitle = magnetSafeDisplayTitle(title, displayCode);
+    // 封面区永不印番号（2026-12-10 定根：空封面印番号即截图
+    // 里整屏番号裸字）：归一后走 ActressNetImage（JavDB 图床
+    // 解密 + 加载/失败占位自带），空封面与加载失败一律显中性
+    // 占位图标；番号只留在下方文字行。后缀里的 Referer 等
+    // 请求头随 headers 传给图片组件。
+    final normalizedCover = normalizeGridCover(cover);
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(8),
@@ -234,21 +242,12 @@ class AvWorkCard extends StatelessWidget {
                 children: [
                   Container(
                     color: AvStyle.softBg,
-                    child: cover.isEmpty
-                        ? Center(
-                            child: Text(
-                              displayCode.isEmpty ? 'NV' : displayCode,
-                              style: TextStyle(
-                                color: AvStyle.dim,
-                                fontSize: 11,
-                              ),
-                            ),
-                          )
-                        : Image.network(
-                            cover,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                          ),
+                    child: ActressNetImage(
+                      url: normalizedCover.url,
+                      headers: normalizedCover.headers.isEmpty
+                          ? null
+                          : normalizedCover.headers,
+                    ),
                   ),
                   if (previewResolver != null)
                     CoverPreviewLayer(

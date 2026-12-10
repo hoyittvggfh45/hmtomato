@@ -18,6 +18,7 @@ class ActressNetImage extends StatelessWidget {
     required this.url,
     this.fit = BoxFit.cover,
     this.onRetry,
+    this.headers,
   });
 
   final String url;
@@ -25,6 +26,10 @@ class ActressNetImage extends StatelessWidget {
 
   /// 失败占位上的点按回调（海报位传重载，其余可不传）。
   final VoidCallback? onRetry;
+
+  /// 非 JavDB 图的请求头（海阔图片后缀 `@Referer=` 等剥出来
+  /// 的头表；JavDB 图床走自家取字节路，不用它）。
+  final Map<String, String>? headers;
 
   @override
   Widget build(BuildContext context) {
@@ -35,6 +40,7 @@ class ActressNetImage extends StatelessWidget {
     return Image.network(
       url,
       fit: fit,
+      headers: headers,
       loadingBuilder: (context, child, progress) {
         if (progress == null) return child;
         return const _ImagePlaceholder(loading: true);
