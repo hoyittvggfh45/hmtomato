@@ -419,8 +419,44 @@ bool _segmentHasEmbeddedPlaceholder(String base) {
   return false;
 }
 
+/// fypage 多步链式算式（官方 CommonParser/HttpParser 口径，规格 §3，
+/// 与 JS 的 `__hkExpandFypage` 同口径）：
+/// `fypage@<op1>@<op2>@...@<后缀>`，从当前页出发按 `+ - * /` 顺序执行
+/// （`~/` 向零取整，与 Java 整除一致），末段为字面后缀；无算符的段
+/// 忽略；除零与非数字段跳过不算（官方遇此抛错，壳内不让整条地址崩掉）。
+/// 与旧两形态不等价：`fypage@-1@*20@` 旧值 -1,19,39，现 0,20,40；
+/// `fypage@0@*20@` 旧值 0,20,40，现 20,40,60。先于裸 `fypage` 替换。
+String haikuoExpandFypage(String url, int page) {
+  return url.replaceAllMapped(
+    RegExp(r'fypage@((?:(?!fypage@)[^\s;])*)'),
+    (m) {
+      final parts = m.group(1)!.split('@');
+      var v = page;
+      for (var i = 0; i < parts.length - 1; i++) {
+        final t = parts[i];
+        if (t.isEmpty) continue;
+        final op = t[0];
+        if (op != '+' && op != '-' && op != '*' && op != '/') continue;
+        final numText = t.substring(1);
+        if (!RegExp(r'^\d+$').hasMatch(numText)) continue;
+        final n = int.parse(numText);
+        if (op == '+') {
+          v += n;
+        } else if (op == '-') {
+          v -= n;
+        } else if (op == '*') {
+          v *= n;
+        } else if (op == '/' && n != 0) {
+          v = v ~/ n;
+        }
+      }
+      return '$v${parts.last}';
+    },
+  );
+}
+
 /// 模板代入（substituteTemplates 的 Dart 镜像，常用部分）：
-/// [firstPage=…]、fypage@起值@*步长@、fypage@偏移、裸占位、
+/// [firstPage=…]、fypage 多步链式算式、裸占位、
 /// %%→**→关键词、{host}/{变量}。
 String haikuoSubstituteTemplate(
   String template, {
@@ -455,14 +491,7 @@ String haikuoSubstituteTemplate(
       out = out.replaceAll(RegExp(r'\[firstPage=[^\]]*\]'), '');
     }
   }
-  out = out.replaceAllMapped(
-    RegExp(r'fypage@(-?\d+)@\*(-?\d+)@'),
-    (m) => '${int.parse(m.group(1)!) + (page - 1) * int.parse(m.group(2)!)}',
-  );
-  out = out.replaceAllMapped(
-    RegExp(r'fypage@(-?\d+)(?!@)'),
-    (m) => '${page + int.parse(m.group(1)!)}',
-  );
+  out = haikuoExpandFypage(out, page);
   out = out.replaceAll(RegExp(r'\bfypage\b'), '$page');
   out = out.replaceAll(RegExp(r'\bfyclass\b'), cls);
   out = out.replaceAll(RegExp(r'\bfyarea\b'), area);
@@ -538,6 +567,7 @@ String haikuoSearchUrl(HaikuoRuleData rule, String keyword, int page) {
     return 'hiker://empty?word=${Uri.encodeComponent(keyword)}&page=$page';
   }
   var out = searchUrl.split('**').join(keyword);
+  out = haikuoExpandFypage(out, page);
   out = out.replaceAll(RegExp(r'\bfypage\b'), '$page');
   out = out.replaceAll('fyAll', '');
   out = out.replaceAll(RegExp(r'\bfyclass\b'), '');
@@ -1556,7 +1586,10 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
   ) async {
     final ticket = _issueCatalogTicket();
     final ruleIdx = categoryId.indexOf('@rule=');
-    final base = categoryId.substring(0, ruleIdx).replaceAll('fypage', '$page');
+    final base = haikuoExpandFypage(
+      categoryId.substring(0, ruleIdx),
+      page,
+    ).replaceAll(RegExp(r'\bfypage\b'), '$page');
     var code = categoryId.substring(ruleIdx + '@rule='.length);
     if (code.startsWith('.js:')) code = code.substring(4);
     if (code.startsWith('js:')) code = code.substring(3);
