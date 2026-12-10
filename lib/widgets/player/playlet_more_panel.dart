@@ -25,6 +25,8 @@ class PlayletMorePanel extends StatefulWidget {
     this.onOpenRate,
     this.qualityLabel,
     this.onOpenQuality,
+    this.rotationLabel,
+    this.onCycleRotation,
   });
 
   final bool fillScreen;
@@ -54,6 +56,12 @@ class PlayletMorePanel extends StatefulWidget {
   final String? qualityLabel;
   final VoidCallback? onOpenQuality;
 
+  /// 视频旋转（1.2.0 清单 #16）：宿主传当前档 + 循环回调才出行，
+  /// 点按循环 0°/180°（90°/270° 待布局接线，见 PlayerRotation），
+  /// 行尾即时刷新、不关面板。
+  final String? rotationLabel;
+  final String Function()? onCycleRotation;
+
   @override
   State<PlayletMorePanel> createState() => _PlayletMorePanelState();
 }
@@ -62,6 +70,7 @@ class _PlayletMorePanelState extends State<PlayletMorePanel> {
   late bool _fillScreen;
   late bool _defaultMute;
   late bool _danmakuEnabled;
+  late String? _rotationLabel = widget.rotationLabel;
 
   @override
   void initState() {
@@ -128,6 +137,13 @@ class _PlayletMorePanelState extends State<PlayletMorePanel> {
                         Navigator.pop(context);
                         widget.onOpenQuality!();
                       }, value: widget.qualityLabel),
+                    // 视频旋转（1.2.0 清单 #16）：无图标（与清晰度行同门，
+                    // 没有 more_rotation 资产不造假图），点按循环、行尾刷新。
+                    if (widget.onCycleRotation != null)
+                      _actionRow('rotation', '旋转', null, () {
+                        final next = widget.onCycleRotation!.call();
+                        setState(() => _rotationLabel = next);
+                      }, value: _rotationLabel),
                     // V2 的 options 在 actions 上方；保留 o() 中撑满、
                     // 静音、弹幕的相对顺序，省略用户排除及未接入的项目。
                     if (widget.onFillScreenChanged != null)

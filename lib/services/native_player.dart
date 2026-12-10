@@ -352,6 +352,8 @@ class NativePlayer {
 
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
+  Duration? _bufferedPosition;
+  bool _isEncrypted = false;
   bool _playing = false;
   bool _playWhenReady = false;
   bool _completed = false;
@@ -364,6 +366,15 @@ class NativePlayer {
 
   Duration get position => _position;
   Duration get duration => _duration;
+
+  /// 原生上报的已缓冲末端（ExoPlayer `bufferedPosition`）：进度条
+  /// 预览图门禁的唯一依据。null = 尚未上报（起播前/私有内核无此
+  /// 事件），门禁按「未缓冲」处理——不显示预览图，不报错。
+  Duration? get bufferedPosition => _bufferedPosition;
+
+  /// 本次起播是否走 C 加密核（`create` 的 keyHex 非空）：加密分片
+  /// 不支持抽帧预览，门禁用它排除。
+  bool get isEncrypted => _isEncrypted;
   bool get playing => _playing;
 
   /// Playback intent stays true while ExoPlayer is buffering or suppressed.
@@ -393,6 +404,7 @@ class NativePlayer {
 
   final _positionCtrl = StreamController<Duration>.broadcast();
   final _durationCtrl = StreamController<Duration>.broadcast();
+  final _bufferedPositionCtrl = StreamController<Duration>.broadcast();
   final _playingCtrl = StreamController<bool>.broadcast();
   final _playWhenReadyCtrl = StreamController<bool>.broadcast();
   final _completedCtrl = StreamController<bool>.broadcast();
@@ -405,6 +417,7 @@ class NativePlayer {
 
   Stream<Duration> get positionStream => _positionCtrl.stream;
   Stream<Duration> get durationStream => _durationCtrl.stream;
+  Stream<Duration> get bufferedPositionStream => _bufferedPositionCtrl.stream;
   Stream<bool> get playingStream => _playingCtrl.stream;
   Stream<bool> get playWhenReadyStream => _playWhenReadyCtrl.stream;
   Stream<bool> get completedStream => _completedCtrl.stream;
@@ -446,6 +459,10 @@ class NativePlayer {
     int? startMs,
     List<ExternalSubtitle> subtitles,
   ) async {
+    // 加密标志随本次 create 定：keyHex 非空即走 C 加密核（私有流），
+    // 预览图门禁用它排除；缓冲末端随新流重置。
+    _isEncrypted = keyHex.isNotEmpty;
+    _bufferedPosition = null;
     // 回环预热：流地址落在 127.0.0.1/localhost 时，先确认对应本地
     // 服务（本地代理/直播中继）在听、没在听先拉起再取流，避免冷启
     // 首开连接被拒。非回环地址零动作；预热永不抛错、失败照旧取流。
@@ -984,6 +1001,7 @@ class NativePlayer {
     await Future.wait<void>([
       _positionCtrl.close(),
       _durationCtrl.close(),
+      _bufferedPositionCtrl.close(),
       _playingCtrl.close(),
       _playWhenReadyCtrl.close(),
       _completedCtrl.close(),
@@ -1108,6 +1126,14 @@ class NativePlayer {
         if (ms <= 0) return;
         _duration = Duration(milliseconds: ms);
         _durationCtrl.add(_duration);
+      case 'bufferedPosition':
+        final value = event['value'];
+        if (value is! num) return;
+        final bufferedMs = value.toInt();
+        // TIME_UNSET（负数）= 还没缓冲到任何数据，按「未知」处理。
+        if (bufferedMs < 0) return;
+        _bufferedPosition = Duration(milliseconds: bufferedMs);
+        _bufferedPositionCtrl.add(_bufferedPosition!);
       case 'playing':
         final value = event['value'];
         if (value is! bool) return;

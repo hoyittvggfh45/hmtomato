@@ -10,9 +10,11 @@ library;
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'player_120.dart';
 import 'player_preferences.dart';
 
-/// 屏显设置（SPEC M10）：时间/网速/进度/标题四个开关 + 字号步进。
+/// 屏显设置（SPEC M10）：时间/网速/进度/标题四个开关 + 字号步进 +
+/// 图标大小步进（1.2.0 清单 #6：16..32，默认 22）。
 class PlayerOsdSettings {
   const PlayerOsdSettings({
     this.showTime = true,
@@ -20,6 +22,7 @@ class PlayerOsdSettings {
     this.showResolution = true,
     this.showTitle = true,
     this.fontSize = 12,
+    this.iconSize = OsdIconSize.defaultSize,
   });
 
   final bool showTime;
@@ -30,18 +33,25 @@ class PlayerOsdSettings {
   /// 屏显文字字号（步进器，8..20，默认 12，对照录屏「−｜12｜+」）。
   final int fontSize;
 
+  /// 屏显图标大小（步进器，16..32，默认 22）：顶栏返回/收藏/更多
+  /// 与长按屏显图标跟这个值走；底栏控制图标尺寸固定，不跟它走。
+  /// iOS 电量/时间屏显问题本壳安卓/鸿蒙不做（见 player_120.dart）。
+  final int iconSize;
+
   PlayerOsdSettings copyWith({
     bool? showTime,
     bool? showSpeed,
     bool? showResolution,
     bool? showTitle,
     int? fontSize,
+    int? iconSize,
   }) => PlayerOsdSettings(
     showTime: showTime ?? this.showTime,
     showSpeed: showSpeed ?? this.showSpeed,
     showResolution: showResolution ?? this.showResolution,
     showTitle: showTitle ?? this.showTitle,
     fontSize: (fontSize ?? this.fontSize).clamp(8, 20),
+    iconSize: OsdIconSize.normalize(iconSize ?? this.iconSize),
   );
 
   @override
@@ -51,11 +61,18 @@ class PlayerOsdSettings {
       other.showSpeed == showSpeed &&
       other.showResolution == showResolution &&
       other.showTitle == showTitle &&
-      other.fontSize == fontSize;
+      other.fontSize == fontSize &&
+      other.iconSize == iconSize;
 
   @override
-  int get hashCode =>
-      Object.hash(showTime, showSpeed, showResolution, showTitle, fontSize);
+  int get hashCode => Object.hash(
+    showTime,
+    showSpeed,
+    showResolution,
+    showTitle,
+    fontSize,
+    iconSize,
+  );
 }
 
 /// 底部常驻进度细条的展示方式（SPEC M11）。
@@ -146,6 +163,7 @@ class PlayerMenuPreferences {
   static const _osdShowResolutionKey = 'player_osd_show_resolution';
   static const _osdShowTitleKey = 'player_osd_show_title';
   static const _osdFontSizeKey = 'player_osd_font_size';
+  static const _osdIconSizeKey = 'player_osd_icon_size';
   static const _progressModeKey = 'player_persistent_progress_mode';
   static const _boostRateKey = 'player_long_press_boost_rate';
   static const _playOrderKey = 'player_play_order';
@@ -186,8 +204,7 @@ class PlayerMenuPreferences {
   /// 播放器内字幕显示总开关（默认开）：关=三核都不自动挂字幕、
   /// 字幕层也不渲染；开=按语言偏好默认选中一条。已关过的用户
   /// 读盘为关，不强行改回开。
-  static final ValueNotifier<bool> subtitleVisible =
-      ValueNotifier<bool>(true);
+  static final ValueNotifier<bool> subtitleVisible = ValueNotifier<bool>(true);
 
   static bool _loaded = false;
 
@@ -202,6 +219,9 @@ class PlayerMenuPreferences {
         showResolution: prefs.getBool(_osdShowResolutionKey) ?? true,
         showTitle: prefs.getBool(_osdShowTitleKey) ?? true,
         fontSize: (prefs.getInt(_osdFontSizeKey) ?? 12).clamp(8, 20),
+        iconSize: OsdIconSize.normalize(
+          prefs.getInt(_osdIconSizeKey) ?? OsdIconSize.defaultSize,
+        ),
       );
       progressMode.value = PersistentProgressMode.values.firstWhere(
         (mode) => mode.name == prefs.getString(_progressModeKey),
@@ -264,6 +284,7 @@ class PlayerMenuPreferences {
       await prefs.setBool(_osdShowResolutionKey, value.showResolution);
       await prefs.setBool(_osdShowTitleKey, value.showTitle);
       await prefs.setInt(_osdFontSizeKey, value.fontSize);
+      await prefs.setInt(_osdIconSizeKey, value.iconSize);
     } catch (_) {
       // 落盘失败不掀菜单：内存值已改，本次运行内生效。
     }

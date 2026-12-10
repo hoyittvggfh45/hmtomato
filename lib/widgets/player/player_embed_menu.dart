@@ -14,6 +14,7 @@ import '../../services/native_player.dart';
 import '../../services/playback_fallback.dart';
 import '../../services/player_kernel.dart';
 import '../../services/player_layout_preferences.dart';
+import '../../services/player_120.dart';
 import '../../services/player_menu_preferences.dart';
 import '../../services/player_extras.dart';
 import '../../services/player_preferences.dart';
@@ -1771,91 +1772,92 @@ class _SubtitleStyleSheetBody extends StatelessWidget {
                   Row(
                     children: [
                       const Expanded(
-                        child: Text(
-                          '显示字幕',
-                          style: TextStyle(color: _menuText),
-                        ),
+                        child: Text('显示字幕', style: TextStyle(color: _menuText)),
                       ),
                       Switch(
                         value: visible,
                         activeTrackColor: _menuAccent,
-                        onChanged: (value) => PlayerMenuPreferences
-                            .setSubtitleVisible(value),
+                        onChanged: (value) =>
+                            PlayerMenuPreferences.setSubtitleVisible(value),
                       ),
                     ],
                   ),
-              Row(
-                children: [
-                  const Text('字号', style: TextStyle(color: _menuText)),
-                  Expanded(
-                    child: Slider(
-                      value: style.fontScale,
-                      min: 0.5,
-                      max: 2,
-                      divisions: 15,
-                      activeColor: _menuAccent,
-                      onChanged: (value) =>
-                          update(style.copyWith(fontScale: value)),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 44,
-                    child: Text(
-                      '${(style.fontScale * 100).round()}%',
-                      style: _rowValueStyle,
-                    ),
-                  ),
-                ],
-              ),
-              Row(
-                children: [
-                  const Text('颜色', style: TextStyle(color: _menuText)),
-                  const SizedBox(width: 16),
-                  for (
-                    var i = 0;
-                    i < SubtitleStyleSettings.colorLabels.length;
-                    i++
-                  )
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(SubtitleStyleSettings.colorLabels[i]),
-                        selected: style.colorIndex == i,
-                        onSelected: (_) =>
-                            update(style.copyWith(colorIndex: i)),
+                  Row(
+                    children: [
+                      const Text('字号', style: TextStyle(color: _menuText)),
+                      Expanded(
+                        child: Slider(
+                          value: style.fontScale,
+                          min: 0.5,
+                          max: 2,
+                          divisions: 15,
+                          activeColor: _menuAccent,
+                          onChanged: (value) =>
+                              update(style.copyWith(fontScale: value)),
+                        ),
                       ),
-                    ),
+                      SizedBox(
+                        width: 44,
+                        child: Text(
+                          '${(style.fontScale * 100).round()}%',
+                          style: _rowValueStyle,
+                        ),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      const Text('颜色', style: TextStyle(color: _menuText)),
+                      const SizedBox(width: 16),
+                      for (
+                        var i = 0;
+                        i < SubtitleStyleSettings.colorLabels.length;
+                        i++
+                      )
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            label: Text(SubtitleStyleSettings.colorLabels[i]),
+                            selected: style.colorIndex == i,
+                            onSelected: (_) =>
+                                update(style.copyWith(colorIndex: i)),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          '显示在上方',
+                          style: TextStyle(color: _menuText),
+                        ),
+                      ),
+                      Switch(
+                        value: style.positionTop,
+                        activeTrackColor: _menuAccent,
+                        onChanged: (value) =>
+                            update(style.copyWith(positionTop: value)),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text('描边', style: TextStyle(color: _menuText)),
+                      ),
+                      Switch(
+                        value: style.stroke,
+                        activeTrackColor: _menuAccent,
+                        onChanged: (value) =>
+                            update(style.copyWith(stroke: value)),
+                      ),
+                    ],
+                  ),
                 ],
               ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  const Expanded(
-                    child: Text('显示在上方', style: TextStyle(color: _menuText)),
-                  ),
-                  Switch(
-                    value: style.positionTop,
-                    activeTrackColor: _menuAccent,
-                    onChanged: (value) =>
-                        update(style.copyWith(positionTop: value)),
-                  ),
-                ],
-              ),
-              Row(
-                children: [
-                  const Expanded(
-                    child: Text('描边', style: TextStyle(color: _menuText)),
-                  ),
-                  Switch(
-                    value: style.stroke,
-                    activeTrackColor: _menuAccent,
-                    onChanged: (value) => update(style.copyWith(stroke: value)),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        );
+            );
           },
         );
       },
@@ -1956,6 +1958,32 @@ class _OsdSettingsSheetBody extends StatelessWidget {
                   IconButton(
                     onPressed: osd.fontSize < 20
                         ? () => update(osd.copyWith(fontSize: osd.fontSize + 1))
+                        : null,
+                    icon: const Icon(Icons.add, color: _menuText),
+                  ),
+                ],
+              ),
+              Row(
+                children: [
+                  const Text('图标大小', style: TextStyle(color: _menuText)),
+                  const Spacer(),
+                  IconButton(
+                    onPressed: osd.iconSize > OsdIconSize.minSize
+                        ? () => update(osd.copyWith(iconSize: osd.iconSize - 1))
+                        : null,
+                    icon: const Icon(Icons.remove, color: _menuText),
+                  ),
+                  SizedBox(
+                    width: 32,
+                    child: Text(
+                      '${osd.iconSize}',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: _menuText, fontSize: 14),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: osd.iconSize < OsdIconSize.maxSize
+                        ? () => update(osd.copyWith(iconSize: osd.iconSize + 1))
                         : null,
                     icon: const Icon(Icons.add, color: _menuText),
                   ),
