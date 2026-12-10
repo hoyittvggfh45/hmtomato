@@ -7,6 +7,7 @@ import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../models/book_comment.dart';
 import '../../models/comment_reply.dart';
 import '../../services/poster_cache.dart';
+import '../author_liked_badge.dart';
 import '../comment_images.dart';
 import '../copyable_text.dart';
 import '../home/home_design.dart';
@@ -109,6 +110,16 @@ class _DetailCommentTileState extends State<DetailCommentTile> {
                             ),
                           ),
                         ),
+                        // sync18: upstream d4e977a2 (PR #616 follow-up)。
+                        if (comment.authorLiked) ...[
+                          const SizedBox(width: 6),
+                          AuthorLikedBadge(
+                            key: ValueKey(
+                              'detail_author_liked_badge_${comment.id}',
+                            ),
+                            mutedColor: palette.muted,
+                          ),
+                        ],
                         if (comment.score > 0) ...[
                           const SizedBox(width: 8),
                           DetailStarRow(stars: comment.stars, size: 10),
