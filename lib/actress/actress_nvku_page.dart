@@ -15,6 +15,7 @@ import 'actress_avatar.dart';
 import 'actress_database.dart';
 import 'actress_db_manage_page.dart';
 import 'actress_film_library.dart';
+import 'actress_grid_cover.dart';
 import 'actress_list_page.dart';
 import 'actress_local_db_page.dart';
 import 'actress_magnet_enrich.dart';
@@ -1009,6 +1010,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
             // 类滑到底不被假标志挡住）。
             _loadingMore = false;
           });
+          _enqueueGridCovers(cached.rows);
           return;
         }
       }
@@ -1028,6 +1030,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
         _hasMore = _mergedHasMore(rows.length >= _pageSize);
         _loading = false;
       });
+      _enqueueGridCovers(rows);
       await _appendMounted(generation);
       if (!mounted || generation != _generation) return;
       await _appendMagnetImports(generation);
@@ -1054,6 +1057,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
           _hasMore = _mergedHasMore(!_primaryDone);
           _loadingMore = false;
         });
+        _enqueueGridCovers(rows);
         // 主流刚翻完：同一步把尾段第一批接上，免得用户
         // 多滑一次才看见合并段。
         await _appendTail(generation);
@@ -2075,6 +2079,35 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       gridDelegate: avWorkGridDelegate,
       itemBuilder: (context, index) => _workCard(works[index]),
     );
+  }
+
+  /// 网格封面补全触发（2026-12-10 演员库网格封面批）：首屏
+  /// 与主流水翻页后，对刚载入的本地页挑封面空的行、按番号
+  /// 喂既有 [MagnetEnrichService] 队列（并发 2、本地→JavDB、
+  /// 命中/失败都落盘、每码终身只查一次）。这是对 2026-11-29
+  /// 21:05「列表层永不触发获取」口径的一次窄口例外：每页
+  /// 上限 30 码，只在分类加载时触发一次，滚动不触发；补全
+  /// 到即经 `_onMagnetEnrich` 重建出图。尾段 MissAV 在线行
+  /// （自带蜘蛛封面）与挂载行不参与——只收 who's 本地行。
+  void _enqueueGridCovers(List<Drama> rows) {
+    final codes = coverlessGridCodes([
+      for (final drama in rows)
+        if (isWhosLocalDrama(drama))
+          (
+            cover: drama.cover,
+            code:
+                actressCodeOfDrama(drama) ??
+                magnetCardDisplayCode(
+                  rawCode: drama.tags.isNotEmpty ? drama.tags.first : '',
+                  title: drama.title,
+                  id: whosLocalWorkIdOf(drama),
+                ),
+            title: drama.title,
+          ),
+    ]);
+    for (final code in codes) {
+      MagnetEnrichService.instance.enqueueCode(code);
+    }
   }
 
   /// 磁力补全有新结果：整页轻重建一次，出卡时从缓存带上

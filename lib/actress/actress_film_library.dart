@@ -9,6 +9,7 @@ import 'package:sqflite/sqflite.dart';
 import 'actress_database.dart';
 import 'actress_db_meta.dart';
 import 'actress_generic_db.dart';
+import 'actress_grid_cover.dart';
 import 'actress_json_fallback.dart';
 import 'actress_magnet_library.dart';
 import 'actress_magnet_play.dart';
@@ -2096,7 +2097,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     return FilmLibraryEntry(
       vodId: text('vod_id'),
       title: text('title'),
-      coverUrl: resolveCoverUrl(text('pic_url')),
+      coverUrl: resolveGridCover(dbCover: text('pic_url'), playUrl: play),
       playUrl: play,
       actress: actresses.replaceAll(',', ' / '),
       code: filmSlugCode(text('vod_id')),
