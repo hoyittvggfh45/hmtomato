@@ -8,6 +8,7 @@ import '../services/file_text_picker.dart';
 import '../services/import_failure_record.dart';
 import '../services/live_sources.dart';
 import '../services/local_file_import.dart';
+import '../services/source_search.dart';
 import '../services/builtin_site_modules.dart';
 import '../services/site_library.dart';
 import '../services/js_interface_install.dart';
@@ -111,6 +112,11 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
   final Set<String> _checking = {};
   int? _liveChannelCount;
 
+  /// 搜索框：输站名 / 地址 / 类型找线路，按搜索优先级排
+  /// relevance（站名 ＞ 地址 ＞ 备注 ＞ 类型）；只记页内、不落盘。
+  final _searchController = TextEditingController();
+  String _query = '';
+
   /// 最近一次导入/装库失败的落盘记录（2026-11-29 失败可见
   /// 化批）：进页读、页顶展示，重启后仍在——用户截图即可
   /// 报障，不再依赖翻日志文件。
@@ -132,6 +138,7 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
   @override
   void dispose() {
     _jobService.state.removeListener(_onJobState);
+    _searchController.dispose();
     super.dispose();
   }
 
@@ -695,7 +702,23 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
     // 一级分组按技术（见 managementTechGroups）；混合技术组不按类型
     // 再拆组，每行副标题里已有类型标（影视/小说/漫画/听书/综合）区分；
     // 阅读区与换源仍按类型过滤，那是行为，不随分组显示变。
-    final techGroups = managementTechGroups(custom);
+    //
+    // 搜索：有查询时只留命中行，按搜索优先级排 relevance
+    // （站名 ＞ 地址 ＞ 备注 ＞ 类型，见 rankSourceEntries）；
+    // 空查询走原顺序全量，行为不变。
+    final searching = _query.trim().isNotEmpty;
+    final visibleBuiltin = searching
+        ? rankSourceEntries(builtin, _query)
+        : builtin;
+    final visibleBuiltinJar = searching
+        ? rankSourceEntries(builtinJar, _query)
+        : builtinJar;
+    final visibleCustom = searching
+        ? rankSourceEntries(custom, _query)
+        : custom;
+    final techGroups = managementTechGroups(visibleCustom);
+    final matchCount =
+        visibleBuiltin.length + visibleBuiltinJar.length + visibleCustom.length;
     final liveNames = LiveSources.builtin.map((s) => s.name).join('、');
     return MoyiPageBackground(
       child: Scaffold(
@@ -712,6 +735,54 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
             : ListView(
                 children: [
                   if (_lastFailure != null) _failureCard(_lastFailure!),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                    child: TextField(
+                      key: const ValueKey('source-management-search'),
+                      controller: _searchController,
+                      style: const TextStyle(color: Colors.white),
+                      decoration: InputDecoration(
+                        hintText: '搜索站名 / 地址 / 类型找线路',
+                        hintStyle: TextStyle(color: moyiMutedOnDark),
+                        prefixIcon: Icon(Icons.search, color: moyiMutedOnDark),
+                        suffixIcon: _query.isEmpty
+                            ? null
+                            : IconButton(
+                                key: const ValueKey(
+                                  'source-management-search-clear',
+                                ),
+                                icon: Icon(Icons.clear, color: moyiMutedOnDark),
+                                onPressed: () {
+                                  _searchController.clear();
+                                  setState(() => _query = '');
+                                },
+                              ),
+                        filled: true,
+                        fillColor: moyiDarkCardFill,
+                        border: OutlineInputBorder(
+                          borderSide: BorderSide(color: moyiDarkCardBorder),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderSide: BorderSide(color: moyiDarkCardBorder),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderSide: BorderSide(color: moyiGold, width: 1.5),
+                        ),
+                      ),
+                      onChanged: (value) => setState(() => _query = value),
+                    ),
+                  ),
+                  if (searching)
+                    Padding(
+                      key: const ValueKey('source-management-search-count'),
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                      child: Text(
+                        matchCount == 0
+                            ? '未找到与「${_query.trim()}」相关的线路，换个站名或地址关键词试试'
+                            : '找到 $matchCount 条线路（站名命中排在前面）',
+                        style: TextStyle(color: moyiMutedOnDark, fontSize: 12),
+                      ),
+                    ),
                   ..._section('import', '导入', [
                     _rowCard(
                       ListTile(
@@ -744,101 +815,107 @@ class _SourceManagementPageState extends State<SourceManagementPage> {
                       ),
                     ),
                   ]),
-                  ..._section('builtin-drama', '内置短剧', [
-                    for (final entry in builtin) _builtinTile(entry),
-                  ]),
-                  ..._section('builtin-modules', '内置站点模块', [
-                    _rowCard(
-                      ListTile(
-                        key: const ValueKey(
-                          'source-management-builtin-modules',
+                  if (!searching || visibleBuiltin.isNotEmpty)
+                    ..._section('builtin-drama', '内置短剧', [
+                      for (final entry in visibleBuiltin) _builtinTile(entry),
+                    ]),
+                  if (!searching)
+                    ..._section('builtin-modules', '内置站点模块', [
+                      _rowCard(
+                        ListTile(
+                          key: const ValueKey(
+                            'source-management-builtin-modules',
+                          ),
+                          leading: Icon(
+                            Icons.extension_outlined,
+                            color: moyiGold,
+                          ),
+                          title: Text(
+                            '管理内置站点模块',
+                            style: TextStyle(color: moyiBodyOnDark),
+                          ),
+                          subtitle: Text(
+                            '已装 ${BuiltinSiteModules.all.length} / 共 '
+                            '${BuiltinSiteModules.bundled.length} 个 · 删除是真删文件，'
+                            '可从 json / zip 外部安装、更新、替换',
+                            style: TextStyle(color: moyiMutedOnDark),
+                          ),
+                          trailing: Icon(
+                            Icons.chevron_right,
+                            color: moyiMutedOnDark,
+                          ),
+                          onTap: () async {
+                            await Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => const BuiltinSiteModulesPage(),
+                              ),
+                            );
+                            await _refresh();
+                          },
                         ),
-                        leading: Icon(
-                          Icons.extension_outlined,
-                          color: moyiGold,
-                        ),
-                        title: Text(
-                          '管理内置站点模块',
-                          style: TextStyle(color: moyiBodyOnDark),
-                        ),
-                        subtitle: Text(
-                          '已装 ${BuiltinSiteModules.all.length} / 共 '
-                          '${BuiltinSiteModules.bundled.length} 个 · 删除是真删文件，'
-                          '可从 json / zip 外部安装、更新、替换',
-                          style: TextStyle(color: moyiMutedOnDark),
-                        ),
-                        trailing: Icon(
-                          Icons.chevron_right,
-                          color: moyiMutedOnDark,
-                        ),
-                        onTap: () async {
-                          await Navigator.of(context).push(
-                            MaterialPageRoute<void>(
-                              builder: (_) => const BuiltinSiteModulesPage(),
-                            ),
-                          );
-                          await _refresh();
-                        },
                       ),
-                    ),
-                  ]),
+                    ]),
                   for (final group in techGroups)
-                    ..._section('tech:${group.title}', group.title, [
-                      if (group.entries.isEmpty)
-                        _rowCard(
-                          ListTile(
-                            title: Text(
-                              group.emptyTitle,
-                              style: TextStyle(color: moyiMutedOnDark),
+                    if (!searching || group.entries.isNotEmpty)
+                      ..._section('tech:${group.title}', group.title, [
+                        if (group.entries.isEmpty)
+                          _rowCard(
+                            ListTile(
+                              title: Text(
+                                group.emptyTitle,
+                                style: TextStyle(color: moyiMutedOnDark),
+                              ),
                             ),
                           ),
-                        ),
-                      for (final entry in group.entries) _customTile(entry),
-                    ]),
-                  ..._section('live', '直播源', [
-                    _rowCard(
-                      ListTile(
-                        title: Text(
-                          '直播源汇总',
-                          style: TextStyle(color: moyiBodyOnDark),
-                        ),
-                        subtitle: Text(
-                          _liveChannelCount == null
-                              ? '${LiveSources.builtin.length} 个直播源：$liveNames'
-                              : '${LiveSources.builtin.length} 个直播源：$liveNames'
-                                    '，其中欲火直播频道表 $_liveChannelCount 条',
-                          style: TextStyle(color: moyiMutedOnDark),
-                        ),
-                      ),
-                    ),
-                  ]),
-                  ..._section('jar-builtin', 'jar 内置', [
-                    if (builtinJar.isEmpty)
+                        for (final entry in group.entries) _customTile(entry),
+                      ]),
+                  if (!searching)
+                    ..._section('live', '直播源', [
                       _rowCard(
                         ListTile(
                           title: Text(
-                            '暂无 jar 内置站源',
+                            '直播源汇总',
+                            style: TextStyle(color: moyiBodyOnDark),
+                          ),
+                          subtitle: Text(
+                            _liveChannelCount == null
+                                ? '${LiveSources.builtin.length} 个直播源：$liveNames'
+                                : '${LiveSources.builtin.length} 个直播源：$liveNames'
+                                      '，其中欲火直播频道表 $_liveChannelCount 条',
                             style: TextStyle(color: moyiMutedOnDark),
                           ),
                         ),
                       ),
-                    for (final entry in builtinJar) _customTile(entry),
-                  ]),
-                  ..._section('content', '内容源', [
-                    _rowCard(
-                      ListTile(
-                        title: Text(
-                          '小说 / 听书 / 漫画内容源',
-                          style: TextStyle(color: moyiBodyOnDark),
+                    ]),
+                  if (!searching || visibleBuiltinJar.isNotEmpty)
+                    ..._section('jar-builtin', 'jar 内置', [
+                      if (visibleBuiltinJar.isEmpty)
+                        _rowCard(
+                          ListTile(
+                            title: Text(
+                              '暂无 jar 内置站源',
+                              style: TextStyle(color: moyiMutedOnDark),
+                            ),
+                          ),
                         ),
-                        subtitle: Text(
-                          '各组按技术分，行内带类型标（影视/小说/漫画/听书/综合）区分；'
-                          '阅读区与换源仍按类型过滤',
-                          style: TextStyle(color: moyiMutedOnDark),
+                      for (final entry in visibleBuiltinJar) _customTile(entry),
+                    ]),
+                  if (!searching)
+                    ..._section('content', '内容源', [
+                      _rowCard(
+                        ListTile(
+                          title: Text(
+                            '小说 / 听书 / 漫画内容源',
+                            style: TextStyle(color: moyiBodyOnDark),
+                          ),
+                          subtitle: Text(
+                            '各组按技术分，行内带类型标（影视/小说/漫画/听书/综合）区分；'
+                            '阅读区与换源仍按类型过滤',
+                            style: TextStyle(color: moyiMutedOnDark),
+                          ),
                         ),
                       ),
-                    ),
-                  ]),
+                    ]),
                   const SizedBox(height: 24),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),

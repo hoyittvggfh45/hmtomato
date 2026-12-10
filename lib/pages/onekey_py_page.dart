@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 
+import '../services/ai_source_options.dart';
 import '../services/onekey_py_service.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 import 'source_management_page.dart';
@@ -32,17 +33,7 @@ class _OneKeyPyPageState extends State<OneKeyPyPage> {
     super.dispose();
   }
 
-  String _templateLabel(String templateId) {
-    return switch (templateId) {
-      'apple_cms_v10' => '苹果 CMS JSON',
-      'tvbox_api' => 'TVBox 共享接口',
-      'maccms_html' => 'MacCMS 网页',
-      'wordpress' => 'WordPress',
-      'nextjs' => 'Next.js',
-      'generic_html' => '通用网页嗅探',
-      _ => templateId.isEmpty ? '自动探测' : templateId,
-    };
-  }
+  String _templateLabel(String templateId) => aiSourceTemplateLabel(templateId);
 
   Future<void> _generate() async {
     final url = _urlController.text.trim();

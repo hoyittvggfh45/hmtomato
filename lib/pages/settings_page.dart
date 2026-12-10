@@ -42,6 +42,7 @@ import 'hongguo_device_page.dart';
 import 'hongguo_login_page.dart';
 import 'hongguo_route_status_page.dart';
 import 'library_backup_page.dart';
+import 'ai_source_page.dart';
 import 'onekey_py_page.dart';
 import 'parse_center_page.dart';
 import 'proxy_settings_page.dart';
@@ -295,6 +296,15 @@ class SettingsPage extends StatelessWidget {
             onTap: (context, _) => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const OneKeyPyPage()),
+            ),
+          ),
+          SettingsItem(
+            icon: LucideIcons.wand_sparkles,
+            title: 'AI 写源 / 改源',
+            subtitle: '写新源、改旧源：模板探测生成，壳内未接 AI 模型',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const AiSourcePage()),
             ),
           ),
           _siteHealthEnabledItem(),
