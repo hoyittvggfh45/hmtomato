@@ -350,4 +350,11 @@ class SubmittedOfflineLinks {
     if (next.length > _cap) next.removeRange(0, next.length - _cap);
     await prefs.setStringList(prefsKey, next);
   }
+
+  /// 本地已提交指纹条数（磁力索引额度计数的回落口径：115 侧
+  /// 离线任务总数取不到时以它为准，见 magnet_index.dart）。
+  static Future<int> count() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getStringList(prefsKey) ?? const <String>[]).length;
+  }
 }
