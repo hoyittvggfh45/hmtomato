@@ -3,48 +3,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/leekos_structure.dart';
 
 void main() {
-  test('服务中心 8 卡齐全、id 唯一、路由目标齐全', () {
-    expect(kLeekosServiceCards.length, 8);
-    expect(kLeekosServiceCards.map((card) => card.id).toSet().length, 8);
-    expect(
-      kLeekosServiceCardIds,
-      kLeekosServiceCards.map((card) => card.id).toList(),
-    );
-    for (final card in kLeekosServiceCards) {
-      expect(card.targetId, isNotEmpty);
-      expect(leekosServiceCardById(card.id), card);
-    }
-    expect(leekosServiceCardById('不存在'), isNull);
-  });
-
-  test('工具箱/素材/弹幕三卡待接入且有原因，另五卡可用', () {
-    final pending = kLeekosServiceCards.where((c) => !c.available).toList();
-    expect(pending.map((c) => c.id).toList(), [
-      'toolbox',
-      'material',
-      'danmaku',
-    ]);
-    for (final card in pending) {
-      expect(card.pendingReason, isNotEmpty);
-    }
-    expect(kLeekosServiceCards.where((c) => c.available).length, 5);
-  });
-
-  test('服务中心顺序规整：未知丢弃、缺失补末尾、无存量即默认', () {
-    expect(resolveLeekosServiceOrder(null), kLeekosServiceCardIds);
-    expect(resolveLeekosServiceOrder(['source', '未知卡', 'source', 'tmdb']), [
-      'source',
-      'tmdb',
-      'download',
-      'toolbox',
-      'material',
-      'danmaku',
-      'cloud',
-      'local',
-    ]);
-    expect(resolveLeekosServiceOrder([]), kLeekosServiceCardIds);
-  });
-
   test('片库类型卡 7 个、顶签 5 个', () {
     expect(kLeekosFilmGenres.length, 7);
     expect(kLeekosFilmGenres.map((g) => g.label).toList(), [
@@ -113,9 +71,5 @@ void main() {
     for (final platform in kLeekosWebPlatforms) {
       expect(platform.url, startsWith('https://'));
     }
-  });
-
-  test('底栏服务页签 id 为 service', () {
-    expect(kLeekosServiceNavId, 'service');
   });
 }

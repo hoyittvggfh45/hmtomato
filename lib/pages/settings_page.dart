@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../cloud_drive/cloud_drive_screen.dart';
 import '../services/app_skin.dart';
 import '../services/app_theme.dart';
 import '../services/audio_preferences.dart';
@@ -359,6 +360,18 @@ class SettingsPage extends StatelessWidget {
             onTap: (context, setState) => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const LibraryBackupPage()),
+            ),
+          ),
+          // 2026-12-10 服务中心清理：服务中心页与底栏「服务」页签全部
+          // 去掉，8 张卡里只有云服务有用，移到设置「数据」类，点进去
+          // 就是原来的云服务页（WebDAV / 115 等云盘）；其余 7 张不要。
+          SettingsItem(
+            icon: LucideIcons.cloud,
+            title: '云服务',
+            subtitle: 'WebDAV / 115 等云盘',
+            onTap: (context, setState) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const CloudDriveScreen()),
             ),
           ),
           SettingsItem(

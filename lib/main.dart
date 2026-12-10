@@ -38,7 +38,6 @@ import 'pages/drama_page.dart';
 import 'pages/library_page.dart';
 import 'pages/live_page.dart';
 import 'pages/mine_page.dart';
-import 'pages/service_center_page.dart';
 import 'actress/actress_nvku_page.dart';
 import 'cloud_drive/tg_bot_magnet.dart';
 import 'actress/actress_adapter_repository.dart';
@@ -1347,7 +1346,6 @@ class _RootShellState extends State<RootShell>
                   onBrowse: () => desktopTab.value = 1,
                   onFindDrama: () => desktopTab.value = 2,
                 ),
-                const ServiceCenterPage(),
                 const MinePage(),
               ],
             ),
@@ -1595,7 +1593,6 @@ class _RootShellState extends State<RootShell>
                   onBrowse: () => setState(() => _index = 1),
                   onFindDrama: () => setState(() => _index = 2),
                 ),
-                const ServiceCenterPage(),
                 const MinePage(),
               ],
             ),
