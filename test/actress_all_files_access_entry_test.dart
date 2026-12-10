@@ -60,7 +60,7 @@ void main() {
     test('打不开：给手动路径文案，带应用名与路径', () {
       final text = allFilesAccessFeedback(opened: false);
       expect(text, contains('手动前往'));
-      expect(text, contains('系统设置 → 应用 → 鸿蒙视界 → 权限'));
+      expect(text, contains('系统设置 → 应用 → 万源同观 → 权限'));
     });
   });
 }

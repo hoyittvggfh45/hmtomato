@@ -1,4 +1,4 @@
-package com.hongmeng.fanqie;
+package com.wanyuan.tongguan;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;

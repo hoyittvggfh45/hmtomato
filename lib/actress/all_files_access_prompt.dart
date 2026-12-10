@@ -16,7 +16,7 @@ enum AllFilesAccessPromptScene { mytvBind, databaseImport, externalLibrary }
 
 /// 设置页打不开时给用户的手动路径。应用显示名与数据库管理页
 /// 常驻入口的反馈文案保持一致。
-const allFilesAccessManualPathZh = '系统设置 → 应用 → 鸿蒙视界 → 权限';
+const allFilesAccessManualPathZh = '系统设置 → 应用 → 万源同观 → 权限';
 
 /// 弹窗是否应该出现（纯决策，单测覆盖）。
 bool allFilesAccessPromptDecision({

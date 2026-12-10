@@ -228,7 +228,7 @@ void main() {
                 child: _section(
                   theme: _themedWithFont(Brightness.light),
                   label: '浅色 · 雾气底',
-                  title: '鸿蒙视界',
+                  title: '万源同观',
                   body: '浅蓝白雾气底，金主按钮、绿色灵气标签、天蓝图标。',
                 ),
               ),
@@ -236,7 +236,7 @@ void main() {
                 child: _section(
                   theme: _themedWithFont(Brightness.dark),
                   label: '深色 · 深蓝紫底',
-                  title: '鸿蒙视界',
+                  title: '万源同观',
                   body: '深蓝紫底，亮金主按钮、绿色灵气标签、天蓝图标。',
                 ),
               ),
@@ -248,7 +248,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // 两段标题都在，说明浅色与深色都渲染出来了。
-    expect(find.text('鸿蒙视界'), findsNWidgets(2));
+    expect(find.text('万源同观'), findsNWidgets(2));
     expect(find.text('浅色 · 雾气底'), findsOneWidget);
     expect(find.text('深色 · 深蓝紫底'), findsOneWidget);
     expect(find.text('开始观看'), findsNWidgets(2));
