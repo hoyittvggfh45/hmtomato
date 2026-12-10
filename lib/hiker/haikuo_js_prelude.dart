@@ -1473,6 +1473,11 @@ String buildHaikuoEvalScript({
   String mainScript = '',
   String lazyCode = '',
   String lazyInput = '',
+  // 声明式引用局部函数（1281 fill4）：lazy 求值是新鲜作用域，
+  // 规则脚本顶层的函数/字面量变量由调用方抽好从这里拼入；
+  // 只在 lazy 形态拼（preRule 之后、input 与 lazy 求值之前），
+  // 普通求值跑主脚本本身，不受影响。URL 形态不变。
+  String scopeScript = '',
   // 三期：规则自带 pages 子页（path → 代码），$.require 先查本地；
   // 筛选三件（地区/年份/排序）随分类请求回灌（全局 + 模板代入）。
   Map<String, String> pages = const {},
@@ -1529,6 +1534,8 @@ String buildHaikuoEvalScript({
   if (pre.isNotEmpty) head.writeln(pre);
   final userPart = StringBuffer();
   if (lazyCode.isNotEmpty) {
+    final scope = scopeScript.trim();
+    if (scope.isNotEmpty) userPart.writeln(scope);
     userPart
       ..writeln('var input = ${jsonEncode(lazyInput)};')
       ..writeln('var __HK_LAZY_SET = false;')
@@ -1553,6 +1560,1018 @@ String buildHaikuoEvalScript({
   // 换算回用户行号正好是 N - MY_PRE_LINE - 1（官方公式）。
   final preLine = '\n'.allMatches(head.toString()).length;
   return 'const MY_PRE_LINE = $preLine;\n$head$userPart$tail';
+}
+
+/// 从候选规则脚本里只抽顶层声明，拼成 lazy 求值用的作用域脚本。
+///
+/// 只留两类，且都要求在顶层（大括号深度 0，不在任何函数/块内）：
+/// - `function 名(…) {…}` 全文（含 `async function`），无副作用可全量带；
+/// - `var/let/const 名 = <字面量>`：字符串/数字/布尔/null/undefined、
+///   不含调用的模板外字面量、对象/数组字面量；初始化含 `(` 调用、
+///   `=>`、`$\{` 插值、`await`/`yield` 的一律跳过；无初始化、
+///   解构、标识符/成员引用初始化的也跳过。
+///
+/// 跨脚本同名以后者为准（先胜出），与组装脚本自身全局重名的
+/// （`input`/`fetch`/`setResult`…）跳过——规则侧重声明会抢掉
+/// 宿主实现或让后拼的 `var input` 报重声明。非 JS 形态（选择器
+/// 链等）自然抽不到东西，回空串。`js:` 前缀先剥。
+String extractHaikuoTopLevelScope(Iterable<String> scripts) {
+  final seen = <String>{};
+  final out = <String>[];
+  for (final raw in scripts) {
+    final scanner = _HaikuoScopeScanner(stripHaikuoJsPrefix(raw));
+    for (final decl in scanner.scan()) {
+      if (decl.name.isEmpty || _haikuoScopeReserved.contains(decl.name)) {
+        continue;
+      }
+      if (!seen.add(decl.name)) continue;
+      out.add(decl.text);
+    }
+  }
+  return out.join('\n');
+}
+
+/// 引擎注入名：作用域脚本里出现这些名字时跳过。
+const Set<String> _haikuoScopeReserved = {
+  r'$',
+  'input',
+  'MY_URL',
+  'MY_PAGE',
+  'MY_KEYWORD',
+  'MY_RULE',
+  'MY_TICKET',
+  'MY_PRE_LINE',
+  'fyclass',
+  'fyarea',
+  'fyyear',
+  'fysort',
+  'setResult',
+  'fetch',
+  'request',
+  'pdfa',
+  'pdfh',
+  'pd',
+  'putVar',
+  'getVar',
+  'clearVar',
+  'listVarKeys',
+  'putMyVar',
+  'getMyVar',
+  'clearMyVar',
+  'listMyVarKeys',
+  'setItem',
+  'getItem',
+  'removeItem',
+  'clearItem',
+  'toast',
+  'confirm',
+  'refreshPage',
+  'setPageTitle',
+  'storage0',
+  'CryptoJS',
+  'getCryptoJS',
+  'java',
+  'javax',
+  'Packages',
+  'DOMParser',
+  'window',
+  'globalThis',
+  '__HK_NATIVE',
+  '__HK_VARS',
+  '__HK_UA',
+  '__HK_CTX',
+  '__HK_PAGES',
+  '__HK_RESULT',
+  '__HK_RESULT_SET',
+  '__HK_LAZY_SET',
+  '__HK_LAZY_VALUE',
+};
+
+/// 抽出的一条顶层声明：名字（去重与保留名判断用）与原文。
+class _HaikuoScopeDecl {
+  const _HaikuoScopeDecl(this.name, this.text);
+  final String name;
+  final String text;
+}
+
+/// 毒声明检查里的一块作用域：记本块的 let/const 名、var 名、
+/// 函数声明名（var 与 var、函数声明与形参重名合法，不记冲突）。
+class _HaikuoLexBlock {
+  final Set<String> lexical = {};
+  final Set<String> vars = {};
+  final Set<String> funcs = {};
+}
+
+/// 顶层声明扫描器：单遍走字符，字符串/模板/注释/正则字面量
+/// 里的括号一律不计深度，只认深度 0 处的声明。
+class _HaikuoScopeScanner {
+  _HaikuoScopeScanner(this._src);
+
+  final String _src;
+  int _i = 0;
+
+  /// 上一个有效记号的种类：ident/number/punct/none。`/`
+  /// 是正则还是除法就看它（标识符/数字/`)`/`]`之后是除法）。
+  String _prevKind = 'none';
+  String _prevText = '';
+
+  bool get _eof => _i >= _src.length;
+  String _ch([int off = 0]) =>
+      _i + off < _src.length ? _src[_i + off] : '';
+
+  static bool _isIdentStart(String c) {
+    if (c.isEmpty) return false;
+    final u = c.codeUnitAt(0);
+    return (u >= 65 && u <= 90) ||
+        (u >= 97 && u <= 122) ||
+        u == 95 ||
+        u == 36 ||
+        u >= 0x80;
+  }
+
+  static bool _isIdentPart(String c) {
+    if (c.isEmpty) return false;
+    final u = c.codeUnitAt(0);
+    return _isIdentStart(c) || (u >= 48 && u <= 57);
+  }
+
+  static bool _isDigit(String c) {
+    if (c.isEmpty) return false;
+    final u = c.codeUnitAt(0);
+    return u >= 48 && u <= 57;
+  }
+
+  /// 空白与注释。返回是否前进过。
+  bool _skipTrivia() {
+    var moved = false;
+    while (!_eof) {
+      final c = _ch();
+      if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f') {
+        _i++;
+        moved = true;
+        continue;
+      }
+      if (c == '/' && _ch(1) == '/') {
+        while (!_eof && _ch() != '\n') {
+          _i++;
+        }
+        moved = true;
+        continue;
+      }
+      if (c == '/' && _ch(1) == '*') {
+        _i += 2;
+        while (!_eof && !(_ch() == '*' && _ch(1) == '/')) {
+          _i++;
+        }
+        if (!_eof) _i += 2;
+        moved = true;
+        continue;
+      }
+      break;
+    }
+    return moved;
+  }
+
+  /// 读一个标识符/关键字（调用前已确认开头是标识符起首）。
+  String _readIdent() {
+    final start = _i;
+    while (!_eof && _isIdentPart(_ch())) {
+      _i++;
+    }
+    final text = _src.substring(start, _i);
+    _prevKind = 'ident';
+    _prevText = text;
+    return text;
+  }
+
+  /// 从当前位置看，接下来的记号是不是关键字 [word]（词界检查）。
+  bool _peekKeyword(String word) {
+    if (!_src.startsWith(word, _i)) return false;
+    final after = _i + word.length;
+    if (after < _src.length && _isIdentPart(_src[after])) return false;
+    return true;
+  }
+
+  /// 跳过字符串字面量（调用前当前字符是 `'` 或 `"`）。
+  void _skipString() {
+    final quote = _ch();
+    _i++;
+    while (!_eof) {
+      final c = _ch();
+      if (c == '\\') {
+        _i += 2;
+        continue;
+      }
+      if (c == quote) {
+        _i++;
+        break;
+      }
+      if (c == '\n') break;
+      _i++;
+    }
+    _prevKind = 'punct';
+    _prevText = quote;
+  }
+
+  /// 跳过模板字面量（调用前当前字符是反引号），`${…}` 内
+  /// 嵌的代码按大括号配对跳，里面可再嵌字符串与模板。
+  void _skipTemplate() {
+    _i++;
+    while (!_eof) {
+      final c = _ch();
+      if (c == '\\') {
+        _i += 2;
+        continue;
+      }
+      if (c == '`') {
+        _i++;
+        break;
+      }
+      if (c == r'$' && _ch(1) == '{') {
+        _i += 2;
+        _skipTemplateExpr();
+        continue;
+      }
+      _i++;
+    }
+    _prevKind = 'punct';
+    _prevText = '`';
+  }
+
+  /// 模板 `${` 之后的代码，跳到配对的 `}`。
+  void _skipTemplateExpr() {
+    var depth = 1;
+    while (!_eof && depth > 0) {
+      final c = _ch();
+      if (c == "'" || c == '"') {
+        _skipString();
+        continue;
+      }
+      if (c == '`') {
+        _skipTemplate();
+        continue;
+      }
+      if (c == '/' && _ch(1) == '/') {
+        while (!_eof && _ch() != '\n') {
+          _i++;
+        }
+        continue;
+      }
+      if (c == '/' && _ch(1) == '*') {
+        _i += 2;
+        while (!_eof && !(_ch() == '*' && _ch(1) == '/')) {
+          _i++;
+        }
+        if (!_eof) _i += 2;
+        continue;
+      }
+      if (c == '/' && _looksLikeRegex()) {
+        _skipRegex();
+        continue;
+      }
+      if (c == '{') depth++;
+      if (c == '}') depth--;
+      if (depth > 0) {
+        _prevKind = 'punct';
+        _prevText = c;
+      }
+      _i++;
+    }
+    _prevKind = 'punct';
+    _prevText = '}';
+  }
+
+  /// 当前 `/` 是正则字面量开头吗（除法时回 false）。
+  bool _looksLikeRegex() {
+    if (_prevKind == 'ident' || _prevKind == 'number') return false;
+    if (_prevKind == 'punct' &&
+        (_prevText == ')' || _prevText == ']' || _prevText == '}')) {
+      return false;
+    }
+    return true;
+  }
+
+  /// 跳过正则字面量（调用前当前字符是 `/` 且已判定为正则）。
+  void _skipRegex() {
+    _i++;
+    var inClass = false;
+    while (!_eof) {
+      final c = _ch();
+      if (c == '\\') {
+        _i += 2;
+        continue;
+      }
+      if (c == '[') inClass = true;
+      if (c == ']') inClass = false;
+      if (c == '/' && !inClass) {
+        _i++;
+        break;
+      }
+      if (c == '\n') break;
+      _i++;
+    }
+    while (!_eof && _isIdentPart(_ch())) {
+      _i++;
+    }
+    _prevKind = 'punct';
+    _prevText = '/';
+  }
+
+  /// 跳过一对配对括号（调用前当前字符是开括号），返回
+  /// 闭括号之后的位置；括号不配对时停在文末。
+  void _skipBalanced(String open, String close) {
+    final openCh = open;
+    final closeCh = close;
+    var depth = 0;
+    while (!_eof) {
+      final c = _ch();
+      if (c == "'" || c == '"') {
+        _skipString();
+        continue;
+      }
+      if (c == '`') {
+        _skipTemplate();
+        continue;
+      }
+      if (c == '/' && _ch(1) == '/') {
+        while (!_eof && _ch() != '\n') {
+          _i++;
+        }
+        continue;
+      }
+      if (c == '/' && _ch(1) == '*') {
+        _i += 2;
+        while (!_eof && !(_ch() == '*' && _ch(1) == '/')) {
+          _i++;
+        }
+        if (!_eof) _i += 2;
+        continue;
+      }
+      if (c == '/' && _looksLikeRegex()) {
+        _skipRegex();
+        continue;
+      }
+      if (c == openCh) depth++;
+      if (c == closeCh) {
+        depth--;
+        if (depth == 0) {
+          _i++;
+          _prevKind = 'punct';
+          _prevText = closeCh;
+          return;
+        }
+      }
+      if (depth > 0) {
+        _prevKind = 'punct';
+        _prevText = c;
+      }
+      _i++;
+    }
+  }
+
+  /// 读一条顶层函数声明（调用前当前字符在 `function` 或
+  /// `async` 上）。不成形回 null，光标不保证位置。
+  _HaikuoScopeDecl? _tryFunction() {
+    final start = _i;
+    if (_peekKeyword('async')) {
+      _readIdent();
+      _skipTrivia();
+    }
+    if (!_peekKeyword('function')) {
+      _i = start;
+      return null;
+    }
+    _readIdent();
+    _skipTrivia();
+    if (_ch() == '*') _i++;
+    _skipTrivia();
+    if (!_isIdentStart(_ch())) {
+      _i = start;
+      return null;
+    }
+    final name = _readIdent();
+    _skipTrivia();
+    if (_ch() != '(') {
+      _i = start;
+      return null;
+    }
+    _skipBalanced('(', ')');
+    _skipTrivia();
+    if (_ch() != '{') {
+      _i = start;
+      return null;
+    }
+    _skipBalanced('{', '}');
+    final text = _src.substring(start, _i).trim();
+    if (_functionDeclIsPoisoned(text)) {
+      // 解析期毒声明（如形参与体内 let 重名）：在 QuickJS/
+      // node 里解析整支组装脚本时直接 SyntaxError，一条坏
+      // 声明会毒化全部作用域，抽取时跳过（客户端另有
+      // 无作用域重跑的兜底）。
+      _i = start;
+      return null;
+    }
+    return _HaikuoScopeDecl(name, text);
+  }
+
+  /// 函数声明全文是不是解析期毒声明：形参与体内 let/const
+  /// 重名、同一块里 let/const 与 var/函数声明重名、同一块
+  /// 里 let/const 重名——在 JS 里全是解析期 SyntaxError。
+  static bool _functionDeclIsPoisoned(String text) {
+    final scanner = _HaikuoScopeScanner(text);
+    return scanner._checkFunctionPoison();
+  }
+
+  /// 在本扫描器（内容是一条函数声明全文）上做毒声明检查。
+  bool _checkFunctionPoison() {
+    _skipTrivia();
+    if (_peekKeyword('async')) {
+      _readIdent();
+      _skipTrivia();
+    }
+    if (!_peekKeyword('function')) return false;
+    _readIdent();
+    _skipTrivia();
+    if (_ch() == '*') _i++;
+    _skipTrivia();
+    if (_isIdentStart(_ch())) _readIdent();
+    _skipTrivia();
+    if (_ch() != '(') return false;
+    final parenStart = _i;
+    _skipBalanced('(', ')');
+    final params = <String>{};
+    for (final part in _src.substring(parenStart + 1, _i - 1).split(',')) {
+      final head = part.trim().split(RegExp(r'[\s=]')).first;
+      if (head.isNotEmpty && _isIdentStart(head[0])) params.add(head);
+    }
+    _skipTrivia();
+    if (_ch() != '{') return false;
+    _i++;
+    final stack = <_HaikuoLexBlock>[_HaikuoLexBlock()];
+    while (!_eof && stack.isNotEmpty) {
+      _skipTrivia();
+      if (_eof) break;
+      final c = _ch();
+      if (c == "'" || c == '"') {
+        _skipString();
+        continue;
+      }
+      if (c == '`') {
+        _skipTemplate();
+        continue;
+      }
+      if (c == '/' && _looksLikeRegex()) {
+        _skipRegex();
+        continue;
+      }
+      if (c == '{') {
+        stack.add(_HaikuoLexBlock());
+        _prevKind = 'punct';
+        _prevText = '{';
+        _i++;
+        continue;
+      }
+      if (c == '}') {
+        stack.removeLast();
+        _prevKind = 'punct';
+        _prevText = '}';
+        _i++;
+        continue;
+      }
+      if (c == '(' || c == '[') {
+        _skipBalanced(c, c == '(' ? ')' : ']');
+        continue;
+      }
+      if (_isIdentStart(c)) {
+        if (_peekKeyword('let') || _peekKeyword('const')) {
+          _readIdent();
+          if (_readLexicalDecl(stack, params)) return true;
+          continue;
+        }
+        if (_peekKeyword('var')) {
+          _readIdent();
+          if (_readVarDecl(stack)) return true;
+          continue;
+        }
+        if (_peekKeyword('function')) {
+          _readIdent();
+          _skipTrivia();
+          if (_ch() == '*') _i++;
+          _skipTrivia();
+          if (_isIdentStart(_ch())) {
+            final name = _readIdent();
+            if (stack.last.lexical.contains(name)) return true;
+            stack.last.funcs.add(name);
+          }
+          continue;
+        }
+        _readIdent();
+        continue;
+      }
+      if (_isDigit(c)) {
+        while (!_eof && (_isIdentPart(_ch()) || _ch() == '.')) {
+          _i++;
+        }
+        _prevKind = 'number';
+        _prevText = '';
+        continue;
+      }
+      _prevKind = 'punct';
+      _prevText = c;
+      _i++;
+    }
+    return false;
+  }
+
+  /// 读一条 let/const 声明符表（调用前已读完关键字）：
+  /// 有词法冲突回 true。
+  bool _readLexicalDecl(List<_HaikuoLexBlock> stack, Set<String> params) {
+    while (true) {
+      _skipTrivia();
+      if (!_isIdentStart(_ch())) {
+        _skipToDeclEnd();
+        return false;
+      }
+      final name = _readIdent();
+      final block = stack.last;
+      if (block.lexical.contains(name) ||
+          block.vars.contains(name) ||
+          block.funcs.contains(name) ||
+          (stack.length == 1 && params.contains(name))) {
+        return true;
+      }
+      block.lexical.add(name);
+      _skipTrivia();
+      if (_ch() == '=') {
+        _i++;
+        _prevKind = 'punct';
+        _prevText = '=';
+        _skipInitializer();
+      }
+      _skipTrivia();
+      if (_ch() == ',') {
+        _i++;
+        continue;
+      }
+      if (_ch() == ';') _i++;
+      return false;
+    }
+  }
+
+  /// 读一条 var 声明符表（调用前已读完关键字）：var 与
+  /// 同块 let/const 重名即冲突（var 与 var/形参/函数声明
+  /// 重名合法），有冲突回 true。
+  bool _readVarDecl(List<_HaikuoLexBlock> stack) {
+    while (true) {
+      _skipTrivia();
+      if (!_isIdentStart(_ch())) {
+        _skipToDeclEnd();
+        return false;
+      }
+      final name = _readIdent();
+      final block = stack.last;
+      if (block.lexical.contains(name)) return true;
+      block.vars.add(name);
+      _skipTrivia();
+      if (_ch() == '=') {
+        _i++;
+        _prevKind = 'punct';
+        _prevText = '=';
+        _skipInitializer();
+      }
+      _skipTrivia();
+      if (_ch() == ',') {
+        _i++;
+        continue;
+      }
+      if (_ch() == ';') _i++;
+      return false;
+    }
+  }
+
+  /// 读一条顶层 var/let/const 声明里的各声明符，只留字面量
+  /// 初始化的；不成形或无可留声明符回空表。调用前当前字符
+  /// 在 `var`/`let`/`const` 上。
+  List<_HaikuoScopeDecl> _tryVarDecl() {
+    final keyword = _readIdent();
+    final kept = <_HaikuoScopeDecl>[];
+    while (true) {
+      _skipTrivia();
+      if (!_isIdentStart(_ch())) {
+        // 解构等非常形：跳到本声明结束。
+        _skipToDeclEnd();
+        return kept;
+      }
+      final name = _readIdent();
+      _skipTrivia();
+      var init = '';
+      if (_ch() == '=') {
+        _i++;
+        _prevKind = 'punct';
+        _prevText = '=';
+        _skipTrivia();
+        final initStart = _i;
+        _skipInitializer();
+        init = _src.substring(initStart, _i).trim();
+        if (_isLiteralInit(init)) {
+          kept.add(_HaikuoScopeDecl(name, '$keyword $name = $init;'));
+        }
+      }
+      _skipTrivia();
+      if (_ch() == ',') {
+        _i++;
+        _prevKind = 'punct';
+        _prevText = ',';
+        continue;
+      }
+      if (_ch() == ';') _i++;
+      return kept;
+    }
+  }
+
+  /// 跳到一条声明的 `;`（深度 0 处）或文末。
+  void _skipToDeclEnd() {
+    var depthParen = 0;
+    var depthBracket = 0;
+    var depthBrace = 0;
+    while (!_eof) {
+      final c = _ch();
+      if (c == "'" || c == '"') {
+        _skipString();
+        continue;
+      }
+      if (c == '`') {
+        _skipTemplate();
+        continue;
+      }
+      if (c == '/' && _ch(1) == '/') {
+        while (!_eof && _ch() != '\n') {
+          _i++;
+        }
+        continue;
+      }
+      if (c == '/' && _ch(1) == '*') {
+        _i += 2;
+        while (!_eof && !(_ch() == '*' && _ch(1) == '/')) {
+          _i++;
+        }
+        if (!_eof) _i += 2;
+        continue;
+      }
+      if (c == '/' && _looksLikeRegex()) {
+        _skipRegex();
+        continue;
+      }
+      if (c == '(') depthParen++;
+      if (c == ')') depthParen--;
+      if (c == '[') depthBracket++;
+      if (c == ']') depthBracket--;
+      if (c == '{') depthBrace++;
+      if (c == '}') depthBrace--;
+      if (c == ';' && depthParen == 0 && depthBracket == 0 && depthBrace == 0) {
+        _i++;
+        return;
+      }
+      _prevKind = 'punct';
+      _prevText = c;
+      _i++;
+    }
+  }
+
+  /// 跳过一个初始化表达式：停在深度 0 的 `,`/`;` 或文末。
+  /// 换行不截断（`const a = 1\nfoo()` 会整段吞进初始化，
+  /// 含调用即跳过，宁可少抽不多抽）。
+  void _skipInitializer() {
+    var depthParen = 0;
+    var depthBracket = 0;
+    var depthBrace = 0;
+    while (!_eof) {
+      final c = _ch();
+      if (c == "'" || c == '"') {
+        _skipString();
+        continue;
+      }
+      if (c == '`') {
+        _skipTemplate();
+        continue;
+      }
+      if (c == '/' && _ch(1) == '/') {
+        while (!_eof && _ch() != '\n') {
+          _i++;
+        }
+        continue;
+      }
+      if (c == '/' && _ch(1) == '*') {
+        _i += 2;
+        while (!_eof && !(_ch() == '*' && _ch(1) == '/')) {
+          _i++;
+        }
+        if (!_eof) _i += 2;
+        continue;
+      }
+      if (c == '/' && _looksLikeRegex()) {
+        _skipRegex();
+        continue;
+      }
+      if (c == '(') depthParen++;
+      if (c == ')') {
+        if (depthParen == 0) return;
+        depthParen--;
+      }
+      if (c == '[') depthBracket++;
+      if (c == ']') {
+        if (depthBracket == 0) return;
+        depthBracket--;
+      }
+      if (c == '{') depthBrace++;
+      if (c == '}') {
+        if (depthBrace == 0) return;
+        depthBrace--;
+      }
+      if ((c == ',' || c == ';') &&
+          depthParen == 0 &&
+          depthBracket == 0 &&
+          depthBrace == 0) {
+        return;
+      }
+      _prevKind = 'punct';
+      _prevText = c;
+      _i++;
+    }
+  }
+
+  /// 初始化是不是字面量：扫描时括号已配对，这里只看
+  /// 形态——调用/箭头/插值/await/yield 一律不算字面量。
+  /// 另注意 `"a" + x`、`[1] + x` 这类：打头是字面量、
+  /// 后面还跟了运算符/标识符的，不是纯字面量，跳过。
+  bool _isLiteralInit(String init) {
+    final t = init.trim();
+    if (t.isEmpty) return false;
+    if (RegExp(r'\b(await|yield)\b').hasMatch(t)) return false;
+    final first = t[0];
+    if (first == '{' || first == '[') {
+      final close = first == '{' ? '}' : ']';
+      final end = _balancedEnd(t, 0, first, close);
+      if (end < 0 || t.substring(end + 1).trim().isNotEmpty) return false;
+      return !_literalHasSideEffect(t.substring(0, end + 1));
+    }
+    if (first == "'" || first == '"' || first == '`') {
+      if (first == '`' && t.contains(r'${')) return false;
+      final end = _stringEnd(t, 0);
+      if (end < 0 || t.substring(end + 1).trim().isNotEmpty) return false;
+      return true;
+    }
+    if (RegExp(r'^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$').hasMatch(t)) {
+      return true;
+    }
+    return t == 'true' ||
+        t == 'false' ||
+        t == 'null' ||
+        t == 'undefined';
+  }
+
+  /// 在 [s] 里从 [start] 的开括号找配对闭括号位置（字符串/
+  /// 模板/注释/正则里的括号不计）；找不到回 -1。
+  int _balancedEnd(String s, int start, String open, String close) {
+    var depth = 0;
+    var i = start;
+    var prevSig = '';
+    while (i < s.length) {
+      final c = s[i];
+      if (c == "'" || c == '"') {
+        final end = _stringEnd(s, i);
+        if (end < 0) return -1;
+        i = end + 1;
+        prevSig = 'x';
+        continue;
+      }
+      if (c == '`') {
+        final end = _templateEnd(s, i);
+        if (end < 0) return -1;
+        i = end + 1;
+        prevSig = 'x';
+        continue;
+      }
+      if (c == '/' && i + 1 < s.length && s[i + 1] == '/') {
+        final nl = s.indexOf('\n', i);
+        i = nl < 0 ? s.length : nl + 1;
+        continue;
+      }
+      if (c == '/' && i + 1 < s.length && s[i + 1] == '*') {
+        final end = s.indexOf('*/', i + 2);
+        if (end < 0) return -1;
+        i = end + 2;
+        continue;
+      }
+      if (c == '/' && _slashIsRegex(prevSig)) {
+        final end = _regexEnd(s, i);
+        if (end < 0) return -1;
+        i = end;
+        prevSig = 'x';
+        continue;
+      }
+      if (c == open) depth++;
+      if (c == close) {
+        depth--;
+        if (depth == 0) return i;
+      }
+      if (c != ' ' && c != '\t' && c != '\r' && c != '\n') prevSig = c;
+      i++;
+    }
+    return -1;
+  }
+
+  /// 上一个有效字符是 [prev] 时，`/` 是正则开头吗。
+  bool _slashIsRegex(String prev) {
+    if (prev.isEmpty) return true;
+    if (RegExp(r'[A-Za-z0-9_$\])}]').hasMatch(prev)) return false;
+    return true;
+  }
+
+  /// [s] 里从 [start] 的引号找字符串结尾位置；找不到回 -1。
+  int _stringEnd(String s, int start) {
+    final quote = s[start];
+    var i = start + 1;
+    while (i < s.length) {
+      final c = s[i];
+      if (c == '\\') {
+        i += 2;
+        continue;
+      }
+      if (c == quote) return i;
+      if (c == '\n') return -1;
+      i++;
+    }
+    return -1;
+  }
+
+  /// [s] 里从 [start] 的反引号找模板结尾位置（含 `${…}`，
+  /// 有插值也照常跳到结尾）；找不到回 -1。
+  int _templateEnd(String s, int start) {
+    var i = start + 1;
+    while (i < s.length) {
+      final c = s[i];
+      if (c == '\\') {
+        i += 2;
+        continue;
+      }
+      if (c == '`') return i;
+      if (c == r'$' && i + 1 < s.length && s[i + 1] == '{') {
+        final end = _balancedEnd(s, i + 1, '{', '}');
+        if (end < 0) return -1;
+        i = end + 1;
+        continue;
+      }
+      i++;
+    }
+    return -1;
+  }
+
+  /// [s] 里从 [start] 的 `/` 找正则结尾之后的位置；找不到回 -1。
+  int _regexEnd(String s, int start) {
+    var i = start + 1;
+    var inClass = false;
+    while (i < s.length) {
+      final c = s[i];
+      if (c == '\\') {
+        i += 2;
+        continue;
+      }
+      if (c == '[') inClass = true;
+      if (c == ']') inClass = false;
+      if (c == '/' && !inClass) {
+        i++;
+        break;
+      }
+      if (c == '\n') return -1;
+      i++;
+    }
+    while (i < s.length && _isIdentPart(s[i])) {
+      i++;
+    }
+    return i;
+  }
+
+  /// 字面量文本里有没有调用/箭头/模板插值（字符串/注释/
+  /// 正则里的不算）：有即不是可安全拼入的纯字面量。
+  bool _literalHasSideEffect(String s) {
+    var i = 0;
+    var prevSig = '';
+    while (i < s.length) {
+      final c = s[i];
+      if (c == "'" || c == '"') {
+        final end = _stringEnd(s, i);
+        if (end < 0) return true;
+        i = end + 1;
+        prevSig = 'x';
+        continue;
+      }
+      if (c == '`') {
+        final end = _templateEnd(s, i);
+        if (end < 0) return true;
+        if (s.substring(i, end + 1).contains(r'${')) return true;
+        i = end + 1;
+        prevSig = 'x';
+        continue;
+      }
+      if (c == '/' && i + 1 < s.length && s[i + 1] == '/') {
+        final nl = s.indexOf('\n', i);
+        i = nl < 0 ? s.length : nl + 1;
+        continue;
+      }
+      if (c == '/' && i + 1 < s.length && s[i + 1] == '*') {
+        final end = s.indexOf('*/', i + 2);
+        if (end < 0) return true;
+        i = end + 2;
+        continue;
+      }
+      if (c == '/' && _slashIsRegex(prevSig)) {
+        final end = _regexEnd(s, i);
+        if (end < 0) return true;
+        i = end;
+        prevSig = 'x';
+        continue;
+      }
+      if (c == '(') return true;
+      if (c == '=' && i + 1 < s.length && s[i + 1] == '>') return true;
+      if (c != ' ' && c != '\t' && c != '\r' && c != '\n') prevSig = c;
+      i++;
+    }
+    return false;
+  }
+
+  /// 主扫描：只认深度 0 处的声明，其余成段跳过。
+  List<_HaikuoScopeDecl> scan() {
+    final out = <_HaikuoScopeDecl>[];
+    var depth = 0;
+    while (!_eof) {
+      _skipTrivia();
+      if (_eof) break;
+      final c = _ch();
+      if (c == "'" || c == '"') {
+        _skipString();
+        continue;
+      }
+      if (c == '`') {
+        _skipTemplate();
+        continue;
+      }
+      if (c == '/' && _looksLikeRegex()) {
+        _skipRegex();
+        continue;
+      }
+      if (c == '{') {
+        depth++;
+        _prevKind = 'punct';
+        _prevText = '{';
+        _i++;
+        continue;
+      }
+      if (c == '}') {
+        if (depth > 0) depth--;
+        _prevKind = 'punct';
+        _prevText = '}';
+        _i++;
+        continue;
+      }
+      if (depth == 0 && _isIdentStart(c)) {
+        if (_peekKeyword('async') || _peekKeyword('function')) {
+          final decl = _tryFunction();
+          if (decl != null) {
+            out.add(decl);
+            continue;
+          }
+          // 不成形的 function（如函数表达式）：按普通标识符走。
+          _readIdent();
+          continue;
+        }
+        if (_peekKeyword('var') ||
+            _peekKeyword('let') ||
+            _peekKeyword('const')) {
+          out.addAll(_tryVarDecl());
+          continue;
+        }
+        _readIdent();
+        continue;
+      }
+      if (c == '(' || c == '[') {
+        _skipBalanced(c, c == '(' ? ')' : ']');
+        continue;
+      }
+      if (_isDigit(c)) {
+        while (!_eof && (_isIdentPart(_ch()) || _ch() == '.')) {
+          _i++;
+        }
+        _prevKind = 'number';
+        _prevText = '';
+        continue;
+      }
+      _prevKind = 'punct';
+      _prevText = c;
+      _i++;
+    }
+    return out;
+  }
 }
 
 /// 剥规则脚本的 `js:` 前缀（脚本字段以 `js:` 开头是海阔的
