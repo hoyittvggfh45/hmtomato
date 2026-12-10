@@ -7,13 +7,19 @@ import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../actress/actress_adapter_models.dart'
-    show AppFailure, Drama, DramaDetail;
-import '../actress/actress_adapter_models.dart' as actress_models;
+    show AppFailure;
 import '../actress/actress_adapter_player.dart' show pushPlayer;
 import '../actress/actress_adapter_repository.dart' show XiuxianAppRepository;
 import '../actress/actress_magnet_play.dart'
-    show MagnetOfflinePlayFlow, MagnetPlayOutcome, MagnetPlayOutcomeKind;
+    show MagnetOfflinePlayFlow, MagnetPlayOutcome;
 import '../actress/actress_online_detail.dart' show actressPan115GatewayOf;
+import '../actress/push_play.dart'
+    show
+        PushPlayKind,
+        PushPlayLinkKind,
+        PushPlayResolver,
+        classifyPushPlayLink,
+        pushPlayDetailFor;
 import '../cloud_drive/cloud_115_offline.dart' show pan115InfoHashOf;
 import '../cloud_drive/magnet_cloud_play.dart'
     show normalizeMagnetLink, resolveMagnetViaParseCenter;
@@ -369,9 +375,14 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   /// 底线说明要等落定后才判断「全空」。
   bool _fillSettled = false;
 
-  /// 磁力云播进行中（防重复点按；就绪后走 pushPlayer，续播与
-  /// 普通播放同一套链）。
-  bool _filmMagnetBusy = false;
+  /// 磁力推送播放进行中的行号（防重复点按；-1 = 没有在推
+  /// 的行，其余行照常可点）。就绪后走 pushPlayer，续播与
+  /// 普通播放同一套链。
+  int _filmMagnetBusyIndex = -1;
+
+  /// 每行磁力的推送状态实显（正在验播 / 正在解析 / 播放中 /
+  /// 播不了：原因），只在有状态的行下画一行小字。
+  final Map<int, String> _filmMagnetStatus = {};
 
   /// 非 JAV 同站同名搜索回填：命中条目的站详情（只填空位，生效
   /// getter 里排在本站详情与番号补全之后）与命中条目的封面。
@@ -2206,75 +2217,101 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     ];
   }
 
-  /// 磁力云播（影视区详情页磁力行尾播放钮）：115 离线优先（网盘
-  /// 里有直接播、没有提交离线后播），未登录 115 时走通用云播
-  /// 解析兜底，两条路都播不了给明确中文原因。番号为空时 115
-  /// 腿没法查盘，直接走兜底腿（只认磁力链）。就绪后经
-  /// pushPlayer 起播，Drama id 按番号/哈希固定（115 与兜底
-  /// 两腿共用），续播与选集与普通播放同一套链。
-  Future<void> _playFilmMagnet(String magnet) async {
-    if (_filmMagnetBusy) return;
+  /// 推送播放（影视区详情页磁力行尾「推送播放」钮，磁力与
+  /// m3u8 两种链接同入口）：
+  /// - 磁力：115 离线优先（网盘里有直接播、没有提交离线后
+  ///   播），未登录 115 时走通用云播解析兜底；番号为空或
+  ///   115 不可用时只走兜底腿（只认磁力链）。磁力云播链路
+  ///   本身复用 [MagnetOfflinePlayFlow]，本方法只包一层
+  ///   分类 + 状态；
+  /// - m3u8：先验播（探针 + #EXTM3U 判定），验活才直推
+  ///   播放器，验不活给明确原因；
+  /// - 既不是磁力也不是 m3u8：直接报原因，不进播放器。
+  /// 每行状态实显在行下（正在验播 / 正在解析 / 播放中 /
+  /// 播不了：原因），播不了同时弹 SnackBar。就绪后经
+  /// pushPlayer 起播，Drama id 按番号/哈希固定（115 与兜
+  /// 底两腿共用），续播与选集与普通播放同一套链。
+  Future<void> _playFilmMagnet(String link, int index) async {
+    if (_filmMagnetBusyIndex >= 0) return;
     final code = _filmCode;
-    setState(() => _filmMagnetBusy = true);
+    final kind = classifyPushPlayLink(link);
+    setState(() {
+      _filmMagnetBusyIndex = index;
+      _filmMagnetStatus[index] = kind == PushPlayLinkKind.m3u8
+          ? '正在验播…'
+          : '正在解析…';
+    });
     try {
-      MagnetPlayOutcome outcome;
       final gateway = actressPan115GatewayOf(XiuxianAppRepository.shared);
-      if (gateway != null && code.trim().isNotEmpty) {
-        outcome = await MagnetOfflinePlayFlow.withFallback(
-          gateway,
-          resolveFallback: resolveMagnetViaParseCenter,
-        ).play(code: code, magnetUrls: [magnet]);
-      } else {
-        // 115 不可用或没有番号：只走通用云播解析兜底。
-        final fallback = await resolveMagnetViaParseCenter(
-          normalizeMagnetLink(magnet),
-        );
-        outcome = fallback.resolved
-            ? MagnetPlayOutcome.playable(url: fallback.url)
-            : MagnetPlayOutcome.failed(
-                fallback.hadSources
-                    ? '通用云播解析没能找到可播地址：请先登录 115 走离线播放，或换一条磁力再试'
-                    : '115 网盘不可用，也没有可用的通用解析源：请先登录 115，或在设置里添加解析源后再试',
-              );
-      }
+      final resolver = PushPlayResolver(
+        playMagnet: ({required String code, required List<String> magnetUrls}) async {
+          if (gateway != null && code.trim().isNotEmpty) {
+            return MagnetOfflinePlayFlow.withFallback(
+              gateway,
+              resolveFallback: resolveMagnetViaParseCenter,
+            ).play(code: code, magnetUrls: magnetUrls);
+          }
+          // 115 不可用或没有番号：只走通用云播解析兜底。
+          final fallback = await resolveMagnetViaParseCenter(
+            normalizeMagnetLink(magnetUrls.first),
+          );
+          return fallback.resolved
+              ? MagnetPlayOutcome.playable(url: fallback.url)
+              : MagnetPlayOutcome.failed(
+                  fallback.hadSources
+                      ? '通用云播解析没能找到可播地址：请先登录 115 走离线播放，或换一条磁力再试'
+                      : '115 网盘不可用，也没有可用的通用解析源：请先登录 115，或在设置里添加解析源后再试',
+                );
+        },
+      );
+      final outcome = await resolver.resolve(link: link, code: code);
       if (!mounted) return;
       switch (outcome.kind) {
-        case MagnetPlayOutcomeKind.playable:
-          final key = code.trim().isNotEmpty
-              ? code.trim()
-              : pan115InfoHashOf(magnet);
+        case PushPlayKind.ready:
+          final isM3u8 = kind == PushPlayLinkKind.m3u8;
+          final key = isM3u8
+              ? link.trim()
+              : (code.trim().isNotEmpty
+                    ? code.trim()
+                    : pan115InfoHashOf(link));
+          setState(
+            () => _filmMagnetStatus[index] = outcome.statusText,
+          );
           await pushPlayer<void>(
             context,
-            detail: DramaDetail(
-              Drama(
-                id: 'magnet:$key',
-                source: 'magnet',
-                title: _titleText,
-                tags: code.trim().isNotEmpty ? [code.trim()] : const [],
-              ),
-              [
-                actress_models.Episode({
-                  'id': outcome.url,
-                  'title': '正片',
-                  'direct': true,
-                  'headers': outcome.headers,
-                }, 1),
-              ],
+            detail: pushPlayDetailFor(
+              outcome: outcome,
+              title: _titleText,
+              dramaId: isM3u8 ? 'm3u8:$key' : 'magnet:$key',
+              source: isM3u8 ? 'm3u8' : 'magnet',
+              tags: code.trim().isNotEmpty ? [code.trim()] : const [],
             ),
             initialIndex: 0,
             repository: XiuxianAppRepository.shared,
             store: LocalStore.instance,
           );
-        case MagnetPlayOutcomeKind.needsLogin:
-        case MagnetPlayOutcomeKind.submitted:
-        case MagnetPlayOutcomeKind.downloading:
-        case MagnetPlayOutcomeKind.failed:
+          if (!mounted) return;
+          setState(() => _filmMagnetStatus.remove(index));
+        case PushPlayKind.submitted:
+        case PushPlayKind.downloading:
+          setState(
+            () => _filmMagnetStatus[index] = outcome.statusText,
+          );
           ScaffoldMessenger.of(
             context,
           ).showSnackBar(SnackBar(content: Text(outcome.message)));
+        case PushPlayKind.failed:
+          setState(
+            () => _filmMagnetStatus[index] = outcome.statusText,
+          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(outcome.message)));
+        case PushPlayKind.cancelled:
+          setState(() => _filmMagnetStatus.remove(index));
       }
     } finally {
-      if (mounted) setState(() => _filmMagnetBusy = false);
+      if (mounted) setState(() => _filmMagnetBusyIndex = -1);
     }
   }
 
@@ -2307,7 +2344,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
             const SizedBox(height: 4),
             const Text(
               '这个番号在女优库里挂有磁力，点按任意一条复制链接；'
-              '点行尾播放钮直接云播（115 离线优先，未登录时走通用解析）。',
+              '点「推送播放」推给播放器播：磁力走 115 离线优先、'
+              '未登录时走通用解析，m3u8 链接验播后直推。播不了'
+              '会在行下写明原因。',
               style: TextStyle(
                 fontSize: 12,
                 height: 1.5,
@@ -2315,49 +2354,87 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
               ),
             ),
             for (var i = 0; i < magnets.length; i++)
-              InkWell(
-                key: ValueKey('film-detail-db-magnet-$i'),
-                onTap: () async {
-                  await Clipboard.setData(ClipboardData(text: magnets[i]));
-                  if (!mounted) return;
-                  ScaffoldMessenger.of(context)
-                      .showSnackBar(const SnackBar(content: Text('磁力链接已复制')));
-                },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.cloud_download_outlined,
-                        size: 16,
-                        color: Colors.white54,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          magnets[i],
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            color: Colors.white,
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  InkWell(
+                    key: ValueKey('film-detail-db-magnet-$i'),
+                    onTap: () async {
+                      await Clipboard.setData(
+                        ClipboardData(text: magnets[i]),
+                      );
+                      if (!mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('磁力链接已复制')),
+                      );
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.cloud_download_outlined,
+                            size: 16,
+                            color: Colors.white54,
                           ),
-                        ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              magnets[i],
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton.tonalIcon(
+                            key: ValueKey('film-detail-db-magnet-play-$i'),
+                            onPressed: _filmMagnetBusyIndex >= 0
+                                ? null
+                                : () => _playFilmMagnet(magnets[i], i),
+                            icon: _filmMagnetBusyIndex == i
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.play_arrow, size: 16),
+                            label: Text(
+                              _filmMagnetBusyIndex == i ? '推送中…' : '推送播放',
+                            ),
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                              ),
+                              minimumSize: const Size(0, 30),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              textStyle: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 8),
-                      IconButton(
-                        key: ValueKey('film-detail-db-magnet-play-$i'),
-                        icon: const Icon(
-                          Icons.play_circle_outline,
-                          size: 18,
-                          color: Colors.white70,
-                        ),
-                        tooltip: '云播这条磁力',
-                        onPressed: () => _playFilmMagnet(magnets[i]),
-                      ),
-                    ],
+                    ),
                   ),
-                ),
+                  if ((_filmMagnetStatus[i] ?? '').isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 32, bottom: 4),
+                      child: Text(
+                        _filmMagnetStatus[i]!,
+                        key: ValueKey('film-detail-db-magnet-status-$i'),
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: _filmMagnetStatus[i]!.startsWith('播不了')
+                              ? Colors.amber
+                              : Colors.white54,
+                        ),
+                      ),
+                    ),
+                ],
               ),
           ],
         ),
