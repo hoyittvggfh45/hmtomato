@@ -586,6 +586,20 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
     widget.onFullscreen?.call();
   }
 
+  /// 挂起内嵌会话供外部全屏页（刷剧）接管：与 [_openFullscreen] 同一条
+  /// 交接（悬浮小窗先收、进度先存档、播放器销毁），只差不推整页播放器。
+  /// 回程由父级按落盘历史重新 [playEpisode] 续播（刷剧页退出时带回
+  /// 最后集号，见 `ShuajuPage` 的 pop 返回值）。
+  Future<void> suspendForExternalPlayback() async {
+    await _stopPip();
+    await _session.disposePlayer();
+    if (!mounted) return;
+    setState(() {
+      _starting = false;
+      _controlsVisible = true;
+    });
+  }
+
   void _showControlsTemporarily() {
     setState(() => _controlsVisible = true);
     _armHideTimer();

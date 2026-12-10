@@ -65,6 +65,7 @@ import '../widgets/series_detail/moyi_detail_theme.dart';
 import '../widgets/detail/detail_tools_row.dart';
 import 'detail_page.dart' show openBookDetail;
 import 'kernel_player_page.dart' show KernelPlayerPage;
+import 'shuaju_page.dart';
 
 import 'package:fqapp/widgets/xp/xp_dialog_shell.dart';
 
@@ -1130,6 +1131,47 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     );
   }
 
+  /// 刷剧入口可见：影视区内联播放链完整（有目录、有可播集、取流口在）。
+  /// 短剧/小说/漫画/听书不走这条路（它们没有内联播放器 + 站取流链）。
+  bool get _shuajuAvailable =>
+      _isFilmSite &&
+      widget.inlineVideoPlayback &&
+      widget.contentLoader != null &&
+      _episodes.isNotEmpty &&
+      _episodes.any((episode) => !episode.disabled);
+
+  /// 进刷剧：内嵌会话先挂起（存档 + 销毁播放器，免得两台 ExoPlayer
+  /// 并存抢解码器；与全屏钮同一条交接，见 [_openInlineFullscreen]），
+  /// 再推刷剧页；退出带回最后集号，按落盘历史续播内嵌播放器。
+  Future<void> _openShuaju() async {
+    if (!_shuajuAvailable) return;
+    await _inlinePlayerKey.currentState?.suspendForExternalPlayback();
+    if (!mounted) return;
+    final lines = _filmLines();
+    final lastIndex = await Navigator.of(context).push<int>(
+      MaterialPageRoute<int>(
+        builder: (_) => ShuajuPage(
+          seriesId: widget.seriesId,
+          title: _titleText,
+          coverUrl: ApiClient.instance.absoluteUrl(_coverText),
+          episodes: _episodes,
+          startIndex: _currentIndex.clamp(0, _episodes.length - 1),
+          contentLoader: widget.contentLoader,
+          playerFactory: widget.playerFactory,
+          historyStore: widget.historyStore,
+          lineName: lines.isEmpty ? '' : lines.first,
+          lineCount: lines.length,
+          remarks: _filmExtra('remarks'),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    final target = (lastIndex ?? _currentIndex).clamp(0, _episodes.length - 1);
+    if (_episodes.isEmpty || _episodes[target].disabled) return;
+    setState(() => _currentIndex = target);
+    await _inlinePlayerKey.currentState?.playEpisode(target);
+  }
+
   /// 内联播放器的全屏钮：内联会话已先存档 + 销毁播放器，这里只推整页
   /// 播放器（整页从历史续看；回来后点海报播放钮按最新历史续播）。
   void _openInlineFullscreen() {
@@ -1824,34 +1866,21 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  // 两颗按钮平铺一行：「加入追剧」+「一起看」各占一半，
-                  // 同高同色同一套圆角。之前一起看单独占一整行（还带着
-                  // 无限宽约束），在窄屏上被拉成一条细长条、白占一块高度。
+                  // 两颗按钮平铺一行：「加入追剧」+「刷剧」+「一起看」，
+                  // 同高同圆角；刷剧只在内联播放链完整且有可播集时出现，
+                  // 没有可播集时本行退回「加入追剧」+「一起看」两颗。
                   if (widget.inlineVideoPlayback &&
                       widget.contentLoader != null &&
                       _episodes.isNotEmpty)
                     Row(
                       children: [
                         Expanded(child: _followButton()),
+                        if (_shuajuAvailable) ...[
+                          const SizedBox(width: 8),
+                          Expanded(child: _shuajuButton()),
+                        ],
                         const SizedBox(width: 8),
-                        Expanded(
-                          child: MoyiGradientButton(
-                            key: const ValueKey('film-detail-watch-together'),
-                            label: '一起看',
-                            icon: Icons.theaters_outlined,
-                            height: 44,
-                            onPressed: () => openWatchTogether(
-                              context,
-                              title: _titleText,
-                              eps: _episodes,
-                              startIndex: _currentIndex.clamp(
-                                0,
-                                _episodes.length - 1,
-                              ),
-                              resolver: _resolveWatchTogetherSource,
-                            ),
-                          ),
-                        ),
+                        Expanded(child: _watchTogetherButton()),
                       ],
                     )
                   else
@@ -2544,6 +2573,51 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     if (loader == null) throw StateError('这一页没有取流口，开不了房间');
     final payload = await loader(episode.itemId, 'video');
     return EpisodeSource.fromResponse(payload);
+  }
+
+  /// 「刷剧」入口（截图样式：线路按钮旁的棕色按钮）：进竖屏连续刷剧。
+  /// 只在内联播放链完整且有可播集时出现（见 [_shuajuAvailable]）。
+  Widget _shuajuButton() {
+    return FilledButton(
+      key: const ValueKey('film-detail-shuaju'),
+      onPressed: _shuajuAvailable ? () => unawaited(_openShuaju()) : null,
+      style: FilledButton.styleFrom(
+        backgroundColor: const Color(0xFF9C4A2F),
+        foregroundColor: Colors.white,
+        disabledBackgroundColor: Colors.white.withValues(alpha: 0.12),
+        disabledForegroundColor: Colors.white54,
+        elevation: 0,
+        minimumSize: const Size(0, 44),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+      ),
+      child: const Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.play_arrow_rounded, size: 18),
+          SizedBox(width: 4),
+          Text('刷剧'),
+        ],
+      ),
+    );
+  }
+
+  Widget _watchTogetherButton() {
+    return MoyiGradientButton(
+      key: const ValueKey('film-detail-watch-together'),
+      label: '一起看',
+      icon: Icons.theaters_outlined,
+      height: 44,
+      onPressed: () => openWatchTogether(
+        context,
+        title: _titleText,
+        eps: _episodes,
+        startIndex: _currentIndex.clamp(0, _episodes.length - 1),
+        resolver: _resolveWatchTogetherSource,
+      ),
+    );
   }
 
   /// 「加入追剧」：就是详情页原来的收藏（写本机书架），换成魔蚁主题的
