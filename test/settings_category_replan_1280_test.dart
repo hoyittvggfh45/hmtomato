@@ -3,7 +3,8 @@
 // ① 外观只留主题 / 布局 / 显示类（主题模式、主题风格、背景主题、
 //    背景动效、选集剧照、底部导航管理）；
 // ② 新建「播放」（播放预览、音频输出设备）、「字幕」（自动字幕、
-//    字幕显示）、「内容」（18 成人内容、内容过滤）三类；
+//    字幕显示）、「内容」（18 成人内容、页面净化）三类；内容过滤
+//    已按用户令整体移除（2026-12-10 集成解），内容类第二项为页面净化；
 // ③ 只做分组归属移动：偏好本体、开关默认值、功能逻辑、入口路径
 //    均不动；黑名单过滤不恢复、不改动（只搬「内容过滤」入口行）。
 import 'package:flutter/foundation.dart';
@@ -15,6 +16,7 @@ import 'package:fqapp/pages/settings_page.dart';
 import 'package:fqapp/services/app_theme.dart';
 import 'package:fqapp/services/film_strip_preview_preferences.dart';
 import 'package:fqapp/services/midnight_gate.dart';
+import 'package:fqapp/services/page_purify.dart';
 import 'package:fqapp/services/player_menu_preferences.dart';
 import 'package:fqapp/services/subtitle_online.dart';
 import 'package:fqapp/widgets/settings/settings_widgets.dart';
@@ -32,6 +34,7 @@ void main() {
     AutoSubtitle.enabled.value = true;
     PlayerMenuPreferences.subtitleVisible.value = true;
     MidnightGate.activated.value = false;
+    PagePurifyPreferences.enabled.value = true;
   });
 
   tearDown(() {
@@ -148,25 +151,30 @@ void main() {
     });
   });
 
-  testWidgets('内容分类含 18 成人内容与内容过滤，成人开关默认值仍为关', (tester) async {
+  // 2026-12-10 集成解：内容过滤整体移除（用户令不要黑名单），内容类
+  // 第二项改为页面净化开关（审计 B-B5，默认开）；「内容过滤」入口
+  // 不再存在，旧管理页测试随之改为净化开关可操作。
+  testWidgets('内容分类含 18 成人内容与页面净化，成人开关默认值仍为关', (tester) async {
     await withAndroid(tester, () async {
     await mountSettings(tester);
     await openCategory(tester, '内容');
     expect(find.text('18 成人内容'), findsOneWidget);
-    expect(find.text('内容过滤'), findsOneWidget);
+    expect(find.text('页面净化'), findsOneWidget);
+    expect(find.text('内容过滤'), findsNothing);
     expect(switchValueOf(tester, '18 成人内容'), isFalse);
+    expect(switchValueOf(tester, '页面净化'), isTrue);
     expect(tester.takeException(), isNull);
     });
   });
 
-  testWidgets('旧入口仍可达：内容分类点内容过滤进管理页', (tester) async {
+  testWidgets('搬家后开关仍能操作：内容分类点页面净化行可关掉', (tester) async {
     await withAndroid(tester, () async {
     await mountSettings(tester);
     await openCategory(tester, '内容');
-    await tester.tap(find.text('内容过滤'));
+    await tester.tap(find.text('页面净化'));
     await tester.pumpAndSettle();
-    expect(find.text('启用内容过滤'), findsOneWidget);
-    expect(find.text('最短时长（分钟）'), findsOneWidget);
+    expect(PagePurifyPreferences.enabled.value, isFalse);
+    expect(switchValueOf(tester, '页面净化'), isFalse);
     expect(tester.takeException(), isNull);
     });
   });

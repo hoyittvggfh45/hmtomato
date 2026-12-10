@@ -569,9 +569,16 @@ class _StoryPlayerPanelState extends State<StoryPlayerPanel> {
         // 方块视图：格子是正方形（宽 = 高），一行序号 + 一行信息
         // （集名 / 已看 / 新），一屏放更多集。`_tileHeight` 同时是
         // 居中定位与滚动联动的步长，改宽高比要同步改这里。
+        // 大字号下限：两行文案高 = 首行 14 + 次行 10×1.3，按字号缩放；
+        // 默认字号下 34.5 < 44 不动方块尺寸，大字号时格子加高防溢出
+        // （2026-12-10 集成解：窄屏 2× 字号下溢出 22px；实测默认字体
+        // 14px 行高约 1.43×字号，此处取 1.5 留余量）。
         _tileHeight = math.max(
-          44.0,
-          (constraints.maxWidth - 24 - (_columns - 1) * 8) / _columns,
+          math.max(
+            44.0,
+            (constraints.maxWidth - 24 - (_columns - 1) * 8) / _columns,
+          ),
+          scale.scale(14) * 1.5 + scale.scale(13),
         );
         _locateEpisode();
         if (widget.embedded) {
@@ -1050,17 +1057,25 @@ class _StoryEpisodeDrawerState extends State<StoryEpisodeDrawer> {
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   // 4 列方格：宽 =（抽屉宽 − 左右 24 − 列距 3×8）/ 4。
-                  _tile = (constraints.maxWidth - 24 - 24) / 4;
+                  // 大字号下限（同面板口径）：两行文案高 = 首行 14×1.5
+                  // （实测行高约 1.43×字号，取 1.5 留余量）+ 次行 10×1.3，
+                  // 按字号缩放；默认字号下方块不变，大字号时格子加高防溢出。
+                  // `_tile` 同时是定位步长（高 + 列距）。
+                  final tileWidth = (constraints.maxWidth - 24 - 24) / 4;
+                  final textScaler = MediaQuery.textScalerOf(context);
+                  _tile = math.max(
+                    tileWidth,
+                    textScaler.scale(14) * 1.5 + textScaler.scale(13),
+                  );
                   return GridView.builder(
                     controller: _scroll,
                     padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 4,
-                          mainAxisSpacing: 8,
-                          crossAxisSpacing: 8,
-                          childAspectRatio: 1,
-                        ),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 4,
+                      mainAxisSpacing: 8,
+                      crossAxisSpacing: 8,
+                      childAspectRatio: tileWidth / _tile,
+                    ),
                     itemCount: widget.episodes.length,
                     itemBuilder: (context, index) {
                       final active = index == playingIndex;
