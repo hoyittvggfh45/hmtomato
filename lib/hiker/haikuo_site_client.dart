@@ -1111,6 +1111,14 @@ const String haikuoPageTabPrefix = 'page:';
 
 const String _pageTabPrefix = haikuoPageTabPrefix;
 
+/// 过期列表/搜索结果：已有更新的请求发出，本次结果已丢弃。
+/// 调用方应静默忽略，不得当错误展示、不得用它覆盖当前内容。
+class HaikuoStaleResult implements Exception {
+  const HaikuoStaleResult();
+  @override
+  String toString() => 'HaikuoStaleResult: 已有更新的请求，本次结果已丢弃';
+}
+
 class HaikuoSiteContentClient extends DramaSiteContentClient {
   HaikuoSiteContentClient({
     required this.program,
@@ -1147,6 +1155,29 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
   /// 分类 id -> 那次点击要跑的代码。选分类时原样重放一遍。
   final Map<String, ({String code, String base})> _navTaps = {};
   int _navTapSeq = 0;
+
+  /// 防串页票据（官方 validTicket 等价物）：每次分类切换/翻页/
+  /// 搜索发新票据，旧票据的结果回来直接丢弃，不覆盖新内容。
+  /// 计数器只增不减、永不复用；客户端实例随规则走（每次打开规则
+  /// 建新客户端，天然等价于官方"每次 process 重置"）。
+  /// 分类与搜索用两个独立计数器：搜一次词不应作废正在飞的列表
+  /// 请求，反之亦然。
+  int _catalogTicket = 0;
+  int _searchTicket = 0;
+
+  int _issueCatalogTicket() => ++_catalogTicket;
+  int _issueSearchTicket() => ++_searchTicket;
+  bool _isCurrentCatalogTicket(int ticket) => ticket == _catalogTicket;
+  bool _isCurrentSearchTicket(int ticket) => ticket == _searchTicket;
+
+  /// 票据过期时抛专用异常（调用方静默忽略，不当错误展示）。
+  void _checkCatalogTicket(int ticket) {
+    if (!_isCurrentCatalogTicket(ticket)) throw const HaikuoStaleResult();
+  }
+
+  void _checkSearchTicket(int ticket) {
+    if (!_isCurrentSearchTicket(ticket)) throw const HaikuoStaleResult();
+  }
 
   Future<Map<String, dynamic>> _runScript({
     required String script,
@@ -1486,6 +1517,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
     String pagePath,
     int page,
   ) async {
+    final ticket = _issueCatalogTicket();
     final code = rule.pages[pagePath] ?? '';
     if (code.trim().isEmpty) {
       return const DramaSiteCatalogPage(items: [], hasMore: false);
@@ -1503,6 +1535,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
       page: page,
       cls: '',
     );
+    _checkCatalogTicket(ticket);
     final items = haikuoMapCatalogItems(
       _itemsOf(envelope),
       fromSearch: false,
@@ -1521,6 +1554,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
     String categoryId,
     int page,
   ) async {
+    final ticket = _issueCatalogTicket();
     final ruleIdx = categoryId.indexOf('@rule=');
     final base = categoryId.substring(0, ruleIdx).replaceAll('fypage', '$page');
     var code = categoryId.substring(ruleIdx + '@rule='.length);
@@ -1543,6 +1577,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
       cls: '',
       timeoutMs: 45000,
     );
+    _checkCatalogTicket(ticket);
     final items = haikuoMapCatalogItems(
       _itemsOf(envelope),
       fromSearch: false,
@@ -1556,6 +1591,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
     int page,
     Map<String, String> filters,
   ) async {
+    final ticket = _issueCatalogTicket();
     if (rule.isHghubx) {
       return const DramaSiteCatalogPage(items: [], hasMore: false);
     }
@@ -1571,7 +1607,11 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
     // 改 myVar 换分类 + 刷新,刷新在壳里是空实现),再按新的变量
     // 跑列表。这是 Jable 这类小程序唯一的换分类方式。
     final navTap = _navTaps[categoryId];
-    if (navTap != null) await _runCategoryTap(navTap, page);
+    if (navTap != null) {
+      await _runCategoryTap(navTap, page);
+      // 点击已跑完、取列表前：已有更新的请求发出，本次不再取列表。
+      _checkCatalogTicket(ticket);
+    }
     final cls = categoryId == 'all' || navTap != null ? '' : categoryId;
     final area = filters['area'] ?? '';
     final year = filters['year'] ?? '';
@@ -1632,6 +1672,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         sort: sort,
       );
     }
+    _checkCatalogTicket(ticket);
     final items = haikuoMapCatalogItems(
       _itemsOf(envelope),
       fromSearch: false,
@@ -1642,6 +1683,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
 
   @override
   Future<List<DramaSiteItem>> search(String query) async {
+    final ticket = _issueSearchTicket();
     if (rule.isHghubx || rule.isLinkForm) return const [];
     final myUrl = haikuoSearchUrl(rule, query, 1);
     final Map<String, dynamic> envelope;
@@ -1686,6 +1728,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         keyword: query,
       );
     }
+    _checkSearchTicket(ticket);
     return haikuoMapCatalogItems(
       _itemsOf(envelope),
       fromSearch: true,

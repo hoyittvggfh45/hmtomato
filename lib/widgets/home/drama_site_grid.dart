@@ -331,6 +331,10 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       });
       _autoSave(page.items);
       if (page.hasMore) _prefetchNext(2);
+    } on HaikuoStaleResult catch (_) {
+      // 已有更新的请求在飞，本次过期结果静默丢弃：不展示错误、
+      // 不覆盖新内容（新请求回来会自己画）。
+      return;
     } catch (e) {
       if (!mounted || gen != _loadGen) return;
       setState(() {
@@ -379,6 +383,11 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
       });
       _autoSave(fresh);
       if (page.hasMore) _prefetchNext(_page + 1);
+    } on HaikuoStaleResult catch (_) {
+      // 过期翻页结果静默丢弃：不标记加载失败（新请求会自己画），
+      // 只把"加载中"复位。
+      if (!mounted) return;
+      setState(() => _loadingMore = false);
     } catch (_) {
       if (!mounted) return;
       // 加载下一页失败：不吞掉状态——哨兵靠 [_loadMoreFailed]
