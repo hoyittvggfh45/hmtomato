@@ -662,7 +662,9 @@ class HgtvMirrorContentClient implements DramaSiteContentClient {
 
   @override
   Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async {
-    final url = categoryId.isEmpty
+    // 'all' 与空分类同走 /rank/hot-drama：站方无 /category/all，
+    // 拼出 /category/all 回 404（2026-12-10 实测）。
+    final url = categoryId.isEmpty || categoryId == 'all'
         ? '$baseUrl/rank/hot-drama'
         : '$baseUrl/category/$categoryId?page=${page < 1 ? 1 : page}';
     final response = await _client.get(
@@ -2016,9 +2018,11 @@ class HeguoContentClient implements DramaSiteContentClient {
 
   @override
   Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async {
-    final url = categoryId.isEmpty
+    // 'all' 落首分类 462：/browse/all 列表空（2026-12-10 实测）。
+    final effectiveId = categoryId == 'all' ? '462' : categoryId;
+    final url = effectiveId.isEmpty
         ? '$baseUrl/'
-        : '$baseUrl/browse/${Uri.encodeComponent(categoryId)}/${page < 1 ? 1 : page}';
+        : '$baseUrl/browse/${Uri.encodeComponent(effectiveId)}/${page < 1 ? 1 : page}';
     final response = await _client.get(
       Uri.parse(url),
       headers: {'Referer': '$baseUrl/'},
@@ -2246,7 +2250,10 @@ class XingguoContentClient implements DramaSiteContentClient {
 
   @override
   Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async {
-    final resourceId = categoryId.isEmpty ? '1287' : categoryId;
+    // 'all' 与空分类同落 1287：resourceId=all 回 HTTP 400（2026-12-10 实测）。
+    final resourceId = categoryId.isEmpty || categoryId == 'all'
+        ? '1287'
+        : categoryId;
     final uri = Uri.parse('$baseUrl/novel-api/app/pageModel/getResourceById')
         .replace(
           queryParameters: _query({

@@ -496,7 +496,22 @@ pub(crate) async fn categories() -> ApiResult<Value> {
 pub(crate) async fn catalog(category_id: &str, page: i64) -> ApiResult<Value> {
     ensure_session().await?;
     let page = if page < 1 { 1 } else { page };
-    let enc = url::form_urlencoded::byte_serialize(category_id.as_bytes()).collect::<String>();
+    // 'all'/空落分类表首项：站方把 all 原样当 classifyId 发就查不到
+    //（2026-12-10 实测）。
+    let mut effective = category_id.to_string();
+    if effective == "all" || effective.is_empty() {
+        if let Ok(cats) = categories().await {
+            if let Some(arr) = arr_of(get(&cats, "categories").unwrap_or(&Value::Null)) {
+                if let Some(first) = arr.first() {
+                    let id = text_of(first, &["id"]);
+                    if !id.is_empty() {
+                        effective = id;
+                    }
+                }
+            }
+        }
+    }
+    let enc = url::form_urlencoded::byte_serialize(effective.as_bytes()).collect::<String>();
     let resp = unwrap(
         http_get(&format!(
             "/api/video/getVideoList?pageSize=30&page={page}&classifyId={enc}&sortType=1"
