@@ -40,6 +40,7 @@ import 'hongguo_device_page.dart';
 import 'hongguo_login_page.dart';
 import 'hongguo_route_status_page.dart';
 import 'library_backup_page.dart';
+import 'ai_source_page.dart';
 import 'onekey_py_page.dart';
 import 'parse_center_page.dart';
 import 'settings_category_page.dart';
@@ -246,6 +247,15 @@ class SettingsPage extends StatelessWidget {
             onTap: (context, _) => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const OneKeyPyPage()),
+            ),
+          ),
+          SettingsItem(
+            icon: LucideIcons.wand_sparkles,
+            title: 'AI 写源 / 改源',
+            subtitle: '写新源、改旧源：模板探测生成，壳内未接 AI 模型',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const AiSourcePage()),
             ),
           ),
           _siteHealthEnabledItem(),
@@ -778,7 +788,6 @@ class SettingsPage extends StatelessWidget {
     ),
   );
 
-
   /// 音频输出设备（批7 核对）：媒体路由由安卓系统策略决定
   /// （蓝牙/有线接入即自动切、断开回扬声器），应用内没有可靠
   /// 的强制切换口径（多内核播放器各走各的音频链，强切只会
@@ -819,9 +828,7 @@ class SettingsPage extends StatelessWidget {
               final opened = await NativePlayer.openSoundSettings();
               if (!opened && context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('系统声音设置打不开，请手动前往：系统设置 → 声音'),
-                  ),
+                  const SnackBar(content: Text('系统声音设置打不开，请手动前往：系统设置 → 声音')),
                 );
               }
             },

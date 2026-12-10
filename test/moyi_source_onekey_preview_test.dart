@@ -37,7 +37,6 @@ Future<void> _loadFonts(WidgetTester tester) async {
   await loadPreviewFonts(tester, serif: true, lucide: true);
 }
 
-
 Future<void> _capture(
   WidgetTester tester,
   ValueKey<String> boundaryKey,
@@ -69,9 +68,7 @@ ThemeData _previewTheme() => ThemeData(
 );
 
 void main() {
-  testWidgets('预览：站源管理页换肤（深紫蓝渐变底 + 深紫卡行 + 金开关）', (
-    tester,
-  ) async {
+  testWidgets('预览：站源管理页换肤（深紫蓝渐变底 + 深紫卡行 + 金开关）', (tester) async {
     await _loadFonts(tester);
     SharedPreferences.setMockInitialValues({
       'juhe_custom_sources': jsonEncode([
@@ -123,14 +120,32 @@ void main() {
     expect(find.text('已启用'), findsWidgets);
     expect(find.byType(Switch), findsWidgets);
     // 滚到假数据组，确认自定义行也在深底卡片里。
-    await tester.scrollUntilVisible(find.text('我的 Python 小说站'), 500);
+    // 站源管理页顶有搜索框（单行 TextField 自带一个横向
+    // Scrollable）；scrollUntilVisible 默认找 byType(Scrollable)
+    // 会命中两个，须指明纵向的那个（即 ListView 本身）。
+    final verticalScrollable = find.byWidgetPredicate(
+      (widget) => widget is Scrollable && widget.axis == Axis.vertical,
+    );
+    await tester.scrollUntilVisible(
+      find.text('我的 Python 小说站'),
+      500,
+      scrollable: verticalScrollable,
+    );
     expect(find.text('我的 Python 小说站'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('我的 MacCMS 站'), 500);
+    await tester.scrollUntilVisible(
+      find.text('我的 MacCMS 站'),
+      500,
+      scrollable: verticalScrollable,
+    );
     expect(find.text('我的 MacCMS 站'), findsOneWidget);
     // 截图取首屏（内置短剧组 + 检测 + 金开关）：往回滚到顶，
     // scrollUntilVisible 用负步长往上滚（滚到 AppBar 标题没用，
     // 它一直可见、不会触发回滚）。
-    await tester.scrollUntilVisible(find.text('内置短剧'), -500);
+    await tester.scrollUntilVisible(
+      find.text('内置短剧'),
+      -500,
+      scrollable: verticalScrollable,
+    );
     await tester.pump();
     expect(find.text('番茄短剧'), findsOneWidget);
     await _capture(
@@ -140,9 +155,7 @@ void main() {
     );
   });
 
-  testWidgets('预览：一键写PY页换肤（深紫蓝渐变底 + 深紫输入框 + 金按钮）', (
-    tester,
-  ) async {
+  testWidgets('预览：一键写PY页换肤（深紫蓝渐变底 + 深紫输入框 + 金按钮）', (tester) async {
     await _loadFonts(tester);
     SharedPreferences.setMockInitialValues({});
     tester.view.devicePixelRatio = 1.0;
