@@ -351,6 +351,7 @@ class TgBotMagnetPoller {
     required this.submit,
     required this.listTasks,
     required this.onEvent,
+    this.onUpdateText,
     Future<bool> Function(String fingerprint)? wasSubmitted,
     Future<void> Function(String fingerprint)? markSubmitted,
     Future<int?> Function()? loadOffset,
@@ -374,6 +375,12 @@ class TgBotMagnetPoller {
 
   /// 任务状态变化回调（提交/完成/失败/超时都推一次）。
   final void Function(TgMagnetJob job) onEvent;
+
+  /// 每条 update 的原文回调（TG 机器人消息路由用：磁力进演员库、
+  /// 海阔口令进规则区；见 tg_bot_router.dart）。可构造时传，
+  /// 也可构造后由页面接线（构造器已传时页面不覆盖）；回调抛错
+  /// 一律吞掉，不挡轮询、不挡磁力提交。不设时轮询只做 115 提交。
+  Future<void> Function(String text)? onUpdateText;
 
   final Future<bool> Function(String fingerprint)? _wasSubmitted;
   final Future<void> Function(String fingerprint)? _markSubmitted;
@@ -498,6 +505,11 @@ class TgBotMagnetPoller {
         final job = await _submitOne(link);
         if (job != null) created.add(job);
       }
+      // 原文路由（磁力进演员库、海阔口令进规则区）：放磁力提交
+      // 之后，失败吞掉，不挡轮询、不挡磁力提交。
+      try {
+        await onUpdateText?.call(update.text);
+      } catch (_) {}
     }
     if (maxId != null && maxId != _offset) {
       _offset = maxId;
