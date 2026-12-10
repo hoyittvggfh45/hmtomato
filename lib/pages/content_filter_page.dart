@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../services/content_filter.dart';
 
-/// 内容过滤管理页（设置→外观→内容过滤）：关键词/番号前缀/女优
+/// 内容过滤管理页（设置→内容→内容过滤）：关键词/番号前缀/女优
 /// 黑名单（逗号或换行分隔）、最短时长、已看隐藏、弱化模式。
 /// 保存即时生效（列表监听配置重绘）。
 class ContentFilterPage extends StatefulWidget {

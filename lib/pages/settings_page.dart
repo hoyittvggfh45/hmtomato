@@ -64,11 +64,15 @@ class SettingsPage extends StatelessWidget {
       SettingsCategory(
         icon: LucideIcons.palette,
         title: '外观',
-        subtitle: '主题风格、主题模式、OLED 纯黑、背景主题',
+        subtitle: '主题风格、主题模式、OLED 纯黑、背景主题、选集剧照、底部导航',
         // 用 builder 而不是固定 items：切到深色 / 切回浅色后，分类页重建
         // 时会重新判定，OLED 行不必退出重进就能出现或消失。
         // 播放页布局已按改造批迁进播放器「更多」菜单（设置值不丢、
         // 仍是 PlayerLayoutPreferences 同一支偏好）。
+        // 2026-12-10 设置分类重排（1280）：播放预览、自动字幕、字幕显示、
+        // 18 成人内容、内容过滤已按功能迁出本分类（见下「播放」「字幕」
+        // 「内容」三类），本分类只留主题 / 布局 / 显示类；各行偏好本体
+        // 与默认值均不动，只改分组归属。
         itemsBuilder: (context) => [
           _themeModeItem(),
           _skinItem(),
@@ -79,11 +83,6 @@ class SettingsPage extends StatelessWidget {
           _backgroundItem(),
           _backgroundAnimationItem(),
           _episodeStillsItem(),
-          _filmStripPreviewItem(),
-          _autoSubtitleItem(),
-          _subtitleVisibleItem(),
-          _adultContentItem(),
-          _contentFilterItem(),
           if (!isWindowsDesktop)
             SettingsItem(
               icon: LucideIcons.layout_grid,
@@ -95,6 +94,27 @@ class SettingsPage extends StatelessWidget {
               ),
             ),
         ],
+      ),
+      SettingsCategory(
+        icon: LucideIcons.play,
+        title: '播放',
+        subtitle: '播放预览、音频输出设备',
+        items: [
+          _filmStripPreviewItem(),
+          if (!isWindowsDesktop) _audioOutputItem(),
+        ],
+      ),
+      SettingsCategory(
+        icon: LucideIcons.captions,
+        title: '字幕',
+        subtitle: '自动字幕、字幕显示',
+        items: [_autoSubtitleItem(), _subtitleVisibleItem()],
+      ),
+      SettingsCategory(
+        icon: LucideIcons.shield_alert,
+        title: '内容',
+        subtitle: '成人内容开关、内容过滤',
+        items: [_adultContentItem(), _contentFilterItem()],
       ),
       SettingsCategory(
         icon: LucideIcons.book_open,
@@ -181,7 +201,8 @@ class SettingsPage extends StatelessWidget {
               MaterialPageRoute(builder: (_) => const HongguoRouteStatusPage()),
             ),
           ),
-          if (!isWindowsDesktop) _audioOutputItem(),
+          // 2026-12-10 设置分类重排（1280）：「音频输出设备」已按功能
+          // 迁入新建的「播放」分类，本分类不再重复挂同一行。
         ],
       ),
       SettingsCategory(
