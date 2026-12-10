@@ -4,7 +4,6 @@ import 'dart:ui' as ui;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:share_plus/share_plus.dart';
 
 import '../actress/actress_adapter_models.dart'
     show AppFailure, Drama, DramaDetail;
@@ -51,7 +50,6 @@ import '../services/review_aggregate.dart' show ShortReview;
 import '../services/hongguo_seasons.dart';
 import '../services/library_store.dart';
 import '../services/native_player.dart' show NativePlayer;
-import '../services/page_purify.dart';
 import '../services/player_history.dart';
 import '../services/shelf_store.dart';
 import '../services/watched_episodes.dart' show WatchedEpisodes, watchedIndexes;
@@ -74,7 +72,6 @@ import '../widgets/series_detail/film_inline_player.dart';
 import '../widgets/series_detail/film_stills_gallery.dart';
 import '../widgets/series_detail/film_short_reviews.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
-import '../widgets/detail/detail_tools_row.dart';
 import 'detail_page.dart' show openBookDetail;
 import 'kernel_player_page.dart' show KernelPlayerPage;
 import 'shuaju_page.dart';
@@ -1376,7 +1373,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                       slivers: [
                         if (_isFilmSite) ...[
                           // 影视区新顺序（照火蚁TV播放详情页）：魔蚁详情（海报 /
-                          // 标题 / 集数 / 站源 / 加入追剧 / 选集 / 简介）→
+                          // 标题 + 追剧小芯片 / 集数 / 站源 / 选集 / 简介）→
                           // 本片剧照 → 相关推荐；内联播放器已固定在滚动区外，
                           // 不在这里。播放线路折进「站源」行，不再单独成区；
                           // 剧评 / 原著是短剧专属，影视区没有。
@@ -1861,8 +1858,10 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   /// **不模糊**（旧毛玻璃的 `ImageFilter.blur` 已拆掉），只盖一层深紫蓝
   /// 渐变罩保证文字可读；没有剧照时回落到海报原图，仍不模糊。
   ///
-  /// 自上而下是海报 + 标题 / 集数（金字）/ 站源卡片 / 加入追剧 / 选集 /
-  /// 简介。整块强制深色（播放器界面本来就是深色），与应用浅色主题无关；
+  /// 自上而下是海报 + 标题（标题行右侧平铺追剧 / 刷剧 / 一起看小芯片，
+  /// 2026-12-10 用户令）/ 集数（金字）/ 站源卡片 / 选集 / 简介；详情
+  /// 工具行（分享 / 复制 / 刷新 / 页面净化）已整行删掉（同日用户令）。
+  /// 整块强制深色（播放器界面本来就是深色），与应用浅色主题无关；
   /// 选集与简介两区复用现有组件，靠深色主题取浅色字。
   /// 播放线路不单独成区：线路名折进「站源」卡片（见 [_filmSourceLines]）。
   Widget _filmMoyiDetail() {
@@ -1902,7 +1901,18 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            _filmTitleRow(),
+                            // 标题行（2026-12-10 用户令）：「追剧 / 刷剧 /
+                            // 一起看」不再占一整行大按钮，改成跟标题同一行
+                            // 平铺的小芯片（高 26、字号 12、无图标、横向
+                            // 内边距 8）；标题长时标题换行，按钮不被挤扁。
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Expanded(child: _filmTitleRow()),
+                                const SizedBox(width: 8),
+                                ..._titleActionChips(),
+                              ],
+                            ),
                             ..._filmInfoCapsules(),
                             const SizedBox(height: 8),
                             // 分类标签（站原字段 category + tags，见 _filmCategories）：
@@ -1939,52 +1949,10 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                       children: _filmSourceLines(lines),
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  // 两颗按钮平铺一行：「加入追剧」+「刷剧」+「一起看」，
-                  // 同高同圆角；刷剧只在内联播放链完整且有可播集时出现，
-                  // 没有可播集时本行退回「加入追剧」+「一起看」两颗。
-                  if (widget.inlineVideoPlayback &&
-                      widget.contentLoader != null &&
-                      _episodes.isNotEmpty)
-                    Row(
-                      children: [
-                        Expanded(child: _followButton()),
-                        if (_shuajuAvailable) ...[
-                          const SizedBox(width: 8),
-                          Expanded(child: _shuajuButton()),
-                        ],
-                        const SizedBox(width: 8),
-                        Expanded(child: _watchTogetherButton()),
-                      ],
-                    )
-                  else
-                    _followButton(),
-                  const SizedBox(height: 10),
-                  // 详情工具行（12.79 批5）：分享 / 复制 / 刷新 / 页面净化。
-                  ValueListenableBuilder<bool>(
-                    valueListenable: PagePurifyPreferences.enabled,
-                    builder: (context, purifyEnabled, _) {
-                      return DetailToolsRow(
-                        key: const ValueKey('film-detail-tools'),
-                        shareText: _toolsShareText(),
-                        copyText: _toolsCopyText(),
-                        onShare: _shareDetail,
-                        onCopy: _copyDetailLink,
-                        onRefresh: _refreshDetail,
-                        purifyEnabled: purifyEnabled,
-                        onPurifyChanged: (value) {
-                          unawaited(PagePurifyPreferences.setEnabled(value));
-                          if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(value ? '页面净化已开启' : '页面净化已关闭'),
-                              ),
-                            );
-                          }
-                        },
-                      );
-                    },
-                  ),
+                  // 追剧 / 刷剧 / 一起看已上移至标题行小芯片（2026-12-10
+                  // 用户令），这里不再另占一整行大按钮；详情工具行
+                  // （分享 / 复制 / 刷新 / 页面净化开关）整行已删
+                  // （同日用户令：那行没有用，开关一起去掉，不留空行）。
                   // 信息卡（番号补全）：站源卡片之后、选集之前；
                   // 整卡无任何行时不画。
                   ..._filmInfoCardBlock(),
@@ -2725,109 +2693,104 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     return EpisodeSource.fromResponse(payload);
   }
 
-  /// 「刷剧」入口（截图样式：线路按钮旁的棕色按钮）：进竖屏连续刷剧。
-  /// 只在内联播放链完整且有可播集时出现（见 [_shuajuAvailable]）。
-  Widget _shuajuButton() {
-    return FilledButton(
-      key: const ValueKey('film-detail-shuaju'),
-      onPressed: _shuajuAvailable ? () => unawaited(_openShuaju()) : null,
-      style: FilledButton.styleFrom(
-        backgroundColor: const Color(0xFF9C4A2F),
-        foregroundColor: Colors.white,
-        disabledBackgroundColor: Colors.white.withValues(alpha: 0.12),
-        disabledForegroundColor: Colors.white54,
-        elevation: 0,
-        minimumSize: const Size(0, 44),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-      ),
-      child: const Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.play_arrow_rounded, size: 18),
-          SizedBox(width: 4),
-          Text('刷剧'),
-        ],
-      ),
-    );
-  }
-
-  Widget _watchTogetherButton() {
-    return MoyiGradientButton(
-      key: const ValueKey('film-detail-watch-together'),
-      label: '一起看',
-      icon: Icons.theaters_outlined,
-      height: 44,
-      onPressed: () => openWatchTogether(
-        context,
-        title: _titleText,
-        eps: _episodes,
-        startIndex: _currentIndex.clamp(0, _episodes.length - 1),
-        resolver: _resolveWatchTogetherSource,
-      ),
-    );
-  }
-
-  /// 「加入追剧」：就是详情页原来的收藏（写本机书架），换成魔蚁主题的
-  /// 粉紫渐变按钮 + 白字 + 下拉箭头。点按切换收藏态，箭头只作版式。
-  Widget _followButton() {
-    return ValueListenableBuilder<int>(
-      valueListenable: ShelfStore.instance.listenable,
-      builder: (context, _, _) {
-        final saved = ShelfStore.instance.contains(
-          widget.shelfKind,
-          _shelfItemId,
-        );
-        return MoyiGradientButton(
-          key: const ValueKey('film-detail-follow'),
-          label: saved ? '已追剧' : '加入追剧',
-          icon: saved ? Icons.bookmark_rounded : Icons.bookmark_add_outlined,
-          trailing: const Icon(
-            Icons.keyboard_arrow_down_rounded,
-            size: 18,
-            color: Colors.white,
+  /// 标题行小芯片（2026-12-10 用户令）：「追剧 / 刷剧 / 一起看」跟标题
+  /// 同一行平铺，不再占一整行大按钮。
+  ///
+  /// 尺寸：高 26（原来 44）、字号 12（原来 14）、横向内边距 8（原来
+  /// 14）、无图标无下拉箭头，纯文字；颜色照原来（追剧 / 一起看粉紫渐
+  /// 变，刷剧棕色 0xFF9C4A2F）。key 照旧，单测按 key 找按钮不受影响。
+  /// 文案照用户叫法缩成两字：「追剧」（已收藏时「已追剧」）。
+  Widget _titleActionChip({
+    required Key key,
+    required String label,
+    required VoidCallback? onPressed,
+    bool gradient = true,
+    bool enabled = true,
+  }) {
+    final active = enabled && onPressed != null;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: key,
+        borderRadius: BorderRadius.circular(13),
+        onTap: active ? onPressed : null,
+        child: Ink(
+          height: 26,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            gradient: active && gradient ? moyiPrimaryGradient : null,
+            color: active
+                ? (gradient ? null : const Color(0xFF9C4A2F))
+                : Colors.white.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(13),
           ),
-          enabled: !_shelfBusy && widget.seriesId.isNotEmpty,
-          onPressed: _toggleShelf,
-        );
-      },
+          child: Center(
+            child: Text(
+              label,
+              maxLines: 1,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: active ? Colors.white : Colors.white54,
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
-  /// 详情工具行（12.79 批5）：分享文案 = 标题（有番号时带番号）。
-  String _toolsShareText() {
-    final code = _filmCode;
-    return code.isEmpty ? _titleText : '$_titleText（$code）';
-  }
-
-  String _toolsCopyText() => _toolsShareText();
-
-  Future<void> _shareDetail() async {
-    try {
-      await Share.share(_toolsShareText());
-    } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('分享失败，请重试')));
+  /// 标题行右侧的芯片组：追剧常驻（写本机书架，点按切换收藏态）；刷剧
+  /// 只在内联播放链完整且有可播集时出现（见 [_shuajuAvailable]）；
+  /// 一起看只在内联播放链完整时出现。
+  List<Widget> _titleActionChips() {
+    final chips = <Widget>[
+      ValueListenableBuilder<int>(
+        valueListenable: ShelfStore.instance.listenable,
+        builder: (context, _, _) {
+          final saved = ShelfStore.instance.contains(
+            widget.shelfKind,
+            _shelfItemId,
+          );
+          return _titleActionChip(
+            key: const ValueKey('film-detail-follow'),
+            label: saved ? '已追剧' : '追剧',
+            enabled: !_shelfBusy && widget.seriesId.isNotEmpty,
+            onPressed: _toggleShelf,
+          );
+        },
+      ),
+    ];
+    if (_shuajuAvailable) {
+      chips.addAll([
+        const SizedBox(width: 6),
+        _titleActionChip(
+          key: const ValueKey('film-detail-shuaju'),
+          label: '刷剧',
+          gradient: false,
+          onPressed: () => unawaited(_openShuaju()),
+        ),
+      ]);
     }
-  }
-
-  Future<void> _copyDetailLink() async {
-    await Clipboard.setData(ClipboardData(text: _toolsCopyText()));
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('已复制')));
-  }
-
-  /// 刷新详情：详情重载完才报「已刷新」；重载内部已吞错，不抛。
-  Future<void> _refreshDetail() async {
-    await _loadDetail();
-    if (_isFilmSite) await _loadFilmDetail();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('已刷新')));
+    if (widget.inlineVideoPlayback &&
+        widget.contentLoader != null &&
+        _episodes.isNotEmpty) {
+      chips.addAll([
+        const SizedBox(width: 6),
+        _titleActionChip(
+          key: const ValueKey('film-detail-watch-together'),
+          label: '一起看',
+          onPressed: () => openWatchTogether(
+            context,
+            title: _titleText,
+            eps: _episodes,
+            startIndex: _currentIndex.clamp(0, _episodes.length - 1),
+            resolver: _resolveWatchTogetherSource,
+          ),
+        ),
+      ]);
+    }
+    return chips;
   }
 
   /// 影视区本片剧照：取详情页自带剧照（`FilmSiteDetail.stills`），横排

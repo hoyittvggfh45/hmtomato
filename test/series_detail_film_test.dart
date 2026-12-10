@@ -22,7 +22,7 @@ import 'support/fakes.dart';
 import 'support/series_detail_fixtures.dart';
 
 /// 影视区新版式（照火蚁TV播放详情页）：顶部是内联播放器（点海报直接播），
-/// 下面是毛玻璃详情区（标题 / 集数 / 站源 / 加入追剧 / 选集 / 简介）。
+/// 下面是毛玻璃详情区（标题 + 追剧小芯片 / 集数 / 站源 / 选集 / 简介）。
 /// 短剧分支一字不动，这里只断言影视区分支。
 void main() {
   late Directory directory;
@@ -121,13 +121,13 @@ void main() {
     }
     expect(players, hasLength(1));
     expect(find.byKey(const ValueKey('film-inline-play')), findsNothing);
-    // 毛玻璃详情：标题 / 集数 / 站源 / 加入追剧。
+    // 毛玻璃详情：标题 + 追剧小芯片 / 集数 / 站源。
     expect(find.byKey(const ValueKey('film-detail-title')), findsOneWidget);
     expect(find.text('抽象三国第一季'), findsOneWidget);
     expect(find.text('共 2 集 · 当前第 1 集'), findsOneWidget);
     expect(find.text('站源： MissAV'), findsOneWidget);
     expect(find.byKey(const ValueKey('film-detail-follow')), findsOneWidget);
-    expect(find.text('加入追剧'), findsOneWidget);
+    expect(find.text('追剧'), findsOneWidget);
   });
 
   testWidgets('影视区：旧版式元素全部消失', (tester) async {
