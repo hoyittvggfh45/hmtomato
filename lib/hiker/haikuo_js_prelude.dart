@@ -342,6 +342,16 @@ function __hkRequest(url, options) {
     if (options.url) target = String(options.url);
   }
   target = __hkSubstituteFetchUrl(target);
+  // hiker:// 系地址本地处理（官方 fetch0：先走 fetchByHiker，
+  // 不发网——`hiker://page/*`、`hiker://files/*`、`file://*` 都
+  // 在这里消化；其它 hiker:// 地址回 ''，同样不发网）。
+  if (/^(hiker|file):\/\//i.test(target)) {
+    var local = __hkHikerLocal(target, options);
+    if (options.withHeaders) {
+      return JSON.stringify({ body: local, headers: {} });
+    }
+    return local;
+  }
   var __hkHeaders = __hkMergeHeaders(options.headers || {});
   var body = __HK_NATIVE.request({
     url: target,
@@ -355,6 +365,55 @@ function __hkRequest(url, options) {
     return JSON.stringify({ body: body, headers: {} });
   }
   return body;
+}
+// hiker:// 系本地处理（官方 fetch0 的 fetchByHiker 口径）：
+//   hiker://page/<名>[?query] → 子页对象 JSON 串 {name, path, rule}
+//     （名剥查询串、按全名/短名查 __HK_PAGES；`js:` 前缀剥掉再回，
+//     否则 `eval('js: let …')` 会因 label 后不能跟 let 声明而抛错；
+//     本地没有回 ''，不发网）；
+//   hiker://files/… / file://… → 当次文件仓内容（不存在回 ''，
+//     toHex 时回十六进制）；
+//   hiker://assets/… → 官方白名单六项（home.js、beautify.js、
+//     crypto-java.js、wasm.js、translate/、localmanager.txt），壳内
+//     无这批 assets 文本，一律 ''；
+//   hiker://home/bookmark/download/collection/history 等 → 壳内无
+//     对应库查询口径，一律 ''（不发网、不编数据）。
+function __hkHikerLocal(target, options) {
+  var u = String(target || '');
+  var low = u.toLowerCase();
+  if (low.indexOf('hiker://page/') === 0) {
+    var name = u.substring('hiker://page/'.length);
+    var q = name.indexOf('?');
+    if (q >= 0) name = name.substring(0, q);
+    var h = name.indexOf('#');
+    if (h >= 0) name = name.substring(0, h);
+    try { name = decodeURIComponent(name); } catch (e) {}
+    var code = null;
+    if (typeof __HK_PAGES === 'object' && __HK_PAGES) {
+      if (__HK_PAGES[name] !== undefined) code = __HK_PAGES[name];
+      else {
+        var short = name.replace(/^\//, '');
+        if (__HK_PAGES[short] !== undefined) code = __HK_PAGES[short];
+      }
+    }
+    if (code === null) return '';
+    var ruleText = String(code);
+    if (ruleText.indexOf('js:') === 0) ruleText = ruleText.substring(3);
+    return JSON.stringify({ name: name, path: name, rule: ruleText });
+  }
+  if (low.indexOf('hiker://files/') === 0 || low.indexOf('file://') === 0) {
+    var content = __hkFileRead(u, 0);
+    if (options && options.toHex) {
+      var hex = '';
+      for (var i = 0; i < content.length; i++) {
+        var hc = content.charCodeAt(i).toString(16);
+        hex += hc.length < 2 ? '0' + hc : hc;
+      }
+      return hex;
+    }
+    return content;
+  }
+  return '';
 }
 // 云盾标记守卫：原生 fetch 确认被 Cloudflare 挡住时，正文前加 \u0001CF
 // 前缀回传（2026-12-06）。这里翻成中文错误抛出去，用户在站点页看到的是
@@ -640,6 +699,18 @@ var $ = function (selector, headers) {
     return base + '@headers=' + JSON.stringify(headers || {}) + '@js=(' + String(fn) + ')(' + args.join(',') + ')';
   };
   chain.x5Rule = function (fn) { return 'javascript:(' + String(fn) + ')()'; };
+  // .input(fn)：回 input://{value, js} 串（壳点选时弹输入框，回调
+  // 以用户输入为 input 求值；一期 chained.input 同口径，阅漫君/
+  // 听合集 find_rule 首屏即用它拼搜索框入口）。
+  chain.input = function (fn) {
+    return 'input://' + JSON.stringify({ value: base, js: '(' + String(fn) + ')(input)' });
+  };
+  // .confirm(fn)：回 confirm://<base>.js:(fn)() 串（一期同口径）。
+  chain.confirm = function (fn) {
+    return 'confirm://' + base + '.js:(' + String(fn) + ')()';
+  };
+  // .b64()：链式恒等（一期窄口径：唯一用例不依赖线上编码格式）。
+  chain.b64 = function () { return chain; };
   return chain;
 };
 $.lazyRule = function (fn) {
@@ -668,31 +739,72 @@ $.exports = {};
 $.importParam = '';
 // require：先查规则自带的 pages 子页（三期零回落：子页框架型的引擎/
 // UI 库都在 pages 里，如瓜子影视的 gz/uir；二期把 path 当 URL 拉必然
-// 失败、整站被挡）。本地没有才退回远程拉取（老规则的远程子页）。
-$.require = function (path) {
+// 失败、整站被挡）。官方 G11 口径：
+//   c 须为 http(s)、hiker://files/、hiker://page/<标题>、
+//     hiker://assets/ 或 file://，在调用方作用域求值并返回结果；
+//   hiker://page/<标题> 剥查询串（?rule=标题 这类调用方后缀不进
+//     键名，如青豆 preRule 的 defaultConfigs 调用）；
+//   hiker://files/ 与 file:// 读当次文件仓里的同名脚本再求值；
+//   hiker://assets/ 只认官方白名单六项，壳内无这批文本，回 {}；
+//   options 原样透传作 fetch 选项（v 缓存版本号壳内无持久缓存，
+//     忽略）；失败抛「获取远程依赖失败」或「require地址必须为
+//     http地址」。
+// 例外：裸名（uixs/xsb 这类 UI 库）先查本地子页——杏色吧型规则与
+// 现有 fixture 全是裸名写法，官方「相对路径抛异常」不对裸名动刀；
+// 裸名本地没有时沿旧口径远程拉一次（不断老规则的 silent 退路）。
+$.require = function (path, options, v) {
   var p = String(path || '');
-  var local = null;
-  if (typeof __HK_PAGES === 'object' && __HK_PAGES) {
-    if (__HK_PAGES[p] !== undefined) local = __HK_PAGES[p];
-    else {
-      var short = p.replace(/^hiker:\/\/page\//, '').replace(/^\//, '');
-      if (__HK_PAGES[short] !== undefined) local = __HK_PAGES[short];
-    }
+  function __hkRequireLocal(name) {
+    if (typeof __HK_PAGES !== 'object' || !__HK_PAGES) return null;
+    var key = String(name || '');
+    var q = key.indexOf('?');
+    if (q >= 0) key = key.substring(0, q);
+    var h = key.indexOf('#');
+    if (h >= 0) key = key.substring(0, h);
+    try { key = decodeURIComponent(key); } catch (e) {}
+    if (__HK_PAGES[key] !== undefined) return __HK_PAGES[key];
+    var short = key.replace(/^hiker:\/\/page\//, '').replace(/^\//, '');
+    if (__HK_PAGES[short] !== undefined) return __HK_PAGES[short];
+    return null;
   }
-  var prev = $.exports;
-  $.exports = {};
-  try {
-    if (local !== null) {
-      var code = String(local);
-      if (code.indexOf('js:') === 0) code = code.substring(3);
-      (0, eval)(code);
-    } else {
-      var remote = fetch(p);
-      (0, eval)(String(remote || ''));
-    }
-  } finally { var out = $.exports; $.exports = prev; }
-  return out;
+  function __hkRequireEval(code) {
+    var prev = $.exports;
+    $.exports = {};
+    try { (0, eval)(String(code || '')); } finally { var out = $.exports; $.exports = prev; }
+    return out;
+  }
+  if (/^hiker:\/\/page\//i.test(p)) {
+    var local = __hkRequireLocal(p);
+    if (local === null) return {};
+    var code = String(local);
+    if (code.indexOf('js:') === 0) code = code.substring(3);
+    return __hkRequireEval(code);
+  }
+  if (/^hiker:\/\/files\//i.test(p) || /^file:\/\//i.test(p)) {
+    return __hkRequireEval(__hkFileRead(p, 0));
+  }
+  if (/^hiker:\/\/assets\//i.test(p)) return {};
+  if (/^https?:\/\//i.test(p)) {
+    var remote = fetch(p, options || {});
+    if (!remote) throw new Error('获取远程依赖失败：' + p);
+    return __hkRequireEval(remote);
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(p) || p.indexOf('/') === 0 ||
+      p.indexOf('./') === 0 || p.indexOf('../') === 0) {
+    throw new Error('require地址必须为http地址：' + p);
+  }
+  var bare = __hkRequireLocal(p);
+  if (bare !== null) {
+    var bareCode = String(bare);
+    if (bareCode.indexOf('js:') === 0) bareCode = bareCode.substring(3);
+    return __hkRequireEval(bareCode);
+  }
+  var remoteBare = fetch(p, options || {});
+  return __hkRequireEval(remoteBare);
 };
+// 全局 require：规则 find_rule/searchFind 首行直接调 require(...)，
+// 与 $.require 同一实现（官方 G11）。
+require = $.require;
 
 // ---------- 宿主杂项（三期补面） ----------
 // getParam：从 MY_URL 的查询串取参数（pages 小程序与详情代码常用）。
@@ -727,7 +839,220 @@ function getItem(key, fallback) {
   }
   return fallback === undefined ? '' : fallback;
 }
+// getRule / getUrl：官方口径——getRule 回 MY_RULE 的 JSON 串
+// （总仓库 find_rule 首行即 JSON.parse(getRule())），getUrl 原样
+// 回注入的 MY_URL。调用时求值，垫片在 MY_* 注入前定义也无妨。
+getRule = function () { return JSON.stringify(MY_RULE); };
+getUrl = function () { return MY_URL; };
+// getUaObject：回 {mobileUa, pcUa} 的 JSON 串（官方 G08）；两个 UA
+// 由驱动按规则 ua 关键字（pc/mobile/完整串）解析后注入
+// __HK_MOBILE_UA / __HK_PC_UA（缺省取官方 constants 原文）。
+getUaObject = function () {
+  return JSON.stringify({
+    mobileUa: (typeof __HK_MOBILE_UA !== 'undefined' && __HK_MOBILE_UA) || '',
+    pcUa: (typeof __HK_PC_UA !== 'undefined' && __HK_PC_UA) || ''
+  });
+};
+// initConfig：规则 preRule 用它把远程依赖索引写进全局 config
+// （一期运行时同名函数；三期垫片此前缺失，聚影√/聚阅√ 首行即用）。
+initConfig = function (obj) {
+  config = obj || {};
+  try { window.config = config; } catch (e) {}
+};
+
+// ---------- 文件 API（三期补面，官方 G07 口径） ----------
+// 壳内没有真实文件系统：文件存在当次求值的 __HK_FILES 仓里，经
+// __HK_VARS['__hk_files__'] 随变量信封持久化（同一规则客户端实例
+// 内跨次调用可见；清变量/删规则即丢，与官方「规则目录」同生命
+// 周期，跨设备同步不在本批范围）。
+// 键归一：hiker://files/X、file://X 剥前缀留 X；纯文件名原样留名；
+// 带分隔符的相对路径原样留路径（不拼规则标题，避免同名串文件）。
+var __HK_FILES = {};
+try {
+  var __hkFilesRaw = (typeof __HK_VARS === 'object' && __HK_VARS)
+      ? __HK_VARS['__hk_files__'] : '';
+  if (typeof __hkFilesRaw === 'string' && __hkFilesRaw) {
+    var __hkFilesParsed = JSON.parse(__hkFilesRaw);
+    if (__hkFilesParsed && typeof __hkFilesParsed === 'object') __HK_FILES = __hkFilesParsed;
+  }
+} catch (e) { __HK_FILES = {}; }
+function __hkFileNorm(p) {
+  var s = String(p || '');
+  s = s.replace(/^hiker:\/\/files\//i, '').replace(/^file:\/\//i, '');
+  var q = s.indexOf('?');
+  if (q >= 0) s = s.substring(0, q);
+  var h = s.indexOf('#');
+  if (h >= 0) s = s.substring(0, h);
+  while (s.charAt(0) === '/') s = s.substring(1);
+  return s;
+}
+function __hkFileBlocked(p) {
+  var norm = __hkFileNorm(p).toLowerCase();
+  if (norm.indexOf('/backup/') >= 0 || norm.indexOf('backup/') === 0) return true;
+  var base = norm.split('/').pop();
+  var dot = base.lastIndexOf('.');
+  if (dot >= 0) {
+    var ext = base.substring(dot);
+    if (ext === '.zip' || ext === '.db' || ext === '.apk' ||
+        ext === '.mp4' || ext === '.png' || ext === '.jpg') return true;
+  }
+  return false;
+}
+// 文件加解密密钥：存规则 storage 的 'i--' 键，首次自动生成时间戳
+// 密钥（官方 saveFile 口径）；清变量后密钥丢了，旧密文读回 ''。
+function __hkFileKey() {
+  var k = __HK_VARS['i--'];
+  if (typeof k === 'string' && k) return k;
+  k = 'hk' + Date.now() + Math.floor(Math.random() * 1000000000);
+  __HK_VARS['i--'] = k;
+  return k;
+}
+function __hkFileRead(name, mode) {
+  try {
+    var key = __hkFileNorm(name);
+    if (!key || __hkFileBlocked(name)) return '';
+    var entry = __HK_FILES[key];
+    if (entry === undefined || entry === null) return '';
+    var data = (typeof entry === 'string') ? entry : String(entry.data || '');
+    var enc = (typeof entry === 'object' && entry.enc === 1);
+    if (enc && Number(mode) === 1) {
+      try {
+        var plain = CryptoJS.AES.decrypt(data, __hkFileKey()).toString(CryptoJS.enc.Utf8);
+        return plain || '';
+      } catch (e) { return ''; }
+    }
+    return data;
+  } catch (e) { return ''; }
+}
+// readFile(filePath, mode=1)：含分隔符明文读；纯文件名读规则目录
+// 同名文件，mode==1 时 AES 解密；不存在/黑名单/解密失败回 ''。
+readFile = function (name, mode) {
+  return __hkFileRead(name, mode === undefined ? 1 : mode);
+};
+// writeFile(filePath, content)：明文覆盖写；黑名单扩展名与 /backup/
+// 路径静默拦截（回 false，不抛错）。
+writeFile = function (name, content, mode) {
+  try {
+    var key = __hkFileNorm(name);
+    if (!key || __hkFileBlocked(name)) return false;
+    __HK_FILES[key] = { enc: 0, data: String(content == null ? '' : content) };
+    return true;
+  } catch (e) { return false; }
+};
+// saveFile(filePath, content, mode=1)：hiker://files/ 前缀或含分隔符
+// 明文直写；纯文件名写规则目录，mode==1 时 AES 加密；黑名单先于
+// 全部分支统一判断、静默拦截。
+saveFile = function (name, content, mode) {
+  try {
+    var key = __hkFileNorm(name);
+    if (!key || __hkFileBlocked(name)) return false;
+    var m = (mode === undefined ? 1 : Number(mode));
+    var raw = String(content == null ? '' : content);
+    var plainPath = /^hiker:\/\/files\//i.test(String(name || '')) ||
+        /^file:\/\//i.test(String(name || '')) ||
+        key.indexOf('/') >= 0;
+    if (m === 1 && !plainPath) {
+      var cipher = '';
+      try { cipher = CryptoJS.AES.encrypt(raw, __hkFileKey()).toString(); } catch (e) { return false; }
+      __HK_FILES[key] = { enc: 1, data: cipher };
+    } else {
+      __HK_FILES[key] = { enc: 0, data: raw };
+    }
+    return true;
+  } catch (e) { return false; }
+};
+// getPath：hiker://files/x → 'file://x'；file://x 原样；其它原样拼
+// file://；不检查存在（官方 G07；壳内无真实根目录，file:// 后的
+// 路径即文件仓键，播放侧按本地文件取用时再映射）。
+getPath = function (path) {
+  try {
+    var p = String(path || '');
+    if (/^hiker:\/\/files\//i.test(p)) return 'file://' + p.substring('hiker://files/'.length);
+    if (/^file:\/\//i.test(p)) return p;
+    return 'file://' + p;
+  } catch (e) { return ''; }
+};
+fileExist = function (path) {
+  try {
+    var key = __hkFileNorm(path);
+    if (!key || __hkFileBlocked(path)) return false;
+    return __HK_FILES[key] !== undefined;
+  } catch (e) { return false; }
+};
+deleteFile = function (name) {
+  try {
+    var key = __hkFileNorm(name);
+    if (!key) return false;
+    var had = __HK_FILES[key] !== undefined;
+    delete __HK_FILES[key];
+    return had;
+  } catch (e) { return false; }
+};
 function getIP() { return ''; }
+// log / print：原生桥自带（huoyi_quickjs.c 全局挂 noop），垫片只在
+// 桥没给时兜底（聚影√ preRule 的 catch 里直接调 log(e.message)，
+// 桥外运行器或其它桥缺了它整支脚本就炸）。
+if (typeof log === 'undefined') { log = function () {}; }
+if (typeof print === 'undefined') { print = function () {}; }
+// parseDom 系（一期运行时同名函数；原生桥只给 pdfa/pdfh/pd，规则
+// 直接调 parseDomForArray/parseDomForHtml 时三期垫片此前缺失，
+// 第一小说首行即用）：
+//   parseDomForHtml(html, rule) = pdfh(html, rule)
+//   parseDomForArray(html, rule) = pdfa(html, rule)——原生 pdfa 回
+//     的是 JSON 数组串，规则拿它当数组下标取，先解析成数组再回；
+//   parseDom(html, rule, baseUrl) = pd(html, rule, baseUrl)。
+// getPastes：官方 G08 口径——回可用云剪贴板名称数组（编译期常量
+// 6 项：云剪贴板2/5/6/7/9/10，无连通性探测）。三期无云剪贴板桥，
+// 只回官方常量名数组（青豆 utils 的 encTypeList 拼接即用它；
+// sharePaste/parsePaste 需真实上传/解析链路，不在本批范围）。
+// confirm：官方宿主弹窗（字符串形态回布尔；对象形态按选择执行
+// confirm/cancel 里的代码串）。三期求值无人交互：恒回 false（等
+// 同用户点了取消），不执行 confirm/cancel 代码串；青豆 main 的
+// 两次调用 confirm/cancel 均为空串，返回值不影响流程。
+// addListener：页面生命周期监听注册（一期 registerPageListener；
+// 只认 onClose/onRefresh，回调在页关闭/刷新时跑）。三期单次求值
+// 无页面生命周期：记下不执行（与「页没关、没刷新」同一结果）。
+// $.addListener 与全局共用同一份口径。
+addListener = function (event, code) {};
+$.addListener = addListener;
+// setPageTitle/getPageTitle：官方 G08 口径——广播标题事件，同脚本
+// 内 getPageTitle 立即可见。三期单次求值无页面：只记值不广播
+// （第一小说 find_rule 首行即调 setPageTitle）。
+var __HK_PAGE_TITLE = '';
+// base64Encode/base64Decode：一期运行时同名函数（UTF-8 编解码；
+// 与 $.base64Encode/Decode 同口径，阅漫君/听合集 find_rule 即用）。
+base64Encode = function (text) { try { return btoa(unescape(encodeURIComponent(String(text == null ? '' : text)))); } catch (e) { return ''; } };
+base64Decode = function (text) { try { return decodeURIComponent(escape(atob(String(text == null ? '' : text)))); } catch (e) { return ''; } };
+setPageTitle = function (title) { __HK_PAGE_TITLE = String(title == null ? '' : title); };
+getPageTitle = function () { return __HK_PAGE_TITLE; };
+confirm = function (arg) { return false; };
+getPastes = function () {
+  return ['云剪贴板2', '云剪贴板5', '云剪贴板6', '云剪贴板7', '云剪贴板9', '云剪贴板10'];
+};
+parseDom = function (html, rule, baseUrl) {
+  try {
+    var v = pd(html, rule, baseUrl);
+    return v == null ? '' : String(v);
+  } catch (e) { return ''; }
+};
+parseDomForHtml = function (html, rule) {
+  try {
+    var v = pdfh(html, rule);
+    return v == null ? '' : String(v);
+  } catch (e) { return ''; }
+};
+parseDomForArray = function (html, rule) {
+  try {
+    var raw = pdfa(html, rule);
+    if (typeof raw === 'string') {
+      try {
+        var parsed = JSON.parse(raw || '[]');
+        return parsed instanceof Array ? parsed : [];
+      } catch (e) { return []; }
+    }
+    return raw instanceof Array ? raw : [];
+  } catch (e) { return []; }
+};
 
 // ---------- 选择器链声明式求值（三期） ----------
 // 语义对位一期运行时的 evalDeclarative：`list;name&&chain...` 分段、
@@ -1323,6 +1648,35 @@ var javax = {
 var Packages = { java: java, javax: javax };
 ''';
 
+/// 官方默认 UA（hiker-miniapp-spec/data/api-semantics.json
+/// constants 原文：uaMobile / uaPc）。
+const haikuoDefaultMobileUa =
+    'Mozilla/5.0 (Linux; Android 15; 2407FRK8EC Build/AP3A.240617.008; wv) '
+    'AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 '
+    'Chrome/128.0.6613.127 Mobile Safari/537.36';
+const haikuoDefaultPcUa =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+    '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+/// 规则 `ua` 字段是关键字（pc/mobile）或完整 UA 串：
+///  - `pc` → 当前 UA 取 PC 端，移动端仍为官方默认；
+///  - `mobile`/空 → 当前 UA 取移动端；
+///  - 完整串 → 当移动端 UA（PC 端恒为官方默认）。
+/// 旧实现把关键字原文（'pc'/'mobile'）直接当 User-Agent 发出去，
+/// 服务端拿到的是字面量 'pc'，本次随 MOBILE_UA/PC_UA 注入一并修正。
+String haikuoResolveMobileUa(String ua) {
+  final u = ua.trim();
+  if (u.isEmpty || u == 'mobile' || u == 'pc') return haikuoDefaultMobileUa;
+  return u;
+}
+
+String haikuoResolveCurrentUa(String ua) {
+  final u = ua.trim();
+  if (u == 'pc') return haikuoDefaultPcUa;
+  if (u.isEmpty || u == 'mobile') return haikuoDefaultMobileUa;
+  return u;
+}
+
 /// 组装一次规则求值的完整脚本。
 ///
 /// [op] 只用于失败归因，不进脚本。普通形态跑 [mainScript]
@@ -1355,7 +1709,9 @@ String buildHaikuoEvalScript({
     ..writeln('var __HK_NATIVE = { setResult: setResult, fetch: fetch, '
         'request: request, pdfa: pdfa, pdfh: pdfh, pd: pd };')
     ..writeln('var __HK_VARS = ${jsonEncode(vars)};')
-    ..writeln('var __HK_UA = ${jsonEncode(ua)};')
+    ..writeln('var __HK_MOBILE_UA = ${jsonEncode(haikuoResolveMobileUa(ua))};')
+    ..writeln('var __HK_PC_UA = ${jsonEncode(haikuoDefaultPcUa)};')
+    ..writeln('var __HK_UA = ${jsonEncode(haikuoResolveCurrentUa(ua))};')
     ..writeln('var __HK_CTX = { cls: ${jsonEncode(cls)}, '
         'page: $page, keyword: ${jsonEncode(keyword)}, '
         'area: ${jsonEncode(area)}, year: ${jsonEncode(year)}, '
@@ -1373,10 +1729,20 @@ String buildHaikuoEvalScript({
     ..writeln('var MY_PAGE = $page;')
     ..writeln('var MY_KEYWORD = ${jsonEncode(keyword)};')
     ..writeln('var MY_RULE = ${jsonEncode(rule)};')
+    ..writeln('var MY_UA = JSON.parse(getUaObject());')
+    ..writeln('var MOBILE_UA = MY_UA.mobileUa;')
+    ..writeln('var PC_UA = MY_UA.pcUa;')
     ..writeln('var fyclass = ${jsonEncode(cls)};')
     ..writeln('var fyarea = ${jsonEncode(area)};')
     ..writeln('var fyyear = ${jsonEncode(year)};')
-    ..writeln('var fysort = ${jsonEncode(sort)};');
+    ..writeln('var fysort = ${jsonEncode(sort)};')
+    // config 绑定：规则若自带 path=config 的子页，取其导出作全局
+    // config（聚影√/聚阅√ 的 find_rule 首行即 require(config.依赖)，
+    // preRule 里也要读 config.依赖——必须在 preRule 之前绑好；
+    // 没有 config 子页时 require 回 {}，不发网、不报错）。
+    ..writeln('var config = {};')
+    ..writeln('try { var __hkCfg = require("hiker://page/config"); '
+        'if (__hkCfg && typeof __hkCfg === "object") config = __hkCfg; } catch (e) {}');
   final pre = stripHaikuoJsPrefix(preRule);
   if (pre.isNotEmpty) buffer.writeln(pre);
   if (lazyCode.isNotEmpty) {
@@ -1393,6 +1759,7 @@ String buildHaikuoEvalScript({
   buffer.writeln(r'''
 ;(function () {
   try { __HK_VARS['__hk_storage0__'] = JSON.stringify(storage0); } catch (e) {}
+  try { __HK_VARS['__hk_files__'] = JSON.stringify(__HK_FILES); } catch (e) {}
   var env = { __hkEnvelope: 1, vars: __HK_VARS };
   if (typeof __HK_RESULT_SET !== 'undefined' && __HK_RESULT_SET) env.items = __HK_RESULT;
   if (typeof __HK_LAZY_SET !== 'undefined' && __HK_LAZY_SET) env.lazy = __HK_LAZY_VALUE;
