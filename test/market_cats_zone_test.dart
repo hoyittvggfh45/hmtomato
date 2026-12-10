@@ -30,10 +30,12 @@ void main() {
     expect(e.installable, isTrue);
   });
 
-  test('enc 包归 enc 区', () {
+  test('enc 包已下架：不可装、给下架原因、不进 enc 区', () {
     final e = entry(url: 'https://example.com/a.webox.enc');
-    expect(e.zone, 'enc');
     expect(e.isEnc, isTrue);
+    expect(e.installable, isFalse);
+    expect(e.unsupportedReason, contains('已下架'));
+    expect(e.zone, isNot('enc'));
   });
 
   test('app/env 分类已删不可装不列出', () {

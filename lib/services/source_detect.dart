@@ -521,11 +521,6 @@ class SourceDetectService {
       case SourceKind.idjPlugin:
         passed = (entry.extra['pluginId'] ?? '').toString().isNotEmpty;
         detail = passed ? '结构已验 · 插件指针' : '缺少插件指针';
-      case SourceKind.encPlugin:
-        passed = (entry.extra['pluginId'] ?? '').toString().isNotEmpty;
-        detail = passed
-            ? '结构已验 · enc 插件指针（待宿主密钥解密）'
-            : '缺少插件指针';
       case SourceKind.htmlImport:
         passed = path.isNotEmpty;
         detail = passed ? '结构已验 · 本地网页' : '缺少文件';

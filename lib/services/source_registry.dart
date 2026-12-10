@@ -26,7 +26,6 @@ import 'site_library.dart';
 import 'sql_text_stream.dart' show importFailureZh;
 import 'zakatv_builtin.dart';
 import 'idj_plugin_store.dart';
-import 'enc_plugin_store.dart';
 import 'idj_runtime.dart';
 import 'js_bridge.dart';
 import 'js_spider_package.dart';
@@ -50,12 +49,6 @@ enum SourceKind {
   // idj1 插件站（.idjplugin）：包由 IdjPluginStore 管，登记行只是
   // 指针（extra['pluginId']），装/卸/启停后经 syncIdjPluginSites 对账。
   idjPlugin,
-  // enc 插件站（.webox.enc，WBXJS1 加密 JS）：包由 EncPluginStore
-  // 管，登记行只是指针（extra['pluginId'] 为 `enc:<sha16>`），
-  // 装/卸后经 syncEncPluginSites 对账。载荷是宿主私有密钥加密
-  // 的 JS、无密钥解不开，行只保证装上的包进站点列表（插件区），
-  // 点开时明说暂不能播、不进空白详情页（见 video_page 守卫）。
-  encPlugin,
   // 网盘站（cloud:<网盘id>）：登录后的网盘当成一个站。条目只存
   // 内存（见 SourceRegistry.cloudDriveEntries），不落盘、不进
   // _custom 持久化，登录/退出后由 CloudDriveStations.refresh 重算。
@@ -74,7 +67,6 @@ extension SourceKindLabel on SourceKind {
     SourceKind.legadoImport => '阅读书源',
     SourceKind.htmlImport => '本地网页',
     SourceKind.idjPlugin => 'JS 插件',
-    SourceKind.encPlugin => 'enc 插件',
     SourceKind.cloudDrive => '网盘',
   };
 }
@@ -556,12 +548,17 @@ class SourceRegistry {
 
   Future<void> load() async {
     if (_loaded) return;
+    // enc 下线（2026-12-10 用户令「那就删除」）：kind 已删，
+    // 旧持久化里的 encPlugin 行在 fromJson 里认不出、直接丢弃；
+    // 读到过就立刻写回一次，不留残留行。
+    var hadEncRows = false;
     try {
       final preferences = await SharedPreferences.getInstance();
       final raw = preferences.getString(_customKey);
       if (raw != null && raw.isNotEmpty) {
         final decoded = jsonDecode(raw);
         if (decoded is List) {
+          hadEncRows = raw.contains('encPlugin');
           _custom = [
             for (final entry in decoded)
               if (entry is Map<String, dynamic>) SourceEntry.fromJson(entry),
@@ -629,7 +626,7 @@ class SourceRegistry {
       }
     } catch (_) {}
     _loaded = true;
-    if (_sqlMigrationRemoved) {
+    if (_sqlMigrationRemoved || hadEncRows) {
       _sqlMigrationRemoved = false;
       await _persist();
     }
@@ -658,7 +655,6 @@ class SourceRegistry {
     _registerCustomSites();
     await _autoClassifyMixedPy();
     await syncIdjPluginSites();
-    await syncEncPluginSites();
     // 走对账本体不走共飞口：本体开头会 await load()，若这里走
     // 共飞口、对账在飞时 load 尾链会等一程正在等 load 的对账，
     // 自等死锁。本体内部的 load() 此时已 _loaded、直接返回。
@@ -777,7 +773,6 @@ class SourceRegistry {
                 entry.kind == SourceKind.jsImport ||
                 entry.kind == SourceKind.xbpqImport ||
                 entry.kind == SourceKind.idjPlugin ||
-                entry.kind == SourceKind.encPlugin ||
                 entry.kind == SourceKind.legadoImport))
           DramaSite(entry.id, entry.name, categoriesFromExtra(entry.extra)),
     ]);
@@ -1991,65 +1986,6 @@ class SourceRegistry {
     }
   }
 
-  /// enc 插件站对账：按 EncPluginStore 的已装清单，把 _custom 里
-  /// 的 encPlugin 行增/改/删并重新登记。装/卸后由
-  /// EncPluginStore 的 onInstalledChanged 回调触发（main.dart
-  /// 接线）；load 末尾也调一次兜底。整体 fail-soft：仓库读失败
-  /// 不动现有行。
-  /// 2026-12-10 定根：enc 安装只写 EncPluginStore + 市场已装账，
-  /// 没有任何登记进站表的路，装上的包在站点列表里永远看不见；
-  /// 本函数补上 idj 同款对账路（站 key `enc:<sha16>`，名取安
-  /// 装名、重名 `enc` 时缀 id 区分）。载荷无宿主密钥解不开，
-  /// 行只保证进列表、不保证能播，点开守卫在 video_page。
-  Future<void> syncEncPluginSites() async {
-    try {
-      await load();
-      final installed = await EncPluginStore.instance.list();
-      final wanted = <String, SourceEntry>{};
-      for (final plugin in installed) {
-        final siteKey = 'enc:${plugin.id}';
-        final displayName = plugin.name == 'enc'
-            ? 'enc插件-${plugin.id}'
-            : plugin.name;
-        wanted[siteKey] = SourceEntry(
-          id: siteKey,
-          name: displayName,
-          kind: SourceKind.encPlugin,
-          enabled: true,
-          extra: {
-            'pluginId': siteKey,
-            'contentType': 'video',
-            'encPendingKey': true,
-          },
-        );
-      }
-      final oldPlugins = <String, SourceEntry>{
-        for (final entry in _custom)
-          if (entry.kind == SourceKind.encPlugin) entry.id: entry,
-      };
-      var changed = oldPlugins.length != wanted.length;
-      if (!changed) {
-        for (final item in wanted.entries) {
-          final old = oldPlugins[item.key];
-          if (old == null || old.name != item.value.name) {
-            changed = true;
-            break;
-          }
-        }
-      }
-      if (!changed) return;
-      _custom = [
-        for (final entry in _custom)
-          if (entry.kind != SourceKind.encPlugin) entry,
-        ...wanted.values,
-      ];
-      _registerCustomSites();
-      await _persist();
-    } catch (_) {
-      // 对账失败不打断启动与选站；下次装/卸会再触发。
-    }
-  }
-
   Future<void>? _syncSqlFlight;
 
   /// 站点库对账（公开口）：并发调用共飞——冷启链、登记表
@@ -2268,18 +2204,6 @@ class SourceRegistry {
     }
     if (removed?.kind == SourceKind.jarImport) {
       unawaited(JarBridge.release(id));
-    }
-    if (removed?.kind == SourceKind.encPlugin) {
-      // enc 插件站删登记即卸包：登记行是包的唯一指针，行摘掉后
-      // 载荷一并清掉，否则下次对账会把残留包重新登记回来。
-      final pluginId = removed?.extra['pluginId'] as String? ?? '';
-      if (pluginId.startsWith('enc:')) {
-        try {
-          await EncPluginStore.instance.uninstall(
-            pluginId.substring('enc:'.length),
-          );
-        } catch (_) {}
-      }
     }
   }
 

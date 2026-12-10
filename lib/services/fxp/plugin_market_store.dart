@@ -16,7 +16,6 @@ import '../../hiker/haikuo_store.dart';
 import '../builtin_core_mode.dart';
 import '../builtin_site_modules.dart';
 import '../egress_http.dart';
-import '../enc_plugin_store.dart';
 import '../idj_plugin_store.dart';
 import '../jar_bridge.dart';
 import '../site_library.dart';
@@ -135,18 +134,20 @@ class MarketPluginEntry {
   /// 文本插件包（`.idjplugin`）。
   bool get isIdj => !isFxp && !isSiteModule && !isEnc;
 
-  /// enc 插件包（`.webox.enc`，2026-12-09 用户令新增 enc 区）。
+  /// 已下架的 enc 插件包（`.webox.enc`，2026-12-10 用户令整套
+  /// 删除）：探测器只留作拒绝口径——装不了、也不再进任何分区，
+  /// 老索引缓存里的 enc 条目靠它判不可装、从市场列表里消失。
   bool get isEnc =>
       format == 'enc' ||
       category == 'enc' ||
       url.toLowerCase().endsWith('.webox.enc') ||
       url.toLowerCase().endsWith('.enc');
 
-  /// 市场分区（2026-12-09 用户令）：删 app/env 分类，新增 idj/enc
-  /// 插件区，条目按类型归位——idj 文本包进 idj 区、enc 包进 enc
-  /// 区，其余按仓库分类。订阅导入的 idj 插件同进 idj 区。
+  /// 市场分区（2026-12-09 用户令）：删 app/env 分类，新增 idj
+  /// 插件区，条目按类型归位——idj 文本包进 idj 区，其余按仓库
+  /// 分类。订阅导入的 idj 插件同进 idj 区。enc 区随 enc 整套
+  /// 下线一起删（2026-12-10）。
   String get zone {
-    if (isEnc) return 'enc';
     if (isIdj || category == 'idj' || url.endsWith('.idjplugin')) {
       return 'idj';
     }
@@ -166,8 +167,8 @@ class MarketPluginEntry {
   /// 原因，不许类目对得上就假绿放行、让用户下载完才撞墙。
   bool get installable {
     if (isRemovedCategory) return false;
+    if (isEnc) return false;
     if (isSiteModule) return true;
-    if (isEnc) return true;
     if (isIdj) return true;
     return switch (fxpKind) {
       'py' => const {'影视', '听书', '短剧', '小说', '漫画'}.contains(category),
@@ -183,6 +184,7 @@ class MarketPluginEntry {
   /// 给人看的不支持原因（可装的条目返回空串）。
   String get unsupportedReason {
     if (installable) return '';
+    if (isEnc) return 'enc 插件已下架：加密包无宿主密钥不能播，已从市场移除';
     return switch (fxpKind) {
       'live' => '直播包需要在「直播源管理」里导入 m3u，市场这里不代装',
       'module' => '这是模块包（演员库/海阔），本版没有对应页面',
@@ -391,6 +393,26 @@ class PluginMarketStore {
     await prefs.setString(_installedKey, jsonEncode(value));
   }
 
+  /// enc 整套下线后的一次性清理（2026-12-10 用户令「那就删除」）：
+  /// 清掉老版本已装 enc 包的载荷（`enc_plugins_v1`）与市场已装账
+  /// 里 `com.fanren.plugin.enc.*` 的行。登记行 kind 已删，
+  /// SourceRegistry.load 读到旧行直接丢弃并写回。幂等、失败静默，
+  /// 启动时调一次（main.dart）。
+  Future<void> purgeRemovedEncPlugins() async {
+    try {
+      final prefs = await _prefs;
+      await prefs.remove('enc_plugins_v1');
+      final installed = await installedVersions();
+      final kept = <String, String>{
+        for (final e in installed.entries)
+          if (!e.key.startsWith('com.fanren.plugin.enc.')) e.key: e.value,
+      };
+      if (kept.length != installed.length) {
+        await _writeInstalled(kept);
+      }
+    } catch (_) {}
+  }
+
   /// 读索引：优先缓存，[refresh] 时走网络；网络失败回退缓存。
   Future<List<MarketPluginEntry>> load({bool refresh = false}) async {
     if (_loading) return _entries;
@@ -500,28 +522,6 @@ class PluginMarketStore {
     if (entry.isSiteModule) {
       onProgress?.call(0.62, '正在装站点合集…');
       return _installSiteModuleBytes(bytes, entry, onProgress: onProgress);
-    }
-
-    if (entry.isEnc) {
-      onProgress?.call(0.65, '正在安装 enc 插件…');
-      try {
-        final info = await EncPluginStore.instance.installBytes(
-          bytes,
-          name: entry.name,
-        );
-        final installed = await installedVersions();
-        installed[entry.pluginId] = entry.version;
-        await _writeInstalled(installed);
-        return MarketInstallOutcome(
-          ok: true,
-          message: '已安装 enc 插件「${info.name}」',
-        );
-      } catch (e) {
-        return MarketInstallOutcome(
-          ok: false,
-          message: e is FormatException ? e.message : 'enc 插件安装失败',
-        );
-      }
     }
 
     if (entry.isIdj) {
@@ -974,26 +974,6 @@ class PluginMarketStore {
       hikerLedger.remove(entry.pluginId);
       await _writeIdLedger(_hikerIdsKey, hikerLedger);
     }
-    // enc 包卸载：登记行按 extra['pluginId']（`enc:<sha16>`，
-    // sha16 即安装时 sha256 摘要前 16 位）摘，载荷一并清掉；
-    // 只摘已装账不摘行，下次对账会把残留包重新登记回来。
-    // 注：removed 在下面的归属匹配段才声明，这里先记到局部表，
-    // 末尾再并进去（Dart 不许先用后声明）。
-    final removedEnc = <String>[];
-    if (entry.isEnc && entry.sha256.length >= 16) {
-      final encId = entry.sha256.substring(0, 16);
-      for (final source in registry.custom.toList()) {
-        if (source.kind != SourceKind.encPlugin) continue;
-        if (source.extra['pluginId'] != 'enc:$encId') continue;
-        try {
-          await registry.removeCustom(source.id);
-          removedEnc.add(source.name);
-        } catch (_) {}
-      }
-      try {
-        await EncPluginStore.instance.uninstall(encId);
-      } catch (_) {}
-    }
     // 归属匹配认两种形态：jar 站地址是落盘路径、含 pluginId
     // 原形；py 站地址是落盘文件名，pluginId 里的点已被清洗成
     // 下划线（SourceRegistry._sanitizeFileBase 口径）——只认原形
@@ -1002,7 +982,7 @@ class PluginMarketStore {
       entry.pluginId,
       entry.pluginId.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_'),
     };
-    final removed = <String>[...removedEnc];
+    final removed = <String>[];
     for (final source in registry.custom.toList()) {
       final address = source.address;
       if (!idForms.any(address.contains)) continue;

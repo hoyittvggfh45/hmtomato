@@ -82,8 +82,8 @@ import 'services/rank_cache.dart';
 import 'services/player_style_config.dart';
 import 'services/site_library.dart';
 import 'services/source_registry.dart';
+import 'services/fxp/plugin_market_store.dart';
 import 'services/idj_plugin_store.dart';
-import 'services/enc_plugin_store.dart';
 import 'services/idj_runtime.dart';
 import 'services/jar_bridge.dart';
 import 'services/zakatv_builtin.dart';
@@ -407,11 +407,6 @@ Future<void> _initializeLocalData() async {
     IdjPluginStore.onInstalledChanged = () {
       unawaited(SourceRegistry.instance.syncIdjPluginSites());
     };
-    // enc 插件站接线（2026-12-10 NEC 入库修复）：装/卸后登记表
-    // 对账，装上的 enc 包进站点列表（插件区）。
-    EncPluginStore.onInstalledChanged = () {
-      unawaited(SourceRegistry.instance.syncEncPluginSites());
-    };
     IdjPluginStore.siteKeyTaken = (siteKey) {
       if (SourceRegistry.instance.customById(siteKey) != null) return true;
       return allDramaSites.any((site) => site.id == siteKey);
@@ -419,6 +414,9 @@ Future<void> _initializeLocalData() async {
   } catch (error, stack) {
     AppLog.w('startup', '插件系统接线失败，插件功能本会话不可用', error: error, stack: stack);
   }
+  // enc 整套下线（2026-12-10 用户令「那就删除」）：启动时清掉老
+  // 版本已装 enc 包的载荷与已装账，登记行由登记表 load 自己丢弃。
+  unawaited(PluginMarketStore.instance.purgeRemovedEncPlugins());
   // 内置代理设置（一期）：读盘并按「手动＞系统＞直连」裁决应用一次
   // 出口；失败退化为直连继续，不拖启动。
   unawaited(ProxySettingsStore.instance.load());
