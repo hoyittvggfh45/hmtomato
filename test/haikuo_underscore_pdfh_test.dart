@@ -38,7 +38,7 @@ void main() {
   test('原生层注册了 _pdfh 系四个方法', () {
     final wt = Directory.current;
     final bridge = File('${wt.path}/android/app/src/main/kotlin/'
-            'com/hongmeng/fanqie/QuickJSBridge.kt')
+            'com/wanyuan/tongguan/QuickJSBridge.kt')
         .readAsStringSync();
     for (final name in [
       'underscorePdfhJson',
@@ -72,7 +72,7 @@ void main() {
       'lib/hiker/haikuo_runtime_html.dart',
       'lib/hiker/haikuo_site_client.dart',
       'lib/services/js_bridge.dart',
-      'android/app/src/main/kotlin/com/hongmeng/fanqie/QuickJSBridge.kt',
+      'android/app/src/main/kotlin/com/wanyuan/tongguan/QuickJSBridge.kt',
     ]) {
       final text = File('${wt.path}/$path').readAsStringSync();
       expect(text.contains('kShellOnly'), isFalse, reason: '$path 含门控');
