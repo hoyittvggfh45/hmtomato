@@ -43,6 +43,7 @@ void main() {
       'actress',
       'live',
       'library',
+      'service',
       'mine',
     ]);
     await prefs.restore('drama');
@@ -66,14 +67,14 @@ void main() {
   test('hide 最后一个可见页签被守卫拦住且不落盘', () async {
     final prefs = BottomNavPrefs();
     await prefs.load();
-    for (final id in ['game', 'drama', 'actress', 'live', 'library', 'mine']) {
+    for (final id in ['game', 'drama', 'actress', 'live', 'library', 'service', 'mine']) {
       expect(await prefs.hide(id), isTrue);
     }
     expect(prefs.visibleIds, ['home']);
     expect(await prefs.hide('home'), isFalse);
     expect(prefs.visibleIds, ['home']);
     final raw = await SharedPreferences.getInstance();
-    expect(raw.getStringList(kBottomNavHiddenKey), hasLength(6));
+    expect(raw.getStringList(kBottomNavHiddenKey), hasLength(7));
   });
 
   test('resolve 合并：缺失 id 补末尾、未知 id 丢弃', () async {
@@ -90,6 +91,7 @@ void main() {
       'actress',
       'live',
       'library',
+      'service',
       'mine',
     ]);
     expect(state.hidden, {'live'});
@@ -99,6 +101,7 @@ void main() {
       'drama',
       'actress',
       'library',
+      'service',
       'mine',
     ]);
   });
@@ -108,7 +111,7 @@ void main() {
     await prefs.load();
     await prefs.hide('drama');
     await prefs.move('mine', 0);
-    // 可见序列 [game, home, actress, live, library, mine] 把 mine
+    // 可见序列 [game, home, actress, live, library, service, mine] 把 mine
     // 移到首位后按旧槽位填回，drama 仍占第 3 个槽位。
     expect(prefs.state.order, [
       'mine',
@@ -118,6 +121,7 @@ void main() {
       'actress',
       'live',
       'library',
+      'service',
     ]);
     expect(prefs.state.order.indexOf('drama'), 2);
     expect(prefs.visibleIds, [
@@ -127,6 +131,7 @@ void main() {
       'actress',
       'live',
       'library',
+      'service',
     ]);
   });
 

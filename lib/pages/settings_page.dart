@@ -39,6 +39,7 @@ import 'cultivation_titles_page.dart';
 import 'hongguo_device_page.dart';
 import 'hongguo_login_page.dart';
 import 'hongguo_route_status_page.dart';
+import 'leekos_player_settings_page.dart';
 import 'library_backup_page.dart';
 import 'onekey_py_page.dart';
 import 'parse_center_page.dart';
@@ -94,6 +95,24 @@ class SettingsPage extends StatelessWidget {
                 MaterialPageRoute(builder: (_) => const BottomNavManagePage()),
               ),
             ),
+        ],
+      ),
+      SettingsCategory(
+        icon: LucideIcons.play,
+        title: '播放',
+        subtitle: '播放内核、悬浮窗、分类开关与字幕',
+        items: [
+          SettingsItem(
+            icon: LucideIcons.play,
+            title: '播放设置',
+            subtitle: '内核 / 悬浮窗形态大小 / 分类开关 / 字幕',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const LeekosPlayerSettingsPage(),
+              ),
+            ),
+          ),
         ],
       ),
       SettingsCategory(

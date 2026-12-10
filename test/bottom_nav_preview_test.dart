@@ -155,7 +155,7 @@ void main() {
     addTearDown(tester.view.reset);
   }
 
-  testWidgets('预览1：默认态（7 页签，演员库未解锁显锁）', (tester) async {
+  testWidgets('预览1：默认态（8 页签，演员库未解锁显锁）', (tester) async {
     barViewport(tester);
     await loadPreviewFonts(tester, lucide: true);
     await tester.pumpWidget(
