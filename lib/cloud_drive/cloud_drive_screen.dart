@@ -128,7 +128,9 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
     setState(() {
       _credentialStore = store;
       _settings = settings;
-      _loggedIn = store.loggedInProviderIds(_providers.map((p) => p.id)).toSet();
+      _loggedIn = store
+          .loggedInProviderIds(_providers.map((p) => p.id))
+          .toSet();
       _loading = false;
     });
     unawaited(_loadPan115Info());
@@ -140,7 +142,9 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
     await CloudDriveStations.refresh(store);
     if (!mounted) return;
     setState(() {
-      _loggedIn = store.loggedInProviderIds(_providers.map((p) => p.id)).toSet();
+      _loggedIn = store
+          .loggedInProviderIds(_providers.map((p) => p.id))
+          .toSet();
     });
     unawaited(_loadPan115Info());
   }
@@ -202,9 +206,9 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
     if (store == null) return;
     final credentials = store.load(provider.id);
     if (credentials == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('请先登录 115 网盘')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('请先登录 115 网盘')));
       return;
     }
     Pan115UploadPick? pick;
@@ -216,9 +220,9 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
     if (!mounted) return;
     if (pick == null) return; // 用户取消选文件，不打扰。
     if (pick.path.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('没能拿到所选文件的路径，请换个文件再试')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('没能拿到所选文件的路径，请换个文件再试')));
       return;
     }
     final picked = pick;
@@ -235,9 +239,9 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
       ),
     );
     if (done == true && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('上传完成，文件已存入 115 网盘根目录')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('上传完成，文件已存入 115 网盘根目录')));
     }
   }
 
@@ -272,9 +276,9 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
     await store.clear(provider.id);
     await _refreshStations();
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已清除${provider.displayName}登录')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('已清除${provider.displayName}登录')));
     }
   }
 
@@ -305,6 +309,25 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
     }
   }
 
+  /// 115 的四种非扫码登录（账号密码 / 手机号验证码 / 开放平台
+  /// OAuth / 电视端登录码）：弹窗走完各自流程，成功提示与自刷新
+  /// 与 [_startLogin] 同款。
+  Future<void> _startPan115Login(
+    Pan115Provider provider,
+    Future<bool> Function() start,
+  ) async {
+    final store = _credentialStore;
+    if (store == null) return;
+    final ok = await start();
+    if (!ok || !mounted) return;
+    await _refreshStations();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${provider.displayName}登录成功，已加入站源列表')),
+      );
+    }
+  }
+
   Future<void> _refreshYun139(Yun139Provider provider) async {
     final store = _credentialStore;
     if (store == null) return;
@@ -321,9 +344,9 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
       },
     );
     if (ok && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('移动云盘登录已刷新')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('移动云盘登录已刷新')));
     }
   }
 
@@ -357,36 +380,33 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
     return _loading
         ? const Center(child: CircularProgressIndicator())
         : ListView(
-              shrinkWrap: widget.embedded,
-              physics: widget.embedded
-                  ? const NeverScrollableScrollPhysics()
-                  : null,
-              padding: const EdgeInsets.all(16),
-              children: [
-                const Text(
-                  '登录一次全局通用：登录后的网盘会作为站源出现在站源列表、搜索里。凭证只存本机，可随时清除。',
+            shrinkWrap: widget.embedded,
+            physics: widget.embedded
+                ? const NeverScrollableScrollPhysics()
+                : null,
+            padding: const EdgeInsets.all(16),
+            children: [
+              const Text('登录一次全局通用：登录后的网盘会作为站源出现在站源列表、搜索里。凭证只存本机，可随时清除。'),
+              const SizedBox(height: 16),
+              for (final provider in _providers) _providerCard(provider),
+              const SizedBox(height: 24),
+              const Text(
+                '广告视频过滤',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+              SwitchListTile(
+                title: const Text('显示疑似广告视频'),
+                subtitle: const Text(
+                  '默认隐藏小文件、极短、文件名带推广信息的疑似广告视频；打开后全部显示并标注“疑似广告”。只过滤显示，绝不删文件。判定是经验规则，可能误判。',
                 ),
-                const SizedBox(height: 16),
-                for (final provider in _providers)
-                  _providerCard(provider),
-                const SizedBox(height: 24),
-                const Text(
-                  '广告视频过滤',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                ),
-                SwitchListTile(
-                  title: const Text('显示疑似广告视频'),
-                  subtitle: const Text(
-                    '默认隐藏小文件、极短、文件名带推广信息的疑似广告视频；打开后全部显示并标注“疑似广告”。只过滤显示，绝不删文件。判定是经验规则，可能误判。',
-                  ),
-                  value: _settings?.showSuspectedAdVideos ?? false,
-                  onChanged: (value) async {
-                    await _settings?.setShowSuspectedAdVideos(value);
-                    if (mounted) setState(() {});
-                  },
-                ),
-              ],
-            );
+                value: _settings?.showSuspectedAdVideos ?? false,
+                onChanged: (value) async {
+                  await _settings?.setShowSuspectedAdVideos(value);
+                  if (mounted) setState(() {});
+                },
+              ),
+            ],
+          );
   }
 
   Widget _providerCard(CloudDriveProvider provider) {
@@ -404,12 +424,13 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
                 Expanded(
                   child: Text(
                     provider.displayName,
-                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
-                Chip(
-                  label: Text(loggedIn ? '已登录' : '未登录'),
-                ),
+                Chip(label: Text(loggedIn ? '已登录' : '未登录')),
               ],
             ),
             const SizedBox(height: 4),
@@ -435,6 +456,84 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
                     onPressed: () => _startLogin(provider),
                     child: const Text('扫码登录'),
                   ),
+                if (!loggedIn && provider is Pan115Provider) ...[
+                  OutlinedButton(
+                    onPressed: () => _startPan115Login(
+                      provider,
+                      () => startPan115PasswordLogin(
+                        context,
+                        provider: provider,
+                        client: _client,
+                        store: _credentialStore!,
+                        onError: (message) {
+                          if (mounted) {
+                            ScaffoldMessenger.of(
+                              context,
+                            ).showSnackBar(SnackBar(content: Text(message)));
+                          }
+                        },
+                      ),
+                    ),
+                    child: const Text('账号密码登录'),
+                  ),
+                  OutlinedButton(
+                    onPressed: () => _startPan115Login(
+                      provider,
+                      () => startPan115SmsLogin(
+                        context,
+                        provider: provider,
+                        client: _client,
+                        store: _credentialStore!,
+                        onError: (message) {
+                          if (mounted) {
+                            ScaffoldMessenger.of(
+                              context,
+                            ).showSnackBar(SnackBar(content: Text(message)));
+                          }
+                        },
+                      ),
+                    ),
+                    child: const Text('短信验证码登录'),
+                  ),
+                  OutlinedButton(
+                    onPressed: () => _startPan115Login(
+                      provider,
+                      () => startPan115OpenLogin(
+                        context,
+                        provider: provider,
+                        client: _client,
+                        store: _credentialStore!,
+                        onError: (message) {
+                          if (mounted) {
+                            ScaffoldMessenger.of(
+                              context,
+                            ).showSnackBar(SnackBar(content: Text(message)));
+                          }
+                        },
+                      ),
+                    ),
+                    child: const Text('开放平台 OAuth'),
+                  ),
+                  OutlinedButton(
+                    onPressed: () => _startPan115Login(
+                      provider,
+                      () => startPan115TvCodeLogin(
+                        context,
+                        provider: provider,
+                        client: _client,
+                        store: _credentialStore!,
+                        onError: (message) {
+                          if (mounted) {
+                            ScaffoldMessenger.of(
+                              context,
+                            ).showSnackBar(SnackBar(content: Text(message)));
+                          }
+                        },
+                      ),
+                    ),
+                    child: const Text('登录码登录'),
+                  ),
+                ],
                 if (!loggedIn && !yun139)
                   OutlinedButton(
                     onPressed: () => _manualLogin(provider),
@@ -510,7 +609,9 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
     }
     String two(int v) => v.toString().padLeft(2, '0');
     String vipExpireText = '';
-    if (account != null && !account.vipForever && account.vipExpireSeconds > 0) {
+    if (account != null &&
+        !account.vipForever &&
+        account.vipExpireSeconds > 0) {
       final d = DateTime.fromMillisecondsSinceEpoch(
         account.vipExpireSeconds * 1000,
       );
@@ -641,11 +742,7 @@ class _Pan115UploadDialogState extends State<_Pan115UploadDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            widget.fileName,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-          ),
+          Text(widget.fileName, maxLines: 2, overflow: TextOverflow.ellipsis),
           const SizedBox(height: 12),
           if (_error != null)
             Text(
@@ -655,9 +752,7 @@ class _Pan115UploadDialogState extends State<_Pan115UploadDialog> {
           else if (_done)
             const Text('上传完成，文件已存入网盘根目录。')
           else ...[
-            LinearProgressIndicator(
-              value: _total > 0 ? _sent / _total : null,
-            ),
+            LinearProgressIndicator(value: _total > 0 ? _sent / _total : null),
             const SizedBox(height: 8),
             Text(
               _total > 0
@@ -687,4 +782,3 @@ class _Pan115UploadDialogState extends State<_Pan115UploadDialog> {
     );
   }
 }
-
