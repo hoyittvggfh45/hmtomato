@@ -19,6 +19,7 @@ import 'package:flutter/services.dart';
 
 import '../services/drama_site_content.dart';
 import '../services/drama_site_play.dart';
+import 'clipboard_auto_offline.dart';
 import 'cloud_115_offline.dart';
 import 'cloud_drive_engine.dart';
 import 'cloud_drive_factory.dart';
@@ -54,6 +55,7 @@ class CloudPan115OfflinePage extends StatefulWidget {
     this.openFile,
     this.submitMagnet,
     this.readClipboard,
+    this.clipboardAutoOffline,
   });
 
   /// 注入接缝（组件测试用）；为空走引擎单例的生产实现。
@@ -63,6 +65,11 @@ class CloudPan115OfflinePage extends StatefulWidget {
   final Pan115FileOpener? openFile;
   final Pan115MagnetSubmitter? submitMagnet;
   final Pan115ClipboardReader? readClipboard;
+
+  /// 剪贴板自动离线编排器（组件测试用）；为空时按生产接线
+  /// 现建（读剪贴板/提交走本页的接缝，开关走
+  /// CloudDriveSettings）。
+  final ClipboardAutoOffline? clipboardAutoOffline;
 
   static Future<List<Pan115OfflineTask>> _defaultLoadTasks() async {
     final engine = await CloudDriveFactory.engine();
@@ -109,7 +116,8 @@ class CloudPan115OfflinePage extends StatefulWidget {
   State<CloudPan115OfflinePage> createState() => _CloudPan115OfflinePageState();
 }
 
-class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
+class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage>
+    with WidgetsBindingObserver {
   List<Pan115OfflineTask>? _tasks;
   ({int total, int used})? _quota;
   String? _error;
@@ -118,6 +126,11 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
   final _magnetController = TextEditingController();
   bool _submittingBatch = false;
   List<MagnetBatchItemResult> _batchResults = const [];
+
+  /// 剪贴板自动离线编排器（注入或生产现建；建不出来为 null，
+  /// 只走老路自动填入，不挡页面）与开关现值（默认开）。
+  ClipboardAutoOffline? _clipboardChecker;
+  bool _clipboardEnabled = true;
 
   Pan115TasksLoader get _loadTasks =>
       widget.loadTasks ?? CloudPan115OfflinePage._defaultLoadTasks;
@@ -135,14 +148,79 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_refresh());
-    unawaited(_fillFromClipboard());
+    unawaited(_initClipboardAutoOffline());
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _magnetController.dispose();
     super.dispose();
+  }
+
+  /// 回到前台再查一次剪贴板（在飞/2 秒内查过由编排器静默拦下，
+  /// 不叠弹、不重交）。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_runClipboardCheck());
+    }
+  }
+
+  /// 进页：先跑剪贴板自动离线（有磁力就自动提交并弹提示），
+  /// 没触发（开关关/无磁力/重复内容）时走老路：剪贴板有磁力
+  /// 且输入框为空则自动填入，供手动点「一键全部离线」。
+  Future<void> _initClipboardAutoOffline() async {
+    try {
+      _clipboardChecker =
+          widget.clipboardAutoOffline ??
+          await ClipboardAutoOffline.production(
+            readClipboard: _clipboard,
+            submit: _submit,
+          );
+    } catch (_) {
+      _clipboardChecker = null;
+    }
+    final checker = _clipboardChecker;
+    if (checker != null) {
+      try {
+        _clipboardEnabled = await checker.isEnabled();
+      } catch (_) {
+        _clipboardEnabled = true;
+      }
+      if (mounted) setState(() {});
+    }
+    final handled = await _runClipboardCheck();
+    if (!handled) await _fillFromClipboard();
+  }
+
+  /// 跑一轮剪贴板自动离线；有提示文案就弹，失败/未登录时把
+  /// 磁力填回输入框供手动重试。返回 true 表示本轮已处理
+  /// （弹过提示或提交过），false 表示没触发、走老路填入。
+  Future<bool> _runClipboardCheck() async {
+    final checker = _clipboardChecker;
+    if (checker == null || !mounted) return false;
+    ClipboardAutoOfflineResult result;
+    try {
+      result = await checker.check();
+    } catch (_) {
+      return false;
+    }
+    final message = result.message;
+    if (message == null) return false;
+    if (!mounted) return true;
+    if ((result.outcome == ClipboardAutoOfflineOutcome.failed ||
+            result.outcome == ClipboardAutoOfflineOutcome.notLoggedIn) &&
+        _magnetController.text.isEmpty &&
+        result.links.isNotEmpty) {
+      _magnetController.text = result.links.join('\n');
+      setState(() {});
+    }
+    _snack(message);
+    if (result.submittedCount > 0) unawaited(_refresh());
+    return true;
   }
 
   /// 剪贴板有磁力且输入框为空：自动填入（不覆盖手输内容）。
@@ -300,6 +378,25 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(16),
         children: [
+          Card(
+            key: const ValueKey('pan115-clipboard-auto-offline'),
+            margin: const EdgeInsets.only(bottom: 12),
+            child: SwitchListTile(
+              key: const ValueKey('pan115-clipboard-auto-offline-switch'),
+              title: const Text('剪贴板自动离线'),
+              subtitle: const Text(
+                '打开本页或回到前台时，剪贴板里的磁力链接自动提交到 115 离线下载（已提交过的不重复提交）；关掉后只自动填入输入框，不自动提交。',
+              ),
+              value: _clipboardEnabled,
+              onChanged: (value) async {
+                final checker = _clipboardChecker;
+                if (checker?.setEnabled != null) {
+                  await checker!.setEnabled!(value);
+                }
+                if (mounted) setState(() => _clipboardEnabled = value);
+              },
+            ),
+          ),
           Card(
             key: const ValueKey('pan115-magnet-batch'),
             margin: const EdgeInsets.only(bottom: 12),
