@@ -47,6 +47,7 @@ import 'cloud_drive_client.dart';
 import 'cloud_drive_engine.dart';
 import 'cloud_drive_factory.dart';
 import 'pan_scrape_adapter.dart';
+import 'pan_scrape_actress.dart';
 import 'pan_scrape_ad_disposal.dart';
 import 'pan_scrape_archiver.dart';
 import 'pan_scrape_auto_queue.dart';
@@ -60,7 +61,6 @@ import 'pan_scrape_models.dart';
 import 'pan_scrape_progress_bar.dart';
 import 'pan_scrape_service.dart';
 import 'pan_scrape_settings.dart';
-import 'pan_scrape_settings_page.dart';
 import 'cloud_drive_screen.dart';
 import 'cloud_drive_stations.dart';
 
@@ -97,6 +97,8 @@ class CloudMultimediaBody extends StatefulWidget {
     this.driveEntries,
     this.onOpenCloudLogin,
     this.scrapeSettings,
+    this.actressMatcher,
+    this.showControls = true,
   });
 
   final PanMediaClientFactory? clientFactory;
@@ -111,6 +113,15 @@ class CloudMultimediaBody extends StatefulWidget {
   /// 刮削设置覆盖（测试/外层指定时用；缺省读设置存取，
   /// 读不到用出厂默认档）。
   final PanScrapeSettings? scrapeSettings;
+
+  /// 女优名匹配器覆盖（测试注入；缺省走生产装配——假管线
+  /// 下默认空匹配器，不许碰真网络）。
+  final PanActressNameMatcher? actressMatcher;
+
+  /// 是否画控制行（网盘切换／搜索／视图切换）。首页网盘档
+  /// 只留浏览本身时传 false（2026-12-10 网盘页清理 1281），
+  /// 控制行全撤进设置「数据」类「网盘浏览」的完整主体。
+  final bool showControls;
 
   @override
   State<CloudMultimediaBody> createState() => _CloudMultimediaBodyState();
@@ -214,6 +225,10 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
               spec.id: PanSpecOnlyAdapter(spec),
         },
         cache: PanScrapeMemoryCache(),
+        // 假管线不许碰真网络：女优匹配默认空匹配器（不问库
+        // 不问 JavDB），命中由调用方经 actressMatcher 注入。
+        actressMatcher:
+            widget.actressMatcher ?? PanActressNameMatcher.none(),
         sleeper: (_) async {},
       );
     } else {
@@ -226,6 +241,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
         // 免得两个 PrefsCache 实例整表互覆（后台自动批）。
         cache: PanScrapeAutoQueue.sharedCacheFor(_scrapeSettings),
         avatarFiller: (name) => gfriends.avatarFor(name, deps),
+        actressMatcher: widget.actressMatcher,
       );
     }
     _scrapeService = built;
@@ -257,21 +273,34 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
 
   /// 挂上后台自动队列：起单例（首开本页时装配）、订阅处置
   /// 变更、把当前登录集合喂给它。队列起不来不挡浏览。
+  /// 队列已在（切页签回来）：同步挂上，进度条按当前快照
+  /// 立刻显示，不用等装配那趟异步。
   Future<void> _attachAutoQueue() async {
+    final existing = PanScrapeAutoBootstrap.queueOrNull;
+    if (existing != null) {
+      _bindAutoQueue(existing);
+      return;
+    }
     try {
       final queue = await PanScrapeAutoBootstrap.start();
       if (!mounted) return;
-      _autoQueue = queue;
-      queue.disposalVersion.addListener(_onDisposalChanged);
-      queue.organizeVersion.addListener(_onDisposalChanged);
-      _queueWasActive = queue.progress.value.active;
-      queue.progress.addListener(_onQueueProgress);
-      await _reloadVirtualDisposed();
-      queue.onLoggedInProviders(_drives.map(_providerIdOf).toSet());
+      _bindAutoQueue(queue);
       if (mounted) setState(() {});
     } catch (_) {
       // 后台队列是补数设施，装配失败静默、页面照常浏览。
     }
+  }
+
+  /// 订阅队列并把当前登录集合喂给它（首挂／复挂共用）：
+  /// 同集重调也会触发队列续跑（掉队任务起新轮再喂）。
+  void _bindAutoQueue(PanScrapeAutoQueue queue) {
+    _autoQueue = queue;
+    queue.disposalVersion.addListener(_onDisposalChanged);
+    queue.organizeVersion.addListener(_onDisposalChanged);
+    _queueWasActive = queue.progress.value.active;
+    queue.progress.addListener(_onQueueProgress);
+    unawaited(_reloadVirtualDisposed());
+    queue.onLoggedInProviders(_drives.map(_providerIdOf).toSet());
   }
 
   void _onDisposalChanged() {
@@ -901,23 +930,9 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     if (_entries.isEmpty) unawaited(_load(clearFirst: true));
   }
 
-  Future<void> _openScrapeSettings() async {
-    final next = await Navigator.of(context).push<PanScrapeSettings>(
-      MaterialPageRoute(
-        builder: (_) => PanScrapeSettingsPage(initial: _scrapeSettings),
-      ),
-    );
-    if (!mounted || next == null) return;
-    setState(() {
-      _scrapeSettings = next;
-      _scrapeService = null;
-      _archiver = null;
-      if (!_scrapeSettings.archiveViewEnabled) _categoryFilter = '';
-    });
-    unawaited(PanScrapeAutoBootstrap.reloadSettings(next));
-    unawaited(_enrichAll(_entries, _generation));
-    unawaited(_loadWall());
-  }
+  // 2026-12-10 网盘页清理（1281）：_openScrapeSettings 已删——
+  // 刮削设置入口进设置「数据」类，设置改完由那边的入口调
+  // PanScrapeAutoBootstrap.reloadSettings 重建后台队列。
 
   // --------------------------------------------------------------------------
   // 交互
@@ -1013,9 +1028,10 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
             queue: _autoQueue!,
             focusProviderId: _selectedSource,
           ),
-        _driveRow(),
-        _searchRow(),
-        _viewToggleRow(),
+        if (widget.showControls) _driveRow(),
+        if (widget.showControls) _searchRow(),
+        if (widget.showControls) _viewToggleRow(),
+        if (!widget.showControls && !_showWall) _backToWallRow(),
         if (!_showWall &&
             (_scrapeSettings.archiveViewEnabled ||
                 _entries.any((e) => _virtualDisposedKeys.contains(e.key))))
@@ -1113,19 +1129,33 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
             ),
           ),
         ),
-        IconButton(
-          key: const ValueKey('pan-multimedia-scrape-settings'),
-          icon: const Icon(Icons.tune),
-          tooltip: '刮削设置',
-          onPressed: () => unawaited(_openScrapeSettings()),
-        ),
-        IconButton(
-          key: const ValueKey('pan-multimedia-manage'),
-          icon: const Icon(Icons.manage_accounts_outlined),
-          tooltip: '网盘登录与管理',
-          onPressed: () => unawaited(_openCloudLogin()),
-        ),
+        // 2026-12-10 网盘页清理（1281）：刮削设置与网盘登录与管理
+        // 两颗按钮从本页撤下——刮削设置进设置「数据」类，登入并入
+        // 已有项「云服务」；功能本身还在，只是不在网盘页上。
       ],
+    );
+  }
+
+  /// 精简态（showControls 为 false）文件夹视图的回墙路：
+  /// 视图切换行已撤，文件夹里给一个「返回媒体库」；墙数据
+  /// 已在时不重拉（只切视图），没组过墙才拉一次。
+  Widget _backToWallRow() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 2, 12, 2),
+      child: Row(
+        children: [
+          TextButton.icon(
+            key: const ValueKey('pan-multimedia-back-to-wall'),
+            icon: const Icon(Icons.grid_view, size: 16),
+            label: const Text('返回媒体库'),
+            onPressed: () {
+              if (_showWall) return;
+              setState(() => _showWall = true);
+              if (_wallData == null) unawaited(_loadWall());
+            },
+          ),
+        ],
+      ),
     );
   }
 

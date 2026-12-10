@@ -35,6 +35,7 @@ import 'cloud_drive_settings.dart';
 import 'cloud_drive_stations.dart';
 import 'cloud_provider_139.dart';
 import 'cloud_providers.dart';
+import 'tg_bot_magnet_card.dart';
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 /// 各家验证到哪一步（诚实口径，界面上直接展示，不夸大）。
@@ -467,6 +468,13 @@ class _CloudDriveBodyState extends State<CloudDriveBody>
               const Text('登录一次全局通用：登录后的网盘会作为站源出现在站源列表、搜索里。凭证只存本机，可随时清除。'),
               const SizedBox(height: 16),
               for (final provider in _providers) _providerCard(provider),
+              // 2026-12-10 网盘页清理（1281）：TG 机器人收磁力卡片从
+              // 115 离线任务页移进登入页，和 115／网盘登入放一起
+              // （离线任务页不再挂它）；key 存本机，轮询开关与任务
+              // 快照都在卡片里，115 没登录时卡片里明示先登录。
+              TgBotMagnetCard(
+                pan115LoggedIn: _loggedIn.contains('pan115'),
+              ),
               const SizedBox(height: 24),
               const Text(
                 '广告视频过滤',

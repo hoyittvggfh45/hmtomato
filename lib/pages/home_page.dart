@@ -1907,14 +1907,20 @@ class _HomePageState extends ConsumerState<HomePage> {
   List<Widget> _contentSlivers(HomeState state, double gridWidth) {
     // 网盘档：不画书城流与其余分类的内容，内容区直接渲染网盘
     // 多媒体主体（海报墙浏览已登录网盘，对齐主聊魔蚁多媒体网盘；
-    // 登录/凭证/上传/离线管理仍在 CloudDriveScreen，从主体里的
-    // 「管理」按钮与未登录空态进入）。主体自带内部滚动（网格），
+    // 登录/凭证/上传/离线管理仍在 CloudDriveScreen，从未登录空态
+    // 或设置「数据」类「云服务」进入）。主体自带内部滚动（网格），
     // 用 SliverFillRemaining 给它剩余视口高度，不套娃滚动。
+    // 2026-12-10 网盘页清理（1281）：首页网盘档只留浏览本身，
+    // 控制行（网盘切换／搜索）全撤进设置「数据」类「网盘浏览」
+    // 的完整主体，见 showControls。
     if (state.tabIndex >= 0 &&
         state.tabIndex < homeCategories.length &&
         homeCategories[state.tabIndex].label == panHomeCategoryLabel) {
       return const [
-        SliverFillRemaining(hasScrollBody: true, child: CloudMultimediaBody()),
+        SliverFillRemaining(
+          hasScrollBody: true,
+          child: CloudMultimediaBody(showControls: false),
+        ),
       ];
     }
     // 小说 / 听书 / 漫画单源态：本区选了具体源时不画书城流，改画

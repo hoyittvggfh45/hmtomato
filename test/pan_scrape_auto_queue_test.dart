@@ -113,12 +113,16 @@ PanScrapeSettings testSettings() {
   );
 }
 
-PanScrapeService buildService(FakeAdapter adapter) {
+PanScrapeService buildService(
+  FakeAdapter adapter, {
+  Duration lockWaitTimeout = const Duration(seconds: 180),
+}) {
   return PanScrapeService(
     settings: testSettings(),
     adapters: {'fake': adapter},
     cache: PanScrapeMemoryCache(),
     sleeper: (_) async {},
+    lockWaitTimeout: lockWaitTimeout,
   );
 }
 
@@ -140,12 +144,14 @@ class Rig {
     int maxAttempts = 3,
     int maxErrorStreak = 4,
     int maxPagesPerFolder = 200,
+    Duration jobTimeout = const Duration(minutes: 15),
+    Duration lockWaitTimeout = const Duration(seconds: 180),
   }) : adapter = FakeAdapter(handler),
        pages = Map.of(pages),
        moverResult = moverResult ?? (() => true),
        restorerResult = restorerResult ?? (() => true) {
     queue = PanScrapeAutoQueue(
-      service: buildService(adapter),
+      service: buildService(adapter, lockWaitTimeout: lockWaitTimeout),
       lister: (providerId, folderId, page) async {
         listerCalls.add('$providerId|$folderId|$page');
         final gate = listerGate;
@@ -177,6 +183,7 @@ class Rig {
       maxAttempts: maxAttempts,
       maxErrorStreak: maxErrorStreak,
       maxPagesPerFolder: maxPagesPerFolder,
+      jobTimeout: jobTimeout,
     );
   }
 
@@ -290,7 +297,14 @@ void main() {
       );
       await rig.queue.restore();
       rig.queue.onLoggedInProviders({'pan115'});
-      await settle();
+      // 等发现轮跑完：链路里有超时包装（单件看门狗／站锁
+      // 等待），比纯微任务多几轮——按条件等，不靠固定轮次
+      // （并行跑时固定 80 轮偶发不够）。
+      for (var i = 0; i < 40; i++) {
+        await settle(10);
+        final p = rig.queue.progress.value['pan115'];
+        if (p != null && p.scrapeDone == 3 && p.scrapeTotal == 3) break;
+      }
       final progress = rig.queue.progress.value['pan115']!;
       expect(progress.discovered, 3); // 文件夹＋两部视频
       expect(progress.scrapeDone, 3);
@@ -999,6 +1013,167 @@ void main() {
       expect(snap.scrapeTotal, 1);
       expect(rig.stateStore.savedPending.map((j) => j.fileId), ['v1']);
       expect(rig.stateStore.savedPending.single.attempts, 1);
+    });
+  });
+
+  group('后台续跑（2026-12-10 切页不丢活）', () {
+    /// 前 4 次抛错、第 5 次刮到的试验台：连错 4 次耗尽掉队。
+    Rig failingThenOkRig() {
+      var failsLeft = 4;
+      return Rig(
+        handler: (_) async {
+          if (failsLeft > 0) {
+            failsLeft--;
+            throw StateError('站挂了');
+          }
+          return metaOk;
+        },
+        pages: {
+          'pan115|root': {
+            1: (files: [file('v1', 'IPX-001.mp4')], hasMore: false),
+          },
+        },
+      );
+    }
+
+    /// 把连错跑耗尽：首跑＋3 次退避重跑都抛错，第 4 次掉队。
+    Future<void> exhaustErrors(Rig rig) async {
+      rig.queue.onLoggedInProviders({'pan115'});
+      await settle();
+      for (var i = 0; i < 8 && rig.adapter.calls < 4; i++) {
+        await rig.tick();
+      }
+      await settle();
+      expect(rig.adapter.calls, 4);
+      // 掉队：总数缩回 0、进度不再活——没人续跑就永远冻在这里。
+      final frozen = rig.queue.progress.value.aggregate;
+      expect(frozen.scrapeDone, 0);
+      expect(frozen.scrapeTotal, 0);
+      expect(frozen.active, isFalse);
+    }
+
+    PanScrapeService serviceWithAutoScrape(
+      Rig rig, {
+      required bool enabled,
+    }) =>
+        PanScrapeService(
+          settings: testSettings().copyWith(autoScrape: enabled),
+          adapters: {'fake': rig.adapter},
+          cache: PanScrapeMemoryCache(),
+          sleeper: (_) async {},
+        );
+
+    test('抛错耗尽掉队后 resume 起新轮重喂，终能刮完', () async {
+      final rig = failingThenOkRig();
+      await exhaustErrors(rig);
+      final listerBefore = rig.listerCalls.length;
+      rig.queue.resumeUnfinished();
+      await rig.tick();
+      await settle();
+      expect(rig.listerCalls.length, greaterThan(listerBefore));
+      expect(rig.adapter.calls, 5);
+      final done = rig.queue.progress.value.aggregate;
+      expect(done.scrapeDone, 1);
+      expect(done.scrapeTotal, 1);
+    });
+
+    test('同集重调 onLoggedInProviders（切页回来复挂）续跑掉队任务', () async {
+      final rig = failingThenOkRig();
+      await exhaustErrors(rig);
+      final listerBefore = rig.listerCalls.length;
+      // 切页回来：主体复挂时同集重调登录集合（没有新登录的盘）。
+      rig.queue.onLoggedInProviders({'pan115'});
+      await rig.tick();
+      await settle();
+      expect(rig.listerCalls.length, greaterThan(listerBefore));
+      expect(rig.adapter.calls, 5);
+      expect(rig.queue.progress.value.aggregate.scrapeDone, 1);
+    });
+
+    test('手动停：autoScrape 关时不续跑、不新起轮，开关重开后续跑', () async {
+      final rig = failingThenOkRig();
+      await exhaustErrors(rig);
+      rig.queue.reloadSettings(
+        serviceWithAutoScrape(rig, enabled: false),
+      );
+      final listerBefore = rig.listerCalls.length;
+      rig.queue.resumeUnfinished();
+      await settle();
+      expect(rig.listerCalls.length, listerBefore);
+      await rig.queue.startRound('pan115');
+      await settle();
+      expect(rig.listerCalls.length, listerBefore);
+      // 开关重开：续跑立刻起轮，掉队任务终能刮完。
+      rig.queue.reloadSettings(
+        serviceWithAutoScrape(rig, enabled: true),
+      );
+      rig.queue.resumeUnfinished();
+      await rig.tick();
+      await settle();
+      expect(rig.adapter.calls, 5);
+      expect(rig.queue.progress.value.aggregate.scrapeDone, 1);
+    });
+
+    test('手动停：关开关后泵不取新任务，重开后继续', () async {
+      var calls = 0;
+      final rig = Rig(
+        handler: (_) async {
+          calls++;
+          if (calls == 1) throw StateError('站挂了');
+          return metaOk;
+        },
+        pages: {
+          'pan115|root': {
+            1: (files: [file('v1', 'IPX-002.mp4')], hasMore: false),
+          },
+        },
+      );
+      rig.queue.onLoggedInProviders({'pan115'});
+      await settle();
+      expect(rig.adapter.calls, 1); // 首跑抛错，退避 10ms 待跑
+      rig.queue.reloadSettings(
+        serviceWithAutoScrape(rig, enabled: false),
+      );
+      await rig.tick(); // 假时钟过了退避点，但泵被开关挡住
+      await settle();
+      expect(rig.adapter.calls, 1);
+      rig.queue.reloadSettings(
+        serviceWithAutoScrape(rig, enabled: true),
+      );
+      await rig.tick();
+      await settle();
+      expect(rig.adapter.calls, 2);
+      expect(rig.queue.progress.value.aggregate.scrapeDone, 1);
+    });
+
+    test('看门狗：永不返回的刮削到时按抛错退避，耗尽后可续跑', () async {
+      final rig = Rig(
+        handler: (_) => Completer<PanScrapedMeta?>().future,
+        pages: {
+          'pan115|root': {
+            1: (files: [file('v1', 'IPX-003.mp4')], hasMore: false),
+          },
+        },
+        jobTimeout: const Duration(milliseconds: 30),
+        // 站锁也要放行：首跑悬住占着站锁，重试不等死才调得到适配器。
+        lockWaitTimeout: const Duration(milliseconds: 50),
+      );
+      rig.queue.onLoggedInProviders({'pan115'});
+      // 每轮：tick 推进假时钟到退避点，再等真 150ms 让看门狗
+      // （30ms）与锁超时（50ms）都到时。
+      for (var i = 0; i < 6; i++) {
+        await rig.tick();
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
+      await settle();
+      // 4 次超时耗尽 → 掉队（总数缩回 0）；看门狗没让槽永久占住。
+      expect(rig.adapter.calls, 4);
+      expect(rig.queue.progress.value.aggregate.scrapeTotal, 0);
+      // 续跑能起新轮（槽已释放、不是死锁）。
+      final listerBefore = rig.listerCalls.length;
+      rig.queue.resumeUnfinished();
+      await rig.tick();
+      expect(rig.listerCalls.length, greaterThan(listerBefore));
     });
   });
 }

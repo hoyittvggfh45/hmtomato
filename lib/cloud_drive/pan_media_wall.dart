@@ -5,7 +5,7 @@
 /// 队列、缓存写逻辑、广告处置、网盘接口一律不在本文件。
 ///
 /// 分组口径与页面文件夹视图同一套：分类判定复用
-/// [panClassify]（12 类定稿），识别结果由记录的稳定钥
+/// [panClassify]（13 类定稿），识别结果由记录的稳定钥
 /// 匙（identityKey）＋meta 重建（film 型把年份/季号从钥
 /// 匙拆回，电视剧判定不丢）；记录另存原始文件名
 /// （fileName），只供点卡直达种条目，不参与分类判定。
@@ -27,7 +27,7 @@ import 'pan_scrape_identify.dart';
 import 'pan_scrape_models.dart';
 
 /// 正记录但分类判不出的组 id（与负记录的「未识别」分开：
-/// 这组是刮到了、只是归不进 12 类）。
+/// 这组是刮到了、只是归不进 13 类）。
 const panMediaWallOtherGroupId = '__other';
 const panMediaWallOtherGroupLabel = '其他';
 
@@ -49,6 +49,7 @@ class PanMediaWallEntry {
     required this.isFolder,
     this.meta,
     this.fileName = '',
+    this.note = '',
   });
 
   /// 缓存条目键（网盘id|条目id），强刮与处置匹配认它。
@@ -91,6 +92,11 @@ class PanMediaWallEntry {
   /// 原始文件名（刮削记录带出）：点卡直达时给引擎种条目
   /// 用；老记录为空串，点卡时如实提示、不硬跳。
   final String fileName;
+
+  /// 未刮到的原因（负记录的 reason，2026-12-10 女优名识别
+  /// 追加）：未识别卡面的副标题直接给它，不再只丢一个
+  /// 「未识别」；正记录为空串。
+  final String note;
 }
 
 /// 一组横滑（分类组）。
@@ -277,6 +283,17 @@ PanScrapeIdentity panIdentityFromStableKey(
       cid: cid,
     );
   }
+  if (identityKey.startsWith('actress:')) {
+    // 女优名钥匙本身已把分型钉死：直接构造，不再喂回识别
+    // 器——裸人名喂回识别器会再走一次裸人名判定，钥匙里
+    // 的折叠形与原名未必一致，分型可能串到 film。
+    final name = identityKey.substring(8);
+    return PanScrapeIdentity(
+      kind: PanScrapeKind.actress,
+      rawName: meta?.title ?? name,
+      actressName: name,
+    );
+  }
   if (identityKey.startsWith('film:')) {
     final parts = identityKey.substring(5).split('|');
     final name = parts.first;
@@ -309,6 +326,10 @@ String panWallFallbackTitle(String identityKey) {
     final value = identityKey.substring(4);
     if (value.isNotEmpty) return value;
   }
+  if (identityKey.startsWith('actress:')) {
+    final value = identityKey.substring(8);
+    if (value.isNotEmpty) return value;
+  }
   if (identityKey.startsWith('film:')) {
     final name = identityKey.substring(5).split('|').first;
     if (name.isNotEmpty) return name;
@@ -332,7 +353,7 @@ String _yearOf(PanScrapedMeta meta) {
 /// - 其余记录按 identityKey 去重（同作品多文件只留落缓
 ///   存最新的一条，播放/强刮走那条），钥匙为空按条目键
 ///   各自成条；
-/// - 正记录按 panClassify 分组（组序照 12 类定稿序），
+/// - 正记录按 panClassify 分组（组序照 13 类定稿序），
 ///   判未识别的正记录落「其他」组；负记录进未识别组；
 /// - hero／最近更新按 atMs 倒序；组内同一口径倒序。
 PanMediaWallData buildPanMediaWall({
@@ -371,6 +392,7 @@ PanMediaWallData buildPanMediaWall({
       isFolder: itemId.startsWith('folder:'),
       meta: meta,
       fileName: record.fileName,
+      note: record.reason,
     );
   }
 
@@ -485,7 +507,7 @@ PanMediaWallData buildPanMediaWall({
   );
 }
 
-/// 墙内分类名（「其他」组走本组文案，其余走 12 类定稿名）。
+/// 墙内分类名（「其他」组走本组文案，其余走 13 类定稿名）。
 String panWallCategoryLabel(String categoryId) =>
     categoryId == panMediaWallOtherGroupId
     ? panMediaWallOtherGroupLabel
@@ -494,7 +516,9 @@ String panWallCategoryLabel(String categoryId) =>
 /// 卡下副题（与文件夹视图同一口径：年份 · 首位女优 · 评分）。
 String? panWallSubtitle(PanMediaWallEntry entry) {
   final meta = entry.meta;
-  if (meta == null) return null;
+  // 未识别卡面：副标题直接给原因（2026-12-10 女优名识别
+  // 追加）——认不出的不再只丢一个「未识别」，原因写在卡上。
+  if (meta == null) return entry.note.isNotEmpty ? entry.note : null;
   final parts = <String>[
     if (entry.year.isNotEmpty) entry.year,
     if (meta.actresses.isNotEmpty) meta.actresses.first,

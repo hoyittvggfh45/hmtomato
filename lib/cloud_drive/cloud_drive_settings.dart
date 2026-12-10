@@ -58,6 +58,15 @@ class CloudDriveSettings {
     }();
   }
 
+  /// 单测复位：清掉进程级缓存的设置单例与加载 future。与
+  /// CloudDriveFactory.resetForTest 同款口径——跨用例复用在早先
+  /// 用例 FakeAsync 区里完成的 future 时，后续用例 await 它可能
+  /// 永远不醒。
+  static void resetForTest() {
+    _instance = null;
+    _loading = null;
+  }
+
   /// 同步读（引擎的 `showSuspectedAds` 回调）：未加载完时按缺省
   /// false（隐藏疑似广告，与魔蚁缺省一致）。
   static bool get showSuspectedAdVideosNow =>

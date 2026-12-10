@@ -292,7 +292,7 @@ abstract final class PanScrapeDefaults {
     'mdtv',
   };
 
-  /// 默认勾选分类：定稿 12 类全开（用户可在设置里关）。
+  /// 默认勾选分类：定稿 13 类全开（用户可在设置里关）。
   static const Set<String> defaultEnabledCategories = {
     'movie',
     'tv',
@@ -305,6 +305,7 @@ abstract final class PanScrapeDefaults {
     'domestic_adult',
     'western',
     'amateur',
+    'actress',
     'unidentified',
   };
 

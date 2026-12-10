@@ -36,13 +36,17 @@ Future<String?> showMagnetImportDialog({
 
 /// 生产拉取：读本机保存的机器人 key 直调 Bot API，只拉取
 /// 不提交。没保存 key 抛 [StateError]（'no-token'），弹层
-/// 据此提示去 115 离线任务页保存 key。
+/// 据此提示去设置里保存 key。短轮询（timeout 0，毫秒级回
+/// 来）：不占长连接，卡片轮询在跑时也不至于两路长轮询撞 409；
+/// 409 到时生产拉取抛 [TgBotConflictException]，弹层按原样
+/// 报原因（文案已讲清是别处在轮询或挂了 webhook）。
 Future<List<String>> _defaultFetchTgBotMagnets() async {
   final prefs = await SharedPreferences.getInstance();
   final token = TgBotTokenStore(CloudCredentialStore(prefs)).loadToken();
   if (token == null) throw StateError('no-token');
   return fetchTgBotMagnetLinks(
     fetchUpdates: TgBotMagnetPoller.productionFetch(http.Client(), token),
+    timeoutSeconds: 0,
   );
 }
 
@@ -134,7 +138,7 @@ class _MagnetImportDialogState extends State<_MagnetImportDialog> {
       setState(() {
         _fetching = false;
         _status = e is StateError && e.message == 'no-token'
-            ? '还没保存机器人 key：先去 115 离线任务页保存 TG 机器人 key'
+            ? '还没保存机器人 key：先去设置 → 数据 → 云服务（网盘登录）里保存 TG 机器人 key'
             : '拉取失败：${e.toString().replaceFirst('Exception: ', '')}';
       });
     }

@@ -26,6 +26,10 @@ import 'log_viewer_page.dart';
 /// Deliberately short. Three things matter here — is it running, what address
 /// do I paste elsewhere, and let me check that address actually answers. The
 /// endpoint list is a reference, so it stays collapsed until asked for.
+///
+/// 2026-12-10 设置合并（1281）：「网络」与「服务」合为「网络与
+/// 服务」一页，本体抽成 [ApiServiceBody]（不带壳、可拼进合并
+/// 页），[ApiServicePage] 只剩薄壳，老入口与单测照旧。
 class ApiServicePage extends StatefulWidget {
   const ApiServicePage({super.key});
 
@@ -34,6 +38,28 @@ class ApiServicePage extends StatefulWidget {
 }
 
 class _ApiServicePageState extends State<ApiServicePage> {
+  @override
+  Widget build(BuildContext context) {
+    return SettingsScaffold(
+      title: '本地接口',
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: const [ApiServiceBody()],
+      ),
+    );
+  }
+}
+
+/// 本地接口服务本体（无壳）：状态＋地址＋本地代理＋容灾＋接口
+/// 列表，供 [ApiServicePage] 与合并页 [NetworkServicePage] 共用。
+class ApiServiceBody extends StatefulWidget {
+  const ApiServiceBody({super.key});
+
+  @override
+  State<ApiServiceBody> createState() => _ApiServiceBodyState();
+}
+
+class _ApiServiceBodyState extends State<ApiServiceBody> {
   String _status = '';
   bool _checking = false;
   bool _switching = false;
@@ -392,13 +418,11 @@ class _ApiServicePageState extends State<ApiServicePage> {
       ('正文', '/api/v1/chapters/{item_id}', '章节正文与插图'),
     ];
 
-    return SettingsScaffold(
-      title: '本地接口',
-      body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-        children: [
-          // 状态：一行说完「跑没跑 + 几个设备 + 要不要再测一次」。
-          Padding(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // 状态：一行说完「跑没跑 + 几个设备 + 要不要再测一次」。
+        Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
             child: Row(
               children: [
@@ -809,7 +833,6 @@ class _ApiServicePageState extends State<ApiServicePage> {
             ),
           ),
         ],
-      ),
     );
   }
 

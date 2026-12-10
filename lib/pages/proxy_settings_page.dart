@@ -16,6 +16,10 @@ import '../widgets/series_detail/moyi_detail_theme.dart';
 /// 出口优先级（写死、界面明示）：手动设置 ＞ 系统代理 ＞ 直连。
 /// 自动层只负责挑节点写进手动设置，不改裁决；用户在手动卡片改了
 /// 别的代理后，自动让路、不覆盖。
+///
+/// 2026-12-10 设置合并（1281）：「网络」与「服务」合为「网络与
+/// 服务」一页，本体抽成 [ProxySettingsBody]（不带壳、可拼进合
+/// 并页），[ProxySettingsPage] 只剩薄壳，老入口与单测照旧。
 class ProxySettingsPage extends StatefulWidget {
   const ProxySettingsPage({super.key});
 
@@ -24,6 +28,28 @@ class ProxySettingsPage extends StatefulWidget {
 }
 
 class _ProxySettingsPageState extends State<ProxySettingsPage> {
+  @override
+  Widget build(BuildContext context) {
+    return SettingsScaffold(
+      title: '内置代理',
+      body: ListView(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        children: const [ProxySettingsBody()],
+      ),
+    );
+  }
+}
+
+/// 内置代理设置本体（无壳）：卡片列，供 [ProxySettingsPage] 与
+/// 合并页 [NetworkServicePage] 共用。
+class ProxySettingsBody extends StatefulWidget {
+  const ProxySettingsBody({super.key});
+
+  @override
+  State<ProxySettingsBody> createState() => _ProxySettingsBodyState();
+}
+
+class _ProxySettingsBodyState extends State<ProxySettingsBody> {
   final _store = ProxySettingsStore.instance;
   final _auto = ProxyAutoService.instance;
   late final TextEditingController _hostController;
@@ -135,30 +161,27 @@ class _ProxySettingsPageState extends State<ProxySettingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    return SettingsScaffold(
-      title: '内置代理',
-      body: ListenableBuilder(
-        listenable: Listenable.merge([_store, _auto]),
-        builder: (context, _) {
-          final settings = _settings;
-          return ListView(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            children: [
-              _statusCard(settings),
-              const SizedBox(height: 16),
-              _autoCard(),
-              const SizedBox(height: 16),
-              _tierCard(settings),
-              const SizedBox(height: 16),
-              _manualCard(settings),
-              const SizedBox(height: 16),
-              _fallbackCard(settings),
-              const SizedBox(height: 16),
-              _notesCard(settings),
-            ],
-          );
-        },
-      ),
+    return ListenableBuilder(
+      listenable: Listenable.merge([_store, _auto]),
+      builder: (context, _) {
+        final settings = _settings;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _statusCard(settings),
+            const SizedBox(height: 16),
+            _autoCard(),
+            const SizedBox(height: 16),
+            _tierCard(settings),
+            const SizedBox(height: 16),
+            _manualCard(settings),
+            const SizedBox(height: 16),
+            _fallbackCard(settings),
+            const SizedBox(height: 16),
+            _notesCard(settings),
+          ],
+        );
+      },
     );
   }
 

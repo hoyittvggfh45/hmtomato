@@ -721,7 +721,8 @@ String panSiteGroupLabel(String groupId) {
   return groupId;
 }
 
-/// 分型 → 组别（兼属标注用）。
+/// 分型 → 组别（兼属标注用）。女优名型不走站点链（服务层
+/// 先跑女优名匹配），这里只为穷举——按语义归「演员资料」组。
 String _groupOfKind(PanScrapeKind kind, PanScrapeSiteSpec spec) =>
     switch (kind) {
       PanScrapeKind.coded => 'coded',
@@ -729,6 +730,7 @@ String _groupOfKind(PanScrapeKind kind, PanScrapeSiteSpec spec) =>
       PanScrapeKind.fc2 => 'fc2',
       PanScrapeKind.cid => 'cid',
       PanScrapeKind.domestic => 'domestic',
+      PanScrapeKind.actress => 'avatar',
       PanScrapeKind.film => spec.id == 'tmdb' ? 'film_tmdb' : 'film_cn',
     };
 

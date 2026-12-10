@@ -20,11 +20,17 @@ class PanScrapeCacheRecord {
     this.fileName = '',
     this.folderId = '',
     this.folderPath = '',
+    this.reason = '',
   });
 
   final int atMs;
   final String identityKey;
   final PanScrapedMeta? meta;
+
+  /// 未刮到的原因（2026-12-10 女优名识别追加：认不出的
+  /// 不再只丢进未识别——原因写进记录，墙上未识别卡面直
+  /// 接给原因。正记录为空串；老记录没有这个字段、读回为空）。
+  final String reason;
 
   /// 原始文件名（2026-11-30 镜像批件①）：海报墙点卡直达
   /// 靠它给引擎种条目（引擎详情/播放只认文件名重建的条
@@ -59,6 +65,7 @@ class PanScrapeCacheRecord {
         fileName: fileName,
         folderId: folderId,
         folderPath: folderPath,
+        reason: reason,
       );
 
   PanScrapeCacheRecord withLocation(String folderId, String folderPath) =>
@@ -70,6 +77,7 @@ class PanScrapeCacheRecord {
         fileName: fileName,
         folderId: folderId,
         folderPath: folderPath,
+        reason: reason,
       );
 
   Map<String, dynamic> toJson() => {
@@ -80,6 +88,7 @@ class PanScrapeCacheRecord {
     if (fileName.isNotEmpty) 'fn': fileName,
     if (folderId.isNotEmpty) 'fid': folderId,
     if (folderPath.isNotEmpty) 'fpath': folderPath,
+    if (reason.isNotEmpty) 'rsn': reason,
   };
 
   factory PanScrapeCacheRecord.fromJson(Map<String, dynamic> json) {
@@ -94,6 +103,7 @@ class PanScrapeCacheRecord {
       fileName: json['fn']?.toString() ?? '',
       folderId: json['fid']?.toString() ?? '',
       folderPath: json['fpath']?.toString() ?? '',
+      reason: json['rsn']?.toString() ?? '',
     );
   }
 }
@@ -108,12 +118,15 @@ abstract class PanScrapeCache {
   Future<Map<String, PanScrapeCacheRecord>> allRecords();
 
   /// 写一条记录。[fileName] 是原始文件名（海报墙直达种子
-  /// 用）；为空时保留旧记录已有的文件名，不冲掉。
+  /// 用）；为空时保留旧记录已有的文件名，不冲掉。[reason]
+  /// 是没刮到的原因（只负记录有意义，正记录为空；重刮写
+  /// 正记录时原因清掉、写负记录时按新原因覆盖）。
   Future<void> put(
     String itemKey,
     String identityKey,
     PanScrapedMeta? meta, {
     String fileName = '',
+    String reason = '',
   });
 
   /// 给条目打归档标记（记录不存在时不动）。同一条目重复
@@ -233,6 +246,7 @@ class PanScrapePrefsCache implements PanScrapeCache {
     String identityKey,
     PanScrapedMeta? meta, {
     String fileName = '',
+    String reason = '',
   }) async {
     await _ensureLoaded();
     final previous = _items![itemKey];
@@ -255,6 +269,15 @@ class PanScrapePrefsCache implements PanScrapeCache {
       folderPath: previous != null && previous.identityKey == identityKey
           ? previous.folderPath
           : '',
+      // 原因同口径：正记录清掉；负记录用新原因，没给新原因
+      // 且钥匙没变时保留旧原因（调用方没算原因不等于没原因）。
+      reason: meta != null
+          ? ''
+          : (reason.isNotEmpty
+                ? reason
+                : (previous != null && previous.identityKey == identityKey
+                      ? previous.reason
+                      : '')),
     );
     if (identityKey.isNotEmpty) _identityIndex![identityKey] = itemKey;
     // maxEntries <= 0 means unlimited (user ruling 2026-12-04):
@@ -335,6 +358,7 @@ class PanScrapeMemoryCache implements PanScrapeCache {
     String identityKey,
     PanScrapedMeta? meta, {
     String fileName = '',
+    String reason = '',
   }) async {
     final previous = _items[itemKey];
     _items[itemKey] = PanScrapeCacheRecord(
@@ -352,6 +376,15 @@ class PanScrapeMemoryCache implements PanScrapeCache {
       folderPath: previous != null && previous.identityKey == identityKey
           ? previous.folderPath
           : '',
+      // 原因同口径：正记录清掉；负记录用新原因，没给新原因
+      // 且钥匙没变时保留旧原因。
+      reason: meta != null
+          ? ''
+          : (reason.isNotEmpty
+                ? reason
+                : (previous != null && previous.identityKey == identityKey
+                      ? previous.reason
+                      : '')),
     );
     if (identityKey.isNotEmpty) _identityIndex[identityKey] = itemKey;
   }

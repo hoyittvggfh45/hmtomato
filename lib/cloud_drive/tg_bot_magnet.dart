@@ -17,6 +17,11 @@
 ///   到用户私聊别人的消息——这是 Bot API 的既有限制。
 /// - 轮询只在开关开着且 key 已保存且 115 已登录时跑；
 ///   未登录 115 时只收不交（任务记为失败并写明原因）。
+/// - 409 冲突（同一 Token 在别处轮询或挂了 webhook）：
+///   轮询前先查 getWebhookInfo，挂了就不起轮询；409 到
+///   时停轮询、不重试，卡片把开关翻关写回偏好；收件箱
+///   409 后也不再拉；进程内只留一个 getUpdates 长轮询
+///   （[TgBotMagnetPoller.anyRunning] 守卫）。
 /// - 本文件只做判定与编排、不碰 BuildContext：网络
 ///   （getUpdates）、提交、任务列表都由调用方注入，测试
 ///   注入假件；页面只负责摆状态、弹通知、点已完成任务起播。
@@ -32,6 +37,24 @@ import 'cloud_115_offline.dart';
 import 'cloud_credential_store.dart';
 import 'auto_offline.dart';
 import 'magnet_offline.dart';
+
+/// 409 冲突异常：同一 Bot Token 已在别处轮询 getUpdates
+/// 或挂了 webhook，本机已停止轮询——不是网络问题，重试
+/// 也没用（再轮询只会继续 409）。见
+/// [TgBotMagnetPoller.productionFetch] 与 [_tick] 的处理：
+/// 轮询前先查 webhook，409 到时停轮询、不死循环重试，
+/// 卡片收到 onConflict 后把开关翻关并写回偏好。
+class TgBotConflictException implements Exception {
+  const TgBotConflictException([
+    this.message =
+        '同一 Bot Token 已在别处轮询或挂了 webhook，本机已停止轮询',
+  ]);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
 
 /// Bot Token 形状校验：`数字id:35 位左右字符`（BotFather
 /// 下发格式）。只做形状检查，不联网校验——联网校验由首
@@ -162,13 +185,16 @@ Uri tgBotGetUpdatesUrl(
 /// 出现顺序去重返回。不传 offset（不确认消息），不碰 115、
 /// 不写指纹表——115 轮询器（[TgBotMagnetPoller]）的 offset
 /// 与提交流程完全不受影响。拉取失败直接抛错，由调用方报。
+/// [timeoutSeconds] 默认 25（long polling）；弹层手动拉取
+/// 传 0（短轮询，毫秒级回来，不占长连接、不与卡片轮询撞）。
 Future<List<String>> fetchTgBotMagnetLinks({
   required TgBotFetchUpdates fetchUpdates,
   int? offset,
+  int timeoutSeconds = 25,
 }) async {
   final body = await fetchUpdates(
     offset: offset,
-    timeoutSeconds: 25,
+    timeoutSeconds: timeoutSeconds,
   );
   final links = <String>[];
   for (final update in tgBotUpdatesOf(body)) {
@@ -217,6 +243,10 @@ class TgBotMagnetInbox {
   Timer? _timer;
   bool _refreshing = false;
 
+  /// 409 后已停拉：同一 Token 在别处轮询或挂了 webhook，
+  /// 后续 refresh 不再打网络（否则每 30 分钟撞一次 409）。
+  bool _conflict = false;
+
   /// 已缓存的磁力（拉取顺序，新在后）。
   List<String> get links => List.unmodifiable(_links);
 
@@ -224,11 +254,19 @@ class TgBotMagnetInbox {
 
   String? get lastError => _lastError;
 
+  /// 是否因 409 冲突停拉。
+  bool get hasConflict => _conflict;
+
   /// 拉一次：返回本次新进缓存的条数。无 key 时返回 0 且
   /// 不报错（后台静默）；[fetchUpdates] 为空走生产实现
   /// （读本机保存的 key 直调 Bot API）。
   Future<int> refresh({TgBotFetchUpdates? fetchUpdates}) async {
     if (_refreshing) return 0;
+    // 409 后已停：不再打网络，等用户处理完冲突再说。
+    if (_conflict) return 0;
+    // 卡片轮询在跑：进程内只留一个 getUpdates 消费者，
+    // 收件箱这轮跳过（否则两路长轮询撞 409）。
+    if (TgBotMagnetPoller.anyRunning) return 0;
     _refreshing = true;
     try {
       final fetch = fetchUpdates ?? await _productionFetch();
@@ -244,6 +282,10 @@ class TgBotMagnetInbox {
       _lastFetchedAt = DateTime.now();
       _lastError = null;
       return added;
+    } on TgBotConflictException catch (e) {
+      _conflict = true;
+      _lastError = e.message;
+      return 0;
     } catch (e) {
       _lastError = e.toString();
       return 0;
@@ -281,7 +323,7 @@ class TgBotMagnetInbox {
     }
   }
 
-  /// 测试用：清缓存、停定时器、清错误与时间。
+  /// 测试用：清缓存、停定时器、清错误与时间、清 409 标志。
   void resetForTest() {
     _timer?.cancel();
     _timer = null;
@@ -289,6 +331,7 @@ class TgBotMagnetInbox {
     _lastFetchedAt = null;
     _lastError = null;
     _refreshing = false;
+    _conflict = false;
   }
 }
 
@@ -352,6 +395,8 @@ class TgBotMagnetPoller {
     required this.listTasks,
     required this.onEvent,
     this.onUpdateText,
+    this.onConflict,
+    this.fetchWebhookUrl,
     Future<bool> Function(String fingerprint)? wasSubmitted,
     Future<void> Function(String fingerprint)? markSubmitted,
     Future<int?> Function()? loadOffset,
@@ -363,6 +408,18 @@ class TgBotMagnetPoller {
        _markSubmitted = markSubmitted,
        _loadOffset = loadOffset,
        _saveOffset = saveOffset;
+
+  /// 进程内正在跑的轮询器个数（卡片与收件箱共用守卫：
+  /// 同一时间只留一个 getUpdates 长轮询，两路撞上必 409）。
+  static int _runningCount = 0;
+
+  /// 是否有轮询器在跑。
+  static bool get anyRunning => _runningCount > 0;
+
+  /// 测试用：清运行计数（用例间不互相干扰）。
+  static void resetForTest() {
+    _runningCount = 0;
+  }
 
   /// 拉一轮 getUpdates（原始响应体）。
   final TgBotFetchUpdates fetchUpdates;
@@ -381,6 +438,16 @@ class TgBotMagnetPoller {
   /// 也可构造后由页面接线（构造器已传时页面不覆盖）；回调抛错
   /// 一律吞掉，不挡轮询、不挡磁力提交。不设时轮询只做 115 提交。
   Future<void> Function(String text)? onUpdateText;
+
+  /// 409／webhook 冲突回调（原因文案）：轮询已停，页面据此把
+  /// 开关翻关、写回偏好并弹提示。可构造时传，也可构造后由页
+  /// 面接线（与 onUpdateText 同款口径）。
+  void Function(String reason)? onConflict;
+
+  /// 轮询前查 webhook 用（生产走 Bot API getWebhookInfo，
+  /// 见 [getWebhookUrl]；测试注入假件；为空不查——只靠
+  /// 409 兜底）。
+  final Future<String> Function()? fetchWebhookUrl;
 
   final Future<bool> Function(String fingerprint)? _wasSubmitted;
   final Future<void> Function(String fingerprint)? _markSubmitted;
@@ -406,6 +473,13 @@ class TgBotMagnetPoller {
   String? _lastError;
   DateTime? _lastPollAt;
 
+  /// 是否因 409 冲突停过轮询。
+  bool _conflict = false;
+
+  /// stop() 后 start() 的在途 webhook 检查要作废（用户在检查
+  /// 的几百毫秒里关了开关时，不许检查完又把定时器起起来）。
+  bool _stopRequested = false;
+
   /// 已收到的全部任务（新在前）。
   List<TgMagnetJob> get jobs => List.unmodifiable(_jobs);
 
@@ -416,8 +490,13 @@ class TgBotMagnetPoller {
 
   DateTime? get lastPollAt => _lastPollAt;
 
+  /// 是否因 409 冲突停过轮询。
+  bool get hasConflict => _conflict;
+
   /// 生产拉取函数：http 直调 Bot API（key 只放 URL path，
-  /// 不记日志、不进 query 以外的任何地方）。
+  /// 不记日志、不进 query 以外的任何地方）。409 单独抛
+  /// [TgBotConflictException]（同一 Token 在别处轮询或挂了
+  /// webhook，重试也没用）；401/403 是 key 无效。
   static TgBotFetchUpdates productionFetch(
     http.Client client,
     String token,
@@ -430,6 +509,9 @@ class TgBotMagnetPoller {
     final response = await client
         .get(url)
         .timeout(const Duration(seconds: 35));
+    if (response.statusCode == 409) {
+      throw const TgBotConflictException();
+    }
     if (response.statusCode == 401 || response.statusCode == 403) {
       throw Exception('TG 机器人 key 无效（Bot API 返回 ${response.statusCode}）');
     }
@@ -439,18 +521,63 @@ class TgBotMagnetPoller {
     return response.body;
   };
 
-  /// 启动轮询（已在跑时不重复起）；先立刻跑一轮再按间隔跑。
+  /// getWebhookInfo：返回已设的 webhook 地址（没挂回 ''；
+  /// 查不到/失败回 ''，由 409 兜底，不挡轮询）。
+  static Future<String> getWebhookUrl(
+    http.Client client,
+    String token,
+  ) async {
+    final url = Uri.parse(
+      'https://api.telegram.org/bot${token.trim()}/getWebhookInfo',
+    );
+    try {
+      final response = await client
+          .get(url)
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200) return '';
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map) {
+        final result = decoded['result'];
+        if (result is Map) return (result['url'] ?? '').toString();
+      }
+    } catch (_) {
+      // 查不到就当没挂：轮询照常起，真冲突时 409 兜底。
+    }
+    return '';
+  }
+
+  /// 启动轮询（已在跑时不重复起）；先查 webhook 再起定时器、
+  /// 立刻跑一轮再按间隔跑。webhook 已挂时不起轮询、不拉取，
+  /// 经 onConflict 告诉页面（否则每轮都撞 409）。
   Future<void> start() async {
     if (_timer != null) return;
+    _stopRequested = false;
     _offset ??= await _loadPersistedOffset();
+    String webhook = '';
+    try {
+      webhook = await fetchWebhookUrl?.call() ?? '';
+    } catch (_) {
+      // webhook 查失败当没挂处理：轮询照常起，真冲突时 409 兜底。
+      webhook = '';
+    }
+    if (_stopRequested) return;
+    if (webhook.isNotEmpty) {
+      _lastError = '该 Bot Token 已挂 webhook（$webhook），本机不轮询；要轮询先去 @BotFather 删 webhook';
+      onConflict?.call(_lastError!);
+      return;
+    }
     _timer = Timer.periodic(pollInterval, (_) => unawaited(_tick()));
+    _runningCount++;
     await _tick();
   }
 
   /// 停轮询（在飞的一轮跑完即停，不取消已提交的任务）。
   void stop() {
+    _stopRequested = true;
+    if (_timer == null) return;
     _timer?.cancel();
     _timer = null;
+    if (_runningCount > 0) _runningCount--;
   }
 
   Future<int?> _loadPersistedOffset() async {
@@ -475,6 +602,14 @@ class TgBotMagnetPoller {
     _inFlight = true;
     try {
       await pollOnce();
+    } on TgBotConflictException catch (e) {
+      // 409：同一 Token 在别处轮询或挂了 webhook——停轮询、
+      // 不死循环重试；卡片收到 onConflict 后把开关翻关并
+      // 写回偏好，下次进页不再自动续跑（否则每 30 秒撞一次）。
+      _conflict = true;
+      _lastError = e.message;
+      stop();
+      onConflict?.call(e.message);
     } catch (e) {
       _lastError = e is Exception
           ? e.toString().replaceFirst('Exception: ', '')

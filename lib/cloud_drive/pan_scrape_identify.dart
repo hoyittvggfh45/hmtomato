@@ -12,6 +12,7 @@ library;
 import '../actress/actress_models.dart';
 import 'cloud_cover_scrape.dart';
 import 'cloud_filename.dart';
+import 'pan_scrape_actress.dart';
 
 /// 刮削分型（决定走哪条站点链）。
 enum PanScrapeKind {
@@ -33,6 +34,11 @@ enum PanScrapeKind {
 
   /// 国产（麻豆系等国产前缀/标记）。
   domestic,
+
+  /// 裸女优名（文件夹名就是人名，如 麻美ゆま／桜空もも／
+  /// Asami Yuma：无番号无片名特征——先走女优名匹配（演员
+  /// 库→JavDB），匹配不上再当片名走影视链，见服务层）。
+  actress,
 }
 
 /// 识别结果：分型 + 该型的刮削钥匙 + 影视解析（film 型用）。
@@ -43,6 +49,7 @@ class PanScrapeIdentity {
     this.code,
     this.cid,
     this.parsed,
+    this.actressName,
   });
 
   final PanScrapeKind kind;
@@ -60,7 +67,14 @@ class PanScrapeIdentity {
   /// 普通影视的文件名解析（film 型；其余型为 null）。
   final ParsedCloudFileName? parsed;
 
-  /// 链键（对 PanScrapeSettings.chains 的键）。
+  /// 裸女优名（actress 型；剥噪声与编号后缀后的人名，匹配
+  /// 与稳定钥匙都用它）。
+
+  final String? actressName;
+
+  /// 链键（对 PanScrapeSettings.chains 的键；actress 型不走
+  /// 站点链——服务层先跑女优名匹配，匹配不上才转 film 链，
+  /// 故本键只作标记，不对应 settings 里的链）。
   String get chainKey => switch (kind) {
     PanScrapeKind.film => 'film',
     PanScrapeKind.coded => 'coded',
@@ -68,19 +82,28 @@ class PanScrapeIdentity {
     PanScrapeKind.fc2 => 'fc2',
     PanScrapeKind.cid => 'cid',
     PanScrapeKind.domestic => 'domestic',
+    PanScrapeKind.actress => 'actress',
   };
 
   /// 缓存/去重用的稳定钥匙：番号型用番号、cid 用 cid、
-  /// film 用归一剧名+年份+季。
-  String get stableKey => switch (kind) {
-    PanScrapeKind.coded ||
-    PanScrapeKind.uncensored ||
-    PanScrapeKind.fc2 => 'code:${code ?? ''}',
-    PanScrapeKind.cid => 'cid:${cid ?? ''}',
-    PanScrapeKind.domestic => 'code:${code ?? ''}',
-    PanScrapeKind.film =>
-      'film:${parsed?.normalizedKey ?? ''}|${parsed?.year ?? ''}|${parsed?.season ?? ''}',
-  };
+  /// film 用归一剧名+年份+季、actress 用剥后人名折叠键。
+  String get stableKey {
+    switch (kind) {
+      case PanScrapeKind.coded:
+      case PanScrapeKind.uncensored:
+      case PanScrapeKind.fc2:
+        return 'code:${code ?? ''}';
+      case PanScrapeKind.cid:
+        return 'cid:${cid ?? ''}';
+      case PanScrapeKind.domestic:
+        return 'code:${code ?? ''}';
+      case PanScrapeKind.actress:
+        final keys = panActressNameKeys(actressName ?? rawName);
+        return 'actress:${keys.isEmpty ? '' : keys.first}';
+      case PanScrapeKind.film:
+        return 'film:${parsed?.normalizedKey ?? ''}|${parsed?.year ?? ''}|${parsed?.season ?? ''}';
+    }
+  }
 }
 
 /// 无码厂牌前缀（调查 §1.1/§3.2：AVSOX 无码专站覆盖的厂牌
@@ -323,11 +346,25 @@ PanScrapeIdentity panIdentify(String rawName) {
     );
   }
 
-  // 4) 普通影视：文件名解析（剧名/季集/年份）。
+  // 4) 裸女优名：无番号无 cid、不是国产，也不是带年份／季集
+  // 的影视——先认人名（演员库→JavDB），认不出服务层再当片
+  // 名走影视链。文件夹名是人名的报障（2026-12-10）就卡在
+  // 这里：以前没有这一型，人名直接掉进下面的 film。
+  final parsed = parseCloudFileName(rawName);
+  if (panLooksLikeBarePersonName(stripped, parsed)) {
+    return PanScrapeIdentity(
+      kind: PanScrapeKind.actress,
+      rawName: rawName,
+      parsed: parsed,
+      actressName: panStripActressName(rawName),
+    );
+  }
+
+  // 5) 普通影视：文件名解析（剧名/季集/年份）。
   return PanScrapeIdentity(
     kind: PanScrapeKind.film,
     rawName: rawName,
-    parsed: parseCloudFileName(rawName),
+    parsed: parsed,
   );
 }
 

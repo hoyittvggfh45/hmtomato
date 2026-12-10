@@ -25,6 +25,17 @@ class CloudDriveFactory {
   static Future<CloudCredentialStore>? _storeFuture;
   static Future<CloudDriveEngine>? _engineFuture;
 
+  /// 单测复位：清掉进程级缓存的凭证存储／引擎 future。与
+  /// SharedPreferences.setMockInitialValues 的每用例重置对齐；
+  /// 跨用例复用在早先用例 FakeAsync 区里完成的 future 时，后续
+  /// 用例里 await 它的续跑可能落进已销毁的区而永远不醒（登入页
+  /// 一直 loading，TG 卡片用例即因此挂）。与
+  /// ProxySettingsStore.resetForTest 同款口径。
+  static void resetForTest() {
+    _storeFuture = null;
+    _engineFuture = null;
+  }
+
   /// 凭证存储单例（登录中心、站点注册、引擎共用同一份）。
   static Future<CloudCredentialStore> credentialStore() {
     return _storeFuture ??= () async {

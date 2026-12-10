@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/actress/magnet_import_dialog.dart';
+import 'package:fqapp/cloud_drive/cloud_115_offline.dart';
 import 'package:fqapp/cloud_drive/tg_bot_magnet.dart';
 
 const _h1 = '0123456789ABCDEF0123456789ABCDEF01234567';
@@ -22,10 +23,12 @@ String _body(List<Map<String, Object>> msgs) => jsonEncode({
 void main() {
   setUp(() {
     TgBotMagnetInbox.instance.resetForTest();
+    TgBotMagnetPoller.resetForTest();
   });
 
   tearDown(() {
     TgBotMagnetInbox.instance.resetForTest();
+    TgBotMagnetPoller.resetForTest();
   });
 
   group('fetchTgBotMagnetLinks 只拉取不提交', () {
@@ -56,6 +59,19 @@ void main() {
         ),
         throwsException,
       );
+    });
+
+    test('timeoutSeconds 透传：弹层手动拉取传 0（短轮询）', () async {
+      var seenTimeout = -1;
+      final links = await fetchTgBotMagnetLinks(
+        fetchUpdates: ({int? offset, int? timeoutSeconds}) async {
+          seenTimeout = timeoutSeconds ?? -1;
+          return _body([]);
+        },
+        timeoutSeconds: 0,
+      );
+      expect(seenTimeout, 0);
+      expect(links, isEmpty);
     });
   });
 
@@ -124,6 +140,47 @@ void main() {
       // 再调一次不重复起定时器（缓存仍 1 条，不重复拉）。
       await inbox.startBackgroundRefresh(fetchUpdates: fetch);
       expect(inbox.links, [_m1]);
+    });
+
+    test('409 后收件箱停拉：第二次 refresh 不再打网络', () async {
+      final inbox = TgBotMagnetInbox.instance;
+      var calls = 0;
+      Future<String> fail({int? offset, int? timeoutSeconds}) async {
+        calls++;
+        throw const TgBotConflictException();
+      }
+      expect(await inbox.refresh(fetchUpdates: fail), 0);
+      expect(inbox.hasConflict, isTrue);
+      expect(inbox.lastError, contains('已在别处轮询'));
+      expect(await inbox.refresh(fetchUpdates: fail), 0);
+      expect(calls, 1);
+    });
+
+    test('卡片轮询在跑时收件箱跳过拉取（进程内单实例）', () async {
+      final inbox = TgBotMagnetInbox.instance;
+      final poller = TgBotMagnetPoller(
+        fetchUpdates: ({int? offset, int? timeoutSeconds}) async => _body([]),
+        submit: (_) async => const Pan115SubmitResult(ok: true),
+        listTasks: () async => const [],
+        onEvent: (_) {},
+        pollInterval: const Duration(seconds: 30),
+      );
+      await poller.start();
+      try {
+        var calls = 0;
+        expect(
+          await inbox.refresh(
+            fetchUpdates: ({int? offset, int? timeoutSeconds}) async {
+              calls++;
+              return _body([]);
+            },
+          ),
+          0,
+        );
+        expect(calls, 0);
+      } finally {
+        poller.stop();
+      }
     });
   });
 
@@ -211,7 +268,7 @@ void main() {
       expect(find.textContaining('机器人里没有新磁力'), findsOneWidget);
     });
 
-    testWidgets('没保存 key 时提示去 115 离线任务页保存', (tester) async {
+    testWidgets('没保存 key 时提示去设置里保存（登入页云服务）', (tester) async {
       await openDialog(
         tester,
         initial: const [],
@@ -219,7 +276,7 @@ void main() {
       );
       await tester.tap(find.byKey(const ValueKey('nvku-magnet-import-pull')));
       await tester.pumpAndSettle();
-      expect(find.textContaining('先去 115 离线任务页保存'), findsOneWidget);
+      expect(find.textContaining('先去设置'), findsOneWidget);
     });
 
     testWidgets('拉取失败时报原因、不清空已填文本', (tester) async {
