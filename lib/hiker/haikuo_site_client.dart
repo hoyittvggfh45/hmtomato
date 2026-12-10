@@ -560,6 +560,30 @@ String haikuoCatalogUrl(
   return '$base$tail';
 }
 
+/// 是不是规则内 `/#/TAB` 形式的虚拟页导航（青豆 tab 项）：
+/// 点选后跑详情脚本，规则按 `/#/` 后一段分发到对应 tab。
+bool haikuoIsTabRouteUrl(String url) =>
+    url.startsWith('hiker://empty') && url.contains('/#/');
+
+/// `/#/TAB` 点选地址的页码代入（青豆 tab 项地址即此形态）：
+/// `$page{fypage}` / `$page{算式}` 按目标页求值，残留的裸 fypage
+/// 同 haikuoSubstituteTemplate 口径代入。`#noHistory#` 等旗标原样保留，
+/// 规则自取 `MY_URL.split('/#/')[1]` 作 tab 名。
+String haikuoResolveTabUrl(String url, int page) {
+  var out = url.replaceAllMapped(
+    RegExp(r'\$page\{([^}]*)\}'),
+    (m) {
+      var inner = m.group(1)!;
+      inner = haikuoExpandFypage(inner, page);
+      inner = inner.replaceAll(RegExp(r'\bfypage\b'), '$page');
+      return inner;
+    },
+  );
+  out = haikuoExpandFypage(out, page);
+  out = out.replaceAll(RegExp(r'\bfypage\b'), '$page');
+  return out;
+}
+
 /// 搜索页 MY_URL（一期 buildSearchUrl 形态）。
 String haikuoSearchUrl(HaikuoRuleData rule, String keyword, int page) {
   final searchUrl = rule.searchUrl;
@@ -970,10 +994,20 @@ List<DramaSiteItem> haikuoMapCatalogItems(
   for (final raw in rawItems) {
     if (raw is! Map) continue;
     final col = haikuoItemColType(raw);
-    if (!_haikuoCardCols.contains(col)) continue;
     final url = haikuoItemUrl(raw);
     if (url.isEmpty) continue;
-    if (url.startsWith('hiker://empty') && !url.contains('@rule=')) continue;
+    // 图标/卡片行带地址即导航入口（青豆 tab：icon_2 / card_pic_1），
+    // 无地址的纯 UI 行仍不进网格；icon_1_search 是搜索框，不当卡片。
+    final isNavIcon = (col.startsWith('icon_') || col.startsWith('card_pic_')) &&
+        col != 'icon_1_search';
+    if (!_haikuoCardCols.contains(col) && !isNavIcon) continue;
+    // `/#/TAB` 虚拟页导航（青豆 tab 项）可点选进对应 tab，不当
+    // 导航模板丢掉；其余 hiker://empty 无 @rule= 的仍按模板丢弃。
+    if (url.startsWith('hiker://empty') &&
+        !url.contains('@rule=') &&
+        !haikuoIsTabRouteUrl(url)) {
+      continue;
+    }
     if (url.startsWith('toast://')) continue;
     final title = haikuoItemTitle(raw);
     final pic = haikuoItemPic(raw);
@@ -1942,8 +1976,17 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
       _detailCache[seriesId] = detail;
       return detail;
     }
+    // `/#/TAB` 点选路由（青豆）：`hiker://empty…/#/TAB…` 是规则内
+    // 的虚拟页地址，点选后跑详情脚本（erji），规则自取
+    // MY_URL.split('/#/')[1] 作 tab 名分发。$page{fypage} 先按第 1
+    // 页代入；其余 hiker://empty 形态（## 分段模板、无 #/ 段的）
+    // 仍无详情可进。
+    var detailMyUrl = detailUrl;
     if (detailUrl.startsWith('hiker://empty')) {
-      throw StateError('这条内容没有详情页');
+      if (!haikuoIsTabRouteUrl(detailUrl)) {
+        throw StateError('这条内容没有详情页');
+      }
+      detailMyUrl = haikuoResolveTabUrl(detailUrl, 1);
     }
 
     // link 型：直链条目自身即一集；网页条目进页找媒体直链，
@@ -2024,7 +2067,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
     }
     final envelope = await _runScript(
       script: script,
-      myUrl: detailUrl,
+      myUrl: detailMyUrl,
       page: 1,
       cls: '',
       timeoutMs: 45000,

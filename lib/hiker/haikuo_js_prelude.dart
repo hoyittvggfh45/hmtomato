@@ -875,6 +875,18 @@ $.importParam = '';
 // 例外：裸名（uixs/xsb 这类 UI 库）先查本地子页——杏色吧型规则与
 // 现有 fixture 全是裸名写法，官方「相对路径抛异常」不对裸名动刀；
 // 裸名本地没有时沿旧口径远程拉一次（不断老规则的 silent 退路）。
+// relyfile：远程依赖约定变量（聚影√/聚阅√ 的 preRule 模板）：
+// 官方 require 在调用方作用域求值，远端 require.js 往调用方作用域
+// 写 relyfile（本次加载到的依赖地址）；规则随后 `if (relyfile)`
+// 判断是否拿到依赖、再 `initConfig({依赖: relyfile})`。
+// 远端取不到时它从未被赋值，规则读它会抛 `relyfile is not defined`
+// （第四轮聚影√/聚阅√ 即卡在这里）。壳内先给它一个初值 ''：
+// 拿不到依赖时读到 '' 即干净失败（initConfig 拿到空依赖，
+// find_rule 的 require('') 回 {}，不炸、不抛未定义错）；远端脚本
+// 随后给它赋值照常生效。
+// 不用 `var`：var 会建成不可配置属性，子页 `let relyfile` 重声明
+// 会报 SyntaxError；裸赋值只建可配置属性，let 重声明不受影响。
+relyfile = '';
 $.require = function (path, options, v) {
   var p = String(path || '');
   function __hkRequireLocal(name) {
