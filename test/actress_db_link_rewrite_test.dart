@@ -594,16 +594,21 @@ void main() {
     late Directory tempDir;
     late File dbFile;
     late Directory memoryDir;
+    late Directory mirrorDir;
 
     setUp(() {
       tempDir = Directory.systemTemp.createTempSync('host_swap_auto_');
       memoryDir = Directory.systemTemp.createTempSync('host_swap_mem_');
+      mirrorDir = Directory.systemTemp.createTempSync('host_swap_mirror_');
       dbFile = File('${tempDir.path}/lib.db')
         ..writeAsBytesSync(List.filled(64, 7));
       backend = _SwapFakeBackend();
       databaseFactory = buildDatabaseFactory(invokeMethod: backend.invoke);
+      // 镜像目录也注入临时目录：单测绝不碰真机 MYTV 路径，
+      // 各例之间也不靠残留镜像串味。
       LinkSwapMemory.instance = LinkSwapMemory(
         directoryResolver: () async => memoryDir,
+        mirrorDirectoryResolver: () async => mirrorDir,
       );
     });
 
@@ -612,6 +617,7 @@ void main() {
       LinkSwapMemory.instance = LinkSwapMemory();
       if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
       if (memoryDir.existsSync()) memoryDir.deleteSync(recursive: true);
+      if (mirrorDir.existsSync()) mirrorDir.deleteSync(recursive: true);
     });
 
     test('换完记戳记：同一份、没改动的文件不再重复扫/重复换', () async {
@@ -687,6 +693,80 @@ void main() {
       expect(
         await const ActressDbLinkRewriter().fileHasLegacyHost(file.path),
         isFalse,
+      );
+    });
+
+    test('卸载重装模拟：私有记忆被清后，MYTV 镜像把域名接回来并自动补换', () async {
+      const rewriter = ActressDbLinkRewriter();
+      await rewriter.swapWhosLegacyHost(
+        dbPath: dbFile.path,
+        newHostInput: 'v.hersav.me',
+      );
+      // 换完两份记忆都要落盘：私有 JSON ＋ MYTV 镜像。
+      expect(
+        File('${memoryDir.path}/link_swap_memory.json').existsSync(),
+        isTrue,
+      );
+      expect(
+        File('${mirrorDir.path}/.hmtomato_link_swap.json').existsSync(),
+        isTrue,
+      );
+      // 模拟卸载重装：私有目录被清（全新空目录），镜像目录不变。
+      final freshMemoryDir = Directory.systemTemp.createTempSync(
+        'host_swap_mem_fresh_',
+      );
+      addTearDown(() {
+        if (freshMemoryDir.existsSync()) {
+          freshMemoryDir.deleteSync(recursive: true);
+        }
+      });
+      LinkSwapMemory.instance = LinkSwapMemory(
+        directoryResolver: () async => freshMemoryDir,
+        mirrorDirectoryResolver: () async => mirrorDir,
+      );
+      // 私有文件不在，域名必须从镜像接回来（修前这里是 null）。
+      expect(
+        await LinkSwapMemory.instance.defaultNewHost(),
+        'v.hersav.me',
+      );
+      // 模拟「重装后从 MYTV/db 重新挂载一份老库」：库内容回到
+      // 老域名、文件戳记也变了。
+      backend = _SwapFakeBackend();
+      databaseFactory = buildDatabaseFactory(invokeMethod: backend.invoke);
+      dbFile.writeAsStringSync(
+        'x https://v-proxy.imgcaches.cc/v/1.m3u8 y',
+        mode: FileMode.append,
+      );
+      final healed = await rewriter.autoReapplyIfNeeded(dbPath: dbFile.path);
+      expect(healed, isNotNull);
+      expect(healed!.oldHost, kWhosLegacyLinkHost);
+      expect(healed.newHost, 'v.hersav.me');
+      expect(healed.residualRows, 0);
+      expect(
+        backend.value('results', 1, 'url'),
+        'https://v.hersav.me/detail/1',
+      );
+    });
+
+    test('镜像目录不存在：recordSwap 时尽力建出目录并落盘镜像', () async {
+      final missingMirrorDir = Directory(
+        '${tempDir.path}/not_created_yet/MYTV',
+      );
+      expect(missingMirrorDir.existsSync(), isFalse);
+      LinkSwapMemory.instance = LinkSwapMemory(
+        directoryResolver: () async => memoryDir,
+        mirrorDirectoryResolver: () async => missingMirrorDir,
+      );
+      await LinkSwapMemory.instance.recordSwap(
+        dbPath: dbFile.path,
+        oldHost: kWhosLegacyLinkHost,
+        newHost: 'v.hersav.me',
+      );
+      expect(missingMirrorDir.existsSync(), isTrue);
+      expect(
+        File('${missingMirrorDir.path}/.hmtomato_link_swap.json')
+            .existsSync(),
+        isTrue,
       );
     });
   });
