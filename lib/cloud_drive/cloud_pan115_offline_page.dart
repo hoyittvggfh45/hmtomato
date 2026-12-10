@@ -30,16 +30,21 @@ import 'cloud_drive_engine.dart';
 import 'cloud_drive_factory.dart';
 import 'cloud_drive_types.dart';
 import 'cloud_providers.dart';
+import 'magnet_index.dart';
+import 'magnet_index_page.dart';
 import 'magnet_offline.dart';
 import 'tg_bot_magnet.dart';
 import 'tg_bot_router.dart';
 
 typedef Pan115TasksLoader = Future<List<Pan115OfflineTask>> Function();
 typedef Pan115QuotaLoader = Future<({int total, int used})?> Function();
-typedef Pan115FileSearcher =
-    Future<List<CloudDriveFile>> Function(String keyword);
-typedef Pan115FileOpener =
-    Future<void> Function(BuildContext context, CloudDriveFile file);
+typedef Pan115FileSearcher = Future<List<CloudDriveFile>> Function(
+  String keyword,
+);
+typedef Pan115FileOpener = Future<void> Function(
+  BuildContext context,
+  CloudDriveFile file,
+);
 typedef Pan115MagnetSubmitter = Future<Pan115SubmitResult> Function(String url);
 typedef Pan115ClipboardReader = Future<String?> Function();
 
@@ -478,6 +483,14 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage>
         }
       },
     );
+    // 批量粘贴的磁力顺手进磁力索引（番号/infohash 去重，与
+    // 剪贴板/TG 同一张指纹表；失败不挡提示与刷新）。
+    unawaited(
+      MagnetIndexStore.shared.addFromText(
+        _magnetController.text,
+        source: '离线页批量粘贴',
+      ),
+    );
     if (!mounted) return;
     final ok = results.where((r) => r.ok).length;
     setState(() => _submittingBatch = false);
@@ -773,6 +786,20 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage>
             ),
             const SizedBox(height: 8),
           ],
+          Card(
+            key: const ValueKey('pan115-magnet-index'),
+            margin: const EdgeInsets.only(bottom: 12),
+            child: ListTile(
+              title: const Text('磁力索引'),
+              subtitle: const Text('自动识别的磁力统一在这里，一键离线（上限 1500 条）'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const MagnetIndexPage()),
+                );
+              },
+            ),
+          ),
           if (_quota != null)
             Padding(
               key: const ValueKey('pan115-offline-quota'),

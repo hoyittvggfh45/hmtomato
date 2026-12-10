@@ -25,11 +25,15 @@ class CloudDriveSettings {
   static const clipboardAutoOfflineKey =
       'cloud_drive_clipboard_auto_offline_115';
 
+  /// 磁力索引开关（自动索引识别磁力 + 后台索引 + 索引页一键
+  /// 离线）：默认开，115 离线任务页「磁力索引」卡可关。
+  static const magnetIndexEnabledKey = 'cloud_drive_magnet_index_enabled';
   final SharedPreferences _prefs;
 
   bool _showSuspectedAdVideos = false;
   bool _actressAutoOffline = true;
   bool _clipboardAutoOffline = true;
+  bool _magnetIndexEnabled = true;
 
   /// 已加载的单例（引擎工厂与设置界面共用同一份缓存）。
   static CloudDriveSettings? _instance;
@@ -47,6 +51,8 @@ class CloudDriveSettings {
           prefs.getBool(actressAutoOfflineKey) ?? true;
       settings._clipboardAutoOffline =
           prefs.getBool(clipboardAutoOfflineKey) ?? true;
+      settings._magnetIndexEnabled =
+          prefs.getBool(magnetIndexEnabledKey) ?? true;
       _instance = settings;
       return settings;
     }();
@@ -76,5 +82,12 @@ class CloudDriveSettings {
   Future<void> setClipboardAutoOffline(bool value) async {
     _clipboardAutoOffline = value;
     await _prefs.setBool(clipboardAutoOfflineKey, value);
+  }
+
+  bool get magnetIndexEnabled => _magnetIndexEnabled;
+
+  Future<void> setMagnetIndexEnabled(bool value) async {
+    _magnetIndexEnabled = value;
+    await _prefs.setBool(magnetIndexEnabledKey, value);
   }
 }

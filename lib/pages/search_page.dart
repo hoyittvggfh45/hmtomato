@@ -11,6 +11,9 @@ import '../actress/actress_library_db.dart';
 import '../actress/actress_list_page.dart';
 import '../actress/actress_nvku_page.dart';
 import '../actress/actress_work_detail_page.dart';
+import '../cloud_drive/cloud_drive_settings.dart';
+import '../cloud_drive/magnet_index.dart';
+import '../cloud_drive/magnet_index_page.dart';
 import '../models/media_item.dart';
 import '../models/media_id.dart';
 import '../models/search_discovery.dart';
@@ -159,6 +162,13 @@ class _SearchPageState extends State<SearchPage> {
   ActressGlobalSearchResult? _actressResult;
   bool _actressLoading = false;
   String _actressQuery = '';
+
+  /// 已索引磁力段（只在综合页签）：本次搜索词在索引库里的
+  /// 匹配条目（番号/标题命中）；后台索引跑完后刷新，不挡
+  /// 搜索主流程。
+  List<MagnetIndexEntry> _magnetIndexMatches = const [];
+  String _magnetIndexQuery = '';
+  bool _magnetIndexRefreshing = false;
   String _query = '';
   String? _idQuery;
   int _tabIndex = 0;
@@ -723,6 +733,8 @@ class _SearchPageState extends State<SearchPage> {
     if (!needsReset &&
         (_globalResultsByTab.containsKey(tabIndex) ||
             _globalLoadingTabs.contains(tabIndex))) {
+      // 缓存命中不再重搜：已索引磁力段仍要按当前词刷一次。
+      unawaited(_refreshMagnetIndexSection());
       return;
     }
     final generation = _requestGeneration;
@@ -771,6 +783,7 @@ class _SearchPageState extends State<SearchPage> {
       _globalResultsByTab = {..._globalResultsByTab, tabIndex: results};
       _globalLoadingTabs = {..._globalLoadingTabs}..remove(tabIndex);
     });
+    unawaited(_refreshMagnetIndexSection());
   }
 
   /// 演员库段门禁：与演员库页签同一道锁（元婴 xp≥3000）。
@@ -837,6 +850,69 @@ class _SearchPageState extends State<SearchPage> {
       // 过期词的结果不写，但加载标记要清（与全局段同口径）。
       if (generation == _requestGeneration) _actressResult = result;
     });
+    unawaited(_refreshMagnetIndexSection());
+  }
+
+  /// 已索引磁力段刷新（后台索引 + 搜到再列出来）：
+  /// - 只在综合页签、非书旗、非 ID 直查时跑；
+  /// - 先把本次全局/演员库结果文本喂给后台收集器（unawaited，
+  ///   不挡界面、不抛错；开关关时收集器内部静默跳过）；
+  /// - 再按当前词从索引库取匹配条目列出来；开关关时段清空。
+  /// 换词时 [_magnetIndexQuery] 守卫拦住过期结果。
+  Future<void> _refreshMagnetIndexSection() async {
+    if (_magnetIndexRefreshing) return;
+    if (!_onGeneralTab || _shuqiSource || _idQuery != null) return;
+    final query = _query;
+    if (query.isEmpty) return;
+    _magnetIndexRefreshing = true;
+    try {
+      bool enabled;
+      try {
+        enabled = (await CloudDriveSettings.load()).magnetIndexEnabled;
+      } catch (_) {
+        enabled = true;
+      }
+      if (!enabled) {
+        if (mounted && _magnetIndexMatches.isNotEmpty) {
+          setState(() {
+            _magnetIndexMatches = const [];
+            _magnetIndexQuery = query;
+          });
+        }
+        return;
+      }
+      final texts = <String>[];
+      for (final group in _globalResultsForTab) {
+        texts.add(group.siteName);
+        for (final item in group.items) {
+          texts.add('${item.title} ${item.remark}');
+        }
+      }
+      final actress = _actressResult;
+      if (actress != null) {
+        for (final work in actress.works) {
+          texts.add('${work['code'] ?? ''} ${work['title'] ?? ''}');
+        }
+      }
+      unawaited(
+        MagnetIndexBackgroundCollector.collect(
+          texts: texts,
+          source: '全局搜索',
+          isEnabled: () async => true,
+        ),
+      );
+      final matches = await MagnetIndexStore.shared.matching(query);
+      if (!mounted) return;
+      if (query != _query) return;
+      setState(() {
+        _magnetIndexMatches = matches;
+        _magnetIndexQuery = query;
+      });
+    } catch (_) {
+      // 索引段失败不影响搜索主结果。
+    } finally {
+      _magnetIndexRefreshing = false;
+    }
   }
 
   Future<void> _loadSiteSearch() async {
@@ -1348,6 +1424,7 @@ class _SearchPageState extends State<SearchPage> {
                     ),
             ),
             ..._actressSectionSlivers(context, width),
+            ..._magnetIndexSectionSlivers(context),
             ..._globalSectionSlivers(context, width),
             if (_idQuery == null)
               SliverToBoxAdapter(child: _paginationFooter(context, feed)),
@@ -1372,6 +1449,78 @@ class _SearchPageState extends State<SearchPage> {
       onMoreActresses: _openActressMoreFromSearch,
       onMoreWorks: _openActressWorksMoreFromSearch,
     );
+  }
+
+  /// 已索引磁力段：演员库段之下、全部站点区之上；只在综合页签、
+  /// 本次搜索词有匹配条目时出现。点行进磁力索引页（一键离线在
+  /// 那里），不替用户自动提交。
+  List<Widget> _magnetIndexSectionSlivers(BuildContext context) {
+    if (!_onGeneralTab) return const [];
+    if (_magnetIndexQuery != _query) return const [];
+    final matches = _magnetIndexMatches;
+    if (matches.isEmpty) return const [];
+    return [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(homeGutter, 20, homeGutter, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '已索引磁力 · ${matches.length} 条',
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+              TextButton(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const MagnetIndexPage()),
+                  );
+                },
+                child: const Text('去一键离线'),
+              ),
+            ],
+          ),
+        ),
+      ),
+      SliverPadding(
+        padding: const EdgeInsets.symmetric(horizontal: homeGutter),
+        sliver: SliverList.builder(
+          itemCount: matches.length,
+          itemBuilder: (context, i) {
+            final entry = matches[i];
+            return Card(
+              key: ValueKey('search-magnet-index-$i'),
+              margin: const EdgeInsets.only(bottom: 8),
+              child: ListTile(
+                title: Text(
+                  entry.code.isNotEmpty
+                      ? '${entry.code}　${entry.title}'
+                      : entry.title.isNotEmpty
+                      ? entry.title
+                      : entry.url,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  '来源：${entry.source}　${magnetIndexStatusLabel(entry)}',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const MagnetIndexPage()),
+                  );
+                },
+              ),
+            );
+          },
+        ),
+      ),
+    ];
   }
 
   void _pushActressRoute(Widget page) {

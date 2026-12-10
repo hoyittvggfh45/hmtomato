@@ -461,6 +461,32 @@ List<Pan115OfflineTask> pan115TasksOf(String body) {
   return tasks;
 }
 
+/// 任务列表响应 → 离线任务总数：只认明确的总数键（total /
+/// total_count / total_num / count_all），裸 `count` 多半是
+/// 当页条数、不认；拿不到回 null（调用方回落本地指纹计数）。
+int? pan115TasksTotalOf(String body) {
+  try {
+    final decoded = jsonDecode(body);
+    Map? data;
+    Map? root;
+    if (decoded is Map) {
+      root = decoded;
+      final inner = decoded['data'];
+      if (inner is Map) data = inner;
+    }
+    for (final map in [data, root]) {
+      if (map == null) continue;
+      for (final key in const ['total', 'total_count', 'total_num', 'count_all']) {
+        final value = map[key];
+        if (value is num && value.toInt() > 0) return value.toInt();
+        final parsed = int.tryParse((value ?? '').toString());
+        if (parsed != null && parsed > 0) return parsed;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
 /// 默认下载目录名（downpath 响应宽容解析：取第一个带名字的
 /// 条目；拿不到回空，不编）。
 String pan115DownpathNameOf(String body) {
@@ -584,6 +610,18 @@ class Pan115OfflineClient {
   Future<List<Pan115OfflineTask>> listTasks() async {
     final body = await _send('GET', _listUrl);
     return pan115TasksOf(utf8.decode(body, allowMalformed: true));
+  }
+
+  /// 当前离线任务总数（磁力索引额度计数用）：任务列表响应里
+  /// 带总数才回数，拿不到回 null（调用方回落本地指纹计数，
+  /// 不拿第一页 30 条当总数冒充）。
+  Future<int?> listTasksTotal() async {
+    try {
+      final body = await _send('GET', _listUrl);
+      return pan115TasksTotalOf(utf8.decode(body, allowMalformed: true));
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 云下载配额（总/已用）；读不齐回 null。
