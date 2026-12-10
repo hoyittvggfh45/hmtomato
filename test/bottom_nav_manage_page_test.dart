@@ -22,7 +22,7 @@ void main() {
   }
 
   testWidgets('两区列表正确，演员库行有未解锁标注', (tester) async {
-    // 8 页签时已隐藏区落在默认 800x600 视口外，放大视口（同下一测试的口径）。
+    // 7 页签时已隐藏区落在默认 800x600 视口外，放大视口（同下一测试的口径）。
     tester.view.physicalSize = const Size(800, 1200);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -39,7 +39,7 @@ void main() {
     expect(find.text('直播'), findsOneWidget);
     expect(find.text('演员库'), findsOneWidget);
     expect(find.text('恢复'), findsOneWidget);
-    expect(find.text('隐藏'), findsNWidgets(7));
+    expect(find.text('隐藏'), findsNWidgets(6));
   });
 
   testWidgets('点恢复后页签回可见区', (tester) async {
@@ -71,7 +71,6 @@ void main() {
         'actress',
         'live',
         'library',
-        'service',
         'mine',
       ],
     });
@@ -85,7 +84,7 @@ void main() {
 
     expect(find.text('至少保留一个页签'), findsOneWidget);
     expect(prefs.visibleIds, ['home']);
-    expect(prefs.state.hidden, hasLength(7));
+    expect(prefs.state.hidden, hasLength(6));
   });
 
   testWidgets('恢复默认布局后回默认顺序且隐藏清空', (tester) async {
