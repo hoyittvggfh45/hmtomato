@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../services/live_api.dart';
 import '../services/live_drm.dart';
 import '../services/live_platform.dart';
+import '../services/live_player_controls.dart';
 import '../services/live_settings.dart';
 import '../services/live_sleep_timer.dart';
 import '../services/live_sources.dart';
@@ -20,7 +21,12 @@ import 'live_status_panel.dart';
 ///
 /// 画面直接用 NativePlayer（与点播同一路原生播放器），只做直播要做的事：
 /// 上/下一个频道、频道列表、切换线路、睡眠定时、全屏、方向跟随画面比例。
-/// 直播没有进度条与选集面板；顶栏只显示频道名与源名。
+/// 进度条：直播流显示直播点（不可拖）；可回看/时移流（原生上报了窗口
+/// 时长）可拖动 seek，快进/快退步长 10 秒、快进不超直播点；双击画面与
+/// 全屏按钮都切横竖屏；左右滑动按比例快进退。上下滑动仍是切频道
+/// （火蚁TV 式），故音量/亮度手势不接——竖滑槽位已被切频道占用，
+/// 硬接会把切台手势吃掉；档位通道本身（PlaybackGestureLevels）在，
+/// 如用户另给手势槽位再接。
 /// 控件布局照火蚁TV 复用的点播 PlayerControls（手机端）：
 /// 顶栏 [返回 + 标题 + 旋转]，中部 [上一集 / 播放 / 下一集]，
 /// 工具行 [睡眠定时 | 倍速 1x | 线路 | 选集]。
@@ -83,6 +89,25 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   bool _immersed = false;
   bool _landscape = true;
   bool _rotated = false;
+
+  /// 进度条状态（原生 position/duration 事件）：duration 为 0 表示
+  /// 纯直播流（无可回看窗口），此时进度条只显示直播点、不可拖。
+  Duration _position = Duration.zero;
+  Duration _duration = Duration.zero;
+
+  /// 拖动进度条 / 左右滑动期间的预览目标（秒）；null 表示不在拖动。
+  double? _dragPreviewSeconds;
+
+  /// 左右滑动的累计位移（逻辑像素）与起手位置。
+  double _dragAccumDx = 0;
+  Duration _dragStartPosition = Duration.zero;
+
+  /// 快进快退 / 拖动后的短暂提示（如「快进 10 秒」「已到直播点」）。
+  String? _seekHint;
+  Timer? _seekHintTimer;
+
+  LiveSeekState get _seekState =>
+      LiveSeekState(position: _position, duration: _duration);
 
   LiveChannel get _channel => _channels[_index];
 
@@ -148,6 +173,10 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       _error = null;
       _errorIsDrm = false;
       _playing = false;
+      // 切台/切线路：进度状态清零，旧台的窗口时长不能带到新台。
+      _position = Duration.zero;
+      _duration = Duration.zero;
+      _dragPreviewSeconds = null;
     });
     // DRM 明示：判定带 DRM 的频道不起播、不重连，直接落明示
     // 报错卡（报错卡按 _errorIsDrm 不给「重新连接」入口）。
@@ -227,6 +256,22 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       player.playingStream.listen((playing) {
         if (_isCurrentLoad(generation, player) && mounted) {
           setState(() => _playing = playing);
+        }
+      }),
+      // 进度条：position/duration 事件驱动；只在整秒变化时重建，
+      // 避免高频事件把整页每帧都刷一遍。
+      player.positionStream.listen((position) {
+        if (_isCurrentLoad(generation, player) &&
+            mounted &&
+            position.inSeconds != _position.inSeconds) {
+          setState(() => _position = position);
+        }
+      }),
+      player.durationStream.listen((duration) {
+        if (_isCurrentLoad(generation, player) &&
+            mounted &&
+            duration != _duration) {
+          setState(() => _duration = duration);
         }
       }),
       player.bufferingStream.listen((_) {
@@ -361,6 +406,103 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
     } else {
       await player.play();
     }
+  }
+
+  /// seek 提示：显示 1.2 秒后自动消失。
+  void _showSeekHint(String text) {
+    _seekHintTimer?.cancel();
+    setState(() => _seekHint = text);
+    _seekHintTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted) setState(() => _seekHint = null);
+    });
+  }
+
+  /// 统一 seek 入口：目标已由 LiveSeekState 夹进窗口 [0, 直播点]。
+  Future<void> _seekTo(Duration target) async {
+    final player = _player;
+    if (player == null) return;
+    try {
+      await player.seek(target);
+    } catch (_) {
+      if (mounted) _showSeekHint('跳转失败，请重试');
+    }
+  }
+
+  /// ±10 秒快进/快退：纯直播流（无窗口）不可 seek，只给提示不发请求。
+  void _seekBy(int direction) {
+    final state = _seekState;
+    if (!state.isSeekable) {
+      _showSeekHint('直播流不支持快进快退');
+      return;
+    }
+    final target = state.step(direction);
+    _showSeekHint(LiveSeekState.seekHint(_position, target));
+    unawaited(_seekTo(target));
+  }
+
+  /// 回到直播点：有窗口且落后时才 seek。
+  void _backToLive() {
+    final state = _seekState;
+    if (!state.isSeekable || state.isAtLiveEdge) return;
+    unawaited(_seekTo(state.liveEdge));
+    _showSeekHint('已回到直播');
+  }
+
+  /// 全屏切换：本页本就是沉浸式全屏，切换即横竖屏方向切换，
+  /// 与顶栏旋转按钮同一动作；双击画面与全屏按钮共用。
+  void _toggleFullscreen() {
+    _rotated = true;
+    setState(() => _landscape = !_landscape);
+    unawaited(_applyOrientation());
+    unawaited(PlayerSystemUi.hide());
+    _immersed = true;
+  }
+
+  /// 左右滑动快进退的起手：记下起手位置与累计位移。
+  void _startDragSeek(DragStartDetails details) {
+    _dragAccumDx = 0;
+    _dragStartPosition = _position;
+    _dragPreviewSeconds = null;
+  }
+
+  /// 左右滑动：按位移占屏宽的比例映射窗口时长，实时出预览目标与提示。
+  void _updateDragSeek(DragUpdateDetails details) {
+    final state = LiveSeekState(
+      position: _dragStartPosition,
+      duration: _duration,
+    );
+    if (!state.isSeekable) return;
+    _dragAccumDx += details.delta.dx;
+    final width = MediaQuery.sizeOf(context).width;
+    final target = state.dragTarget(dx: _dragAccumDx, width: width);
+    if (target == null) return;
+    setState(() {
+      _dragPreviewSeconds = target.inSeconds.toDouble();
+      _seekHint = LiveSeekState.seekHint(_dragStartPosition, target);
+    });
+    _seekHintTimer?.cancel();
+  }
+
+  /// 左右滑动结束：落到预览目标；纯直播流（无窗口）只给提示。
+  void _endDragSeek(DragEndDetails details) {
+    final preview = _dragPreviewSeconds;
+    _dragPreviewSeconds = null;
+    if (!_seekState.isSeekable) {
+      if (_dragAccumDx != 0) _showSeekHint('直播流不支持快进快退');
+      _dragAccumDx = 0;
+      return;
+    }
+    _dragAccumDx = 0;
+    if (preview == null) return;
+    final target = Duration(seconds: preview.toInt());
+    unawaited(_seekTo(target));
+    _showSeekHint(LiveSeekState.seekHint(_position, target));
+  }
+
+  void _cancelDragSeek() {
+    _dragPreviewSeconds = null;
+    _dragAccumDx = 0;
+    setState(() => _seekHint = null);
   }
 
   Future<void> _showSleepTimer() async {
@@ -554,6 +696,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   @override
   void dispose() {
     _hideTimer?.cancel();
+    _seekHintTimer?.cancel();
     _speedTracker.dispose();
     _sleepTimer.removeListener(_sleepChanged);
     if (_sleepTimer.pausePlayback == _pauseForSleepHandler) {
@@ -579,7 +722,16 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
           children: [
             GestureDetector(
               onTap: _toggleControls,
+              // 双击画面切全屏（横竖屏方向切换，与全屏按钮同一动作）。
+              onDoubleTap: _toggleFullscreen,
+              // 左右滑动快进退：按位移占屏宽的比例映射窗口时长，
+              // 纯直播流（无窗口）不 seek，只在松手时提示一次。
+              onHorizontalDragStart: _startDragSeek,
+              onHorizontalDragUpdate: _updateDragSeek,
+              onHorizontalDragEnd: _endDragSeek,
+              onHorizontalDragCancel: _cancelDragSeek,
               // 火蚁TV 式上下滑切频道：上滑下一个、下滑上一个。
+              // 竖滑槽位已被切频道占用，音量/亮度手势不接（见页头注释）。
               onVerticalDragEnd: (details) {
                 final velocity = details.primaryVelocity ?? 0;
                 if (velocity < -200) {
@@ -624,6 +776,24 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
               _topBar(channel),
               Positioned(left: 0, right: 0, bottom: 0, child: _bottomBar()),
             ],
+            // 快进快退 / 拖动提示：居中短暂浮现，不挡画面操作。
+            if (_seekHint != null)
+              Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black54,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    _seekHint!,
+                    style: const TextStyle(color: Colors.white, fontSize: 14),
+                  ),
+                ),
+              ),
           ],
         ),
       ),
@@ -689,6 +859,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
   }
 
   Widget _bottomBar() {
+    final seekState = _seekState;
     return Container(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
@@ -701,6 +872,7 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          _progressRow(seekState),
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -712,7 +884,15 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                 onPressed: _channels.length > 1 ? _prevChannel : null,
                 tooltip: '上一集',
               ),
-              const SizedBox(width: 16),
+              const SizedBox(width: 8),
+              // ±10 秒快进/快退：纯直播流（无窗口）不可 seek，按钮置灰。
+              IconButton(
+                key: const ValueKey('live-seek-back'),
+                icon: const Icon(Icons.replay_10_rounded, color: Colors.white),
+                onPressed: seekState.isSeekable ? () => _seekBy(-1) : null,
+                tooltip: '快退 10 秒',
+              ),
+              const SizedBox(width: 8),
               IconButton(
                 icon: Icon(
                   _playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
@@ -722,7 +902,14 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                 onPressed: _togglePlay,
                 tooltip: _playing ? '暂停播放' : '开始播放',
               ),
-              const SizedBox(width: 16),
+              const SizedBox(width: 8),
+              IconButton(
+                key: const ValueKey('live-seek-forward'),
+                icon: const Icon(Icons.forward_10_rounded, color: Colors.white),
+                onPressed: seekState.isSeekable ? () => _seekBy(1) : null,
+                tooltip: '快进 10 秒',
+              ),
+              const SizedBox(width: 8),
               IconButton(
                 icon: const Icon(Icons.skip_next_rounded, color: Colors.white),
                 onPressed: _channels.length > 1 ? _nextChannel : null,
@@ -763,8 +950,105 @@ class _LivePlayerPageState extends State<LivePlayerPage> {
                 onPressed: _openChannelSheet,
                 tooltip: '选集',
               ),
+              // 全屏切换（横竖屏方向切换，与双击画面同一动作）。
+              IconButton(
+                key: const ValueKey('live-fullscreen-button'),
+                icon: Icon(
+                  _landscape
+                      ? Icons.fullscreen_exit_rounded
+                      : Icons.fullscreen_rounded,
+                  color: Colors.white,
+                ),
+                onPressed: _toggleFullscreen,
+                tooltip: _landscape ? '退出全屏' : '全屏',
+              ),
             ],
           ),
+        ],
+      ),
+    );
+  }
+
+  /// 进度条行：可回看/时移流（有窗口时长）显示可拖动的进度条与
+  /// 「回到直播」；纯直播流（无窗口）只显示「● 直播」，进度条置灰满格。
+  Widget _progressRow(LiveSeekState seekState) {
+    if (!seekState.isSeekable) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(
+          children: [
+            const Icon(Icons.circle, color: Colors.red, size: 8),
+            const SizedBox(width: 6),
+            const Text(
+              '直播',
+              style: TextStyle(color: Colors.white, fontSize: 12),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Slider(
+                key: const ValueKey('live-progress-slider'),
+                value: 1,
+                max: 1,
+                onChanged: null,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    final maxSeconds = _duration.inSeconds.toDouble();
+    final value = (_dragPreviewSeconds ?? _position.inSeconds.toDouble()).clamp(
+      0.0,
+      maxSeconds,
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: Row(
+        children: [
+          Text(
+            LiveSeekState.formatTime(Duration(seconds: value.toInt())),
+            style: const TextStyle(color: Colors.white, fontSize: 12),
+          ),
+          Expanded(
+            child: Slider(
+              key: const ValueKey('live-progress-slider'),
+              value: value,
+              max: maxSeconds,
+              onChanged: (next) {
+                setState(() => _dragPreviewSeconds = next);
+              },
+              onChangeEnd: (next) {
+                _dragPreviewSeconds = null;
+                unawaited(_seekTo(Duration(seconds: next.toInt())));
+              },
+            ),
+          ),
+          Text(
+            LiveSeekState.formatTime(_duration),
+            style: const TextStyle(color: Colors.white70, fontSize: 12),
+          ),
+          if (!seekState.isAtLiveEdge) ...[
+            const SizedBox(width: 4),
+            TextButton(
+              key: const ValueKey('live-back-to-live'),
+              onPressed: _backToLive,
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: const Text(
+                '回到直播',
+                style: TextStyle(color: Colors.white, fontSize: 12),
+              ),
+            ),
+          ] else ...[
+            const SizedBox(width: 4),
+            const Text(
+              '直播',
+              style: TextStyle(color: Colors.white, fontSize: 12),
+            ),
+          ],
         ],
       ),
     );
