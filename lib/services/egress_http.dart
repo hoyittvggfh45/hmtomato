@@ -5,6 +5,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/io_client.dart';
 
 import 'app_log.dart';
+import 'proxy_node.dart';
+import 'proxy_tunnel.dart';
 
 /// 代理档位：决定当前出口应用到哪些链。
 ///
@@ -42,6 +44,11 @@ class EgressHttp {
 
   /// 当前代数：客户端缓存按它判重建。
   static int get generation => _generation;
+
+  /// 代理一程失败时的回调（自动代理二期注册）：经代理取页失败、
+  /// 回落直连重试前触发，自动层据此把当前节点标死并切下一个
+  /// 可用节点。回调内不许抛错、不许等网络，只做轻量触发。
+  static void Function()? onProxyFailure;
 
   /// 当前生效的出口 URL（未设/已清为 null）。
   static String? get proxyUrl => _proxyUrl;
@@ -146,9 +153,44 @@ class EgressHttp {
     return client;
   }
 
+  /// 某作用面下真正能走隧道的节点：档位不覆盖该面、没有出口、
+  /// 出口不是 Trojan/VLESS、或节点不能走流量（Reality/非 tcp）
+  /// 时返回 null，调用方按原有口径处理。
+  static ProxyNode? tunnelNodeFor(EgressScope scope) {
+    final url = _proxyUrl;
+    if (url == null || url.isEmpty) return null;
+    switch (_tier) {
+      case ProxyTier.off:
+        return null;
+      case ProxyTier.fetchOnly:
+        if (scope == EgressScope.playbackFunnel) return null;
+        break;
+      case ProxyTier.global:
+        break;
+    }
+    final node = parseProxyNode(url);
+    if (node == null) return null;
+    if (node.type != ProxyNodeKind.trojan &&
+        node.type != ProxyNodeKind.vless) {
+      return null;
+    }
+    if (!node.canCarryTraffic) return null;
+    return node;
+  }
+
   /// 造一个 package:http 客户端：内层是带出口的 [IOClient]；开了
   /// 回落且本请求走了代理时，连接类失败自动用直连重试一次。
+  /// 生效出口是 Trojan/VLESS 时返回隧道客户端（dart:io 的
+  /// HttpClient 走不了这两类协议，见 [TunneledHttpClient]）。
   static http.Client createClient({EgressScope scope = EgressScope.fetch}) {
+    final tunnel = tunnelNodeFor(scope);
+    if (tunnel != null) {
+      return TunneledHttpClient(
+        node: tunnel,
+        fallbackDirect: _fallbackDirect,
+        onTunnelFailure: () => onProxyFailure?.call(),
+      );
+    }
     return _EgressClient(scope);
   }
 
@@ -163,6 +205,7 @@ class EgressHttp {
     _proxyUrl = null;
     _tier = ProxyTier.fetchOnly;
     _fallbackDirect = true;
+    onProxyFailure = null;
     _generation++;
   }
 }
@@ -195,6 +238,12 @@ class _EgressClient extends http.BaseClient {
     try {
       return await _client.send(request);
     } catch (error) {
+      // 先通知自动层（当前节点可能已死，触发测活切换），再回落直连。
+      try {
+        EgressHttp.onProxyFailure?.call();
+      } catch (_) {
+        // 回调不许影响本次回落。
+      }
       if (snapshot == null) rethrow;
       AppLog.w('proxy', '经代理取页失败，回落直连重试一次', error: error);
       return _directClient.send(snapshot.toRequest());

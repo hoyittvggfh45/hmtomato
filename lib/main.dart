@@ -90,8 +90,8 @@ import 'services/swipe_guide_store.dart';
 import 'services/local_media_proxy.dart';
 import 'services/local_proxy_preferences.dart';
 import 'services/local_proxy_route.dart';
-import 'services/system_proxy.dart';
 import 'services/proxy_settings.dart';
+import 'services/proxy_auto.dart';
 import 'actress/actress_nav_avatar.dart';
 import 'widgets/editable_bottom_nav_bar.dart';
 import 'widgets/external_intake_presenter.dart';
@@ -392,6 +392,14 @@ Future<void> _initializeLocalData() async {
   // 内置代理设置（一期）：读盘并按「手动＞系统＞直连」裁决应用一次
   // 出口；失败退化为直连继续，不拖启动。
   unawaited(ProxySettingsStore.instance.load());
+  // 自动代理（二期）：读盘恢复节点／订阅／开关，有节点时启动测活
+  // 并应用最优节点；之后每 10 分钟定期测活切换。失败退化为当前
+  // 出口继续，不拖启动。
+  unawaited(
+    ProxyAutoService.instance.load().then((_) {
+      ProxyAutoService.instance.startPeriodic();
+    }),
+  );
   // 短剧切后台悬浮窗开关（#24）：异步读取，失败退化为默认关闭。
   unawaited(PlayerPreferences.loadFloatingWindow());
   // 系统画中画「按 Home 自动进窗」开关：异步读取，失败退化为默认关闭。

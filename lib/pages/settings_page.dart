@@ -1333,10 +1333,10 @@ class SettingsPage extends StatelessWidget {
         children: [
           Text(
             value,
-            style: const TextStyle(fontSize: 13, color: moyiMutedOnDark),
+            style: TextStyle(fontSize: 13, color: moyiMutedOnDark),
           ),
           const SizedBox(width: 4),
-          const Icon(
+          Icon(
             LucideIcons.chevron_right,
             size: 18,
             color: moyiMutedOnDark,

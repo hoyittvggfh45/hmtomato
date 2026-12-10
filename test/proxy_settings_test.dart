@@ -149,6 +149,14 @@ void main() {
       await tester.runAsync(() async {
         await store.load();
       });
+      // 自动卡片把页面顶长了：ListView 懒构建，默认 600 高视口
+      // 下档位／手动表单不构建；直接把视口拉高到 2400 一次全建，
+      // 比滚屏断言稳（页里 TextField 自带 Scrollable，
+      // scrollUntilVisible 的默认 scrollable 命中多个会抛错）。
+      tester.view.physicalSize = const Size(800, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       await tester.pumpWidget(const MaterialApp(home: ProxySettingsPage()));
       await tester.pumpAndSettle();
       expect(find.text('当前出口'), findsOneWidget);

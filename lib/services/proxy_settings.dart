@@ -5,10 +5,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_log.dart';
 import 'egress_http.dart';
+import 'proxy_node.dart';
 import 'system_proxy.dart';
 
-/// 手动代理类型：一期开放 HTTP 与 SOCKS5 两种裸代理口。
-enum ManualProxyType { http, socks5 }
+export 'proxy_node.dart' show ManualProxyType, ProxyNodeKind;
+
+/// 手动代理类型：见 [ProxyNodeKind]（HTTP / SOCKS5 / Trojan / VLESS）。
+/// [ManualProxyType] 是它的旧名别名（proxy_node.dart 里定义）。
 
 /// 内置代理设置（一期）：一份不可变的设置值，存取与裁决归
 /// [ProxySettingsStore]。
@@ -22,6 +25,12 @@ class ProxySettings {
     this.username = '',
     this.password = '',
     this.fallbackDirect = true,
+    this.sni = '',
+    this.security = '',
+    this.publicKey = '',
+    this.shortId = '',
+    this.network = 'tcp',
+    this.skipCertVerify = false,
   });
 
   /// 档位：关／仅代理取页（默认）／全局。
@@ -38,6 +47,16 @@ class ProxySettings {
   /// 出口连不上时自动回落直连重试一次（Dart 链口径，见 [EgressHttp]）。
   final bool fallbackDirect;
 
+  /// Trojan/VLESS 附加字段：TLS SNI、VLESS 安全层（tls/reality/none）、
+  /// Reality 公钥与 short-id、传输层（只支持 tcp 走流量）。
+  /// HTTP/SOCKS5 不用这些字段。
+  final String sni;
+  final String security;
+  final String publicKey;
+  final String shortId;
+  final String network;
+  final bool skipCertVerify;
+
   ProxySettings copyWith({
     ProxyTier? tier,
     bool? manualEnabled,
@@ -47,6 +66,12 @@ class ProxySettings {
     String? username,
     String? password,
     bool? fallbackDirect,
+    String? sni,
+    String? security,
+    String? publicKey,
+    String? shortId,
+    String? network,
+    bool? skipCertVerify,
   }) {
     return ProxySettings(
       tier: tier ?? this.tier,
@@ -57,29 +82,38 @@ class ProxySettings {
       username: username ?? this.username,
       password: password ?? this.password,
       fallbackDirect: fallbackDirect ?? this.fallbackDirect,
+      sni: sni ?? this.sni,
+      security: security ?? this.security,
+      publicKey: publicKey ?? this.publicKey,
+      shortId: shortId ?? this.shortId,
+      network: network ?? this.network,
+      skipCertVerify: skipCertVerify ?? this.skipCertVerify,
     );
   }
 
   /// 手动出口拼成的 URL（给核心/jar/Dart 工厂共用）：
   /// - HTTP：`http://[user:pass@]host:port`；
   /// - SOCKS5：`socks5h://[user:pass@]host:port`——按 socks5h 下发，
-  ///   域名在代理侧解析，防 DNS 污染与泄漏。
+  ///   域名在代理侧解析，防 DNS 污染与泄漏；
+  /// - Trojan：`trojan://password@host:port?sni=...`；
+  /// - VLESS：`vless://uuid@host:port?encryption=none&security=...&...`。
   /// 地址或端口不合法时返回 null（按未配置处理，不拼半截 URL）。
+  /// 注意：Rust 核心与 jar 只认 http(s)/socks5，Trojan/VLESS 的 URL
+  /// 只给 Dart 隧道客户端解析，核心/jar 侧下发时由 [_apply] 改传空串。
   String? get manualUrl {
-    final h = host.trim();
-    if (h.isEmpty || port <= 0 || port > 65535) return null;
-    final scheme = manualType == ManualProxyType.socks5 ? 'socks5h' : 'http';
-    final buffer = StringBuffer('$scheme://');
-    final user = username.trim();
-    if (user.isNotEmpty) {
-      buffer.write(Uri.encodeComponent(user));
-      if (password.isNotEmpty) {
-        buffer.write(':${Uri.encodeComponent(password)}');
-      }
-      buffer.write('@');
-    }
-    buffer.write('$h:$port');
-    return buffer.toString();
+    return ProxyNode(
+      type: manualType,
+      host: host,
+      port: port,
+      username: username,
+      password: password,
+      sni: sni,
+      security: security,
+      publicKey: publicKey,
+      shortId: shortId,
+      network: network,
+      skipCertVerify: skipCertVerify,
+    ).proxyUrl;
   }
 
   /// 手动出口是否可用（开关开且地址合法）。
@@ -110,6 +144,12 @@ class ProxySettingsStore extends ChangeNotifier {
   static const _usernameKey = 'proxy_manual_username';
   static const _passwordKey = 'proxy_manual_password';
   static const _fallbackKey = 'proxy_fallback_direct';
+  static const _sniKey = 'proxy_manual_sni';
+  static const _securityKey = 'proxy_manual_security';
+  static const _publicKeyKey = 'proxy_manual_public_key';
+  static const _shortIdKey = 'proxy_manual_short_id';
+  static const _networkKey = 'proxy_manual_network';
+  static const _skipVerifyKey = 'proxy_manual_skip_verify';
 
   ProxySettings _settings = const ProxySettings();
   bool _loaded = false;
@@ -147,14 +187,18 @@ class ProxySettingsStore extends ChangeNotifier {
       _settings = ProxySettings(
         tier: _decodeTier(sp.getString(_tierKey)),
         manualEnabled: sp.getBool(_manualEnabledKey) ?? false,
-        manualType: sp.getString(_manualTypeKey) == 'socks5'
-            ? ManualProxyType.socks5
-            : ManualProxyType.http,
+        manualType: _decodeKind(sp.getString(_manualTypeKey)),
         host: sp.getString(_hostKey) ?? '',
         port: sp.getInt(_portKey) ?? 0,
         username: sp.getString(_usernameKey) ?? '',
         password: sp.getString(_passwordKey) ?? '',
         fallbackDirect: sp.getBool(_fallbackKey) ?? true,
+        sni: sp.getString(_sniKey) ?? '',
+        security: sp.getString(_securityKey) ?? '',
+        publicKey: sp.getString(_publicKeyKey) ?? '',
+        shortId: sp.getString(_shortIdKey) ?? '',
+        network: sp.getString(_networkKey) ?? 'tcp',
+        skipCertVerify: sp.getBool(_skipVerifyKey) ?? false,
       );
     } catch (error, stack) {
       AppLog.w('proxy', '代理设置读盘失败，按默认设置继续', error: error, stack: stack);
@@ -179,6 +223,12 @@ class ProxySettingsStore extends ChangeNotifier {
       await sp.setString(_usernameKey, next.username);
       await sp.setString(_passwordKey, next.password);
       await sp.setBool(_fallbackKey, next.fallbackDirect);
+      await sp.setString(_sniKey, next.sni);
+      await sp.setString(_securityKey, next.security);
+      await sp.setString(_publicKeyKey, next.publicKey);
+      await sp.setString(_shortIdKey, next.shortId);
+      await sp.setString(_networkKey, next.network);
+      await sp.setBool(_skipVerifyKey, next.skipCertVerify);
     } catch (error, stack) {
       AppLog.w('proxy', '代理设置存盘失败，本次会话内仍生效', error: error, stack: stack);
     }
@@ -195,6 +245,20 @@ class ProxySettingsStore extends ChangeNotifier {
       return;
     }
     await _apply();
+  }
+
+  static ManualProxyType _decodeKind(String? raw) {
+    switch (raw) {
+      case 'socks5':
+      case 'socks5h':
+        return ManualProxyType.socks5;
+      case 'trojan':
+        return ManualProxyType.trojan;
+      case 'vless':
+        return ManualProxyType.vless;
+      default:
+        return ManualProxyType.http;
+    }
   }
 
   static ProxyTier _decodeTier(String? raw) {
@@ -216,7 +280,12 @@ class ProxySettingsStore extends ChangeNotifier {
     if (current.tier != ProxyTier.off) {
       if (current.manualUsable) {
         effective = current.manualUrl;
-        source = '手动代理';
+        source = switch (current.manualType) {
+          ManualProxyType.trojan => '手动代理（Trojan）',
+          ManualProxyType.vless => '手动代理（VLESS）',
+          ManualProxyType.socks5 => '手动代理（SOCKS5）',
+          ManualProxyType.http => '手动代理',
+        };
       } else {
         // 系统代理每次应用都重读：用户开关 VPN 后地址就变了，
         // 不能吃缓存里的旧值。
@@ -238,7 +307,16 @@ class ProxySettingsStore extends ChangeNotifier {
       tier: current.tier,
       fallbackDirect: current.fallbackDirect,
     );
-    await SystemProxyService.applyEgressUrl(effective ?? '');
+    // Rust 核心与 jar 只认 http(s)/socks5：Trojan/VLESS 的 URL 下发
+    // 会被核心直接拒收（set_egress_proxy 校验），还可能让核心留着
+    // 旧代理。所以隧道类节点只走 Dart 隧道客户端，核心/jar 侧明确
+    // 传空串清掉（不让旧出口滞留）；HTTP/SOCKS5 按原样下发。
+    final coreUrl = effective == null ||
+            effective.startsWith('trojan://') ||
+            effective.startsWith('vless://')
+        ? ''
+        : effective;
+    await SystemProxyService.applyEgressUrl(coreUrl);
     notifyListeners();
   }
 }
