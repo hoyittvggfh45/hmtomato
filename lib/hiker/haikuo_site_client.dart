@@ -619,6 +619,76 @@ String haikuoItemColType(Map item) =>
 
 String _cleanText(String raw) => cleanHaikuoText(raw);
 
+/// INV-17 标题富文本中文引号标记（规格 02 §3.4，与一期 markupTitle 同口径）。
+/// [color] 为 'red' | 'orange' | null（null = 默认色）。
+class HaikuoTitleSegment {
+  const HaikuoTitleSegment(this.text, this.color);
+  final String text;
+  final String? color;
+}
+
+List<HaikuoTitleSegment> haikuoTitleSegments(String raw) {
+  if (raw.contains('““')) return _haikuoMarkedSegments(raw, '““', '””', 'red');
+  if (raw.contains('‘‘')) return _haikuoMarkedSegments(raw, '‘‘', '’’', 'orange');
+  return [HaikuoTitleSegment(raw, null)];
+}
+
+List<HaikuoTitleSegment> _haikuoMarkedSegments(
+    String raw, String open, String close, String color) {
+  final parts = raw.split(open);
+  final out = <HaikuoTitleSegment>[];
+  if (parts.first.isNotEmpty) out.add(HaikuoTitleSegment(parts.first, null));
+  for (var i = 1; i < parts.length; i++) {
+    final seg = parts[i].split(close);
+    if (seg.first.isNotEmpty) out.add(HaikuoTitleSegment(seg.first, color));
+    if (seg.length > 1) {
+      final rest = seg.sublist(1).join(close);
+      if (rest.isNotEmpty) out.add(HaikuoTitleSegment(rest, null));
+    }
+  }
+  return out;
+}
+
+/// 纯文本标题：只去标记（详情页等纯 Text 处用，不着色）。
+String haikuoPlainTitle(String raw) =>
+    haikuoTitleSegments(raw).map((s) => s.text).join();
+
+/// 壳内已知 col_type：准入白名单 ∪ UI-only 码（INV-10 归一化用）。
+const _haikuoKnownColTypes = <String>{
+  ..._haikuoCardCols,
+  'line',
+  'line_blank',
+  'blank_block',
+  'big_blank_block',
+  'big_big_blank_block',
+  'input',
+  'flex_button',
+  'scroll_button',
+  'icon_1_search',
+  'x5_webview_single',
+  'header',
+  'footer',
+};
+
+/// INV-10：未知 col_type 回落 movie_3（与一期 normalizeColType 同口径）。
+/// 空串保持空（无声明走规则级/兜底列数）；壳内已知码原样通过。
+String haikuoNormalizeColType(String col) {
+  final c = col.trim();
+  if (c.isEmpty) return c;
+  if (_haikuoKnownColTypes.contains(c)) return c;
+  if (RegExp(r'^text_[2-9]$').hasMatch(c) ||
+      c.startsWith('icon_') ||
+      c.startsWith('card_pic_') ||
+      c.startsWith('movie_h_') ||
+      c.startsWith('banner') ||
+      c.startsWith('slide') ||
+      c.startsWith('carousel') ||
+      c.startsWith('swiper')) {
+    return c;
+  }
+  return 'movie_3';
+}
+
 
 /// 海阔取流兜底 UA：规则没声明 UA、也没给 `@headers` 时用它去要分片。
 const defaultHaikuoPlayUa =
@@ -810,6 +880,80 @@ bool _haikuoIsDeclaredClassNav(
   return (kind: kind, folderId: folderId, category: category);
 }
 
+/// 一份列表里能画出来的版式：原来的名片白名单只认网格/竖卡，
+/// 规则把 banner、单列横条、纯文字行混在同一个列表里时，那些条目
+/// 会被整条丢掉，于是"混排"根本无从谈起（2026-12-07 补）。
+/// 这里扩到「网格 n 列 / 单列大图 / 横条 / 文字行」四族；按钮类
+/// （scroll_button 等）与导航条目仍按下面的规则挡掉。
+/// 空白占位（blank_block / big_blank_block / big_big_blank_block）
+/// 不在白名单里：原生网格不画占位，与一期画空白块是两条路的既有口径。
+const _haikuoCardCols = {
+  '',
+  'card',
+  'film',
+  // 网格与单列
+  'movie_4',
+  'movie_5',
+  'movie_3',
+  'movie_2',
+  'movie_1',
+  'movie_1_left_pic',
+  'movie_1_vertical_pic',
+  'movie_1_vertical_pic_blur',
+  'movie_1_center',
+  'movie_h_1',
+  'movie_h_2',
+  'movie_h_3',
+  'movie_h_4',
+  'movie_h_5',
+  'novel_1',
+  'novel_2',
+  'novel_3',
+  'novel_4',
+  'book_1',
+  'book_2',
+  'book_3',
+  'read_1',
+  'read_2',
+  'read_3',
+  // 图集
+  'pic_1',
+  'pic_1_full',
+  'pic_1_center',
+  'pic_2',
+  'pic_3',
+  'pic_4',
+  'pic_5',
+  'image_1',
+  'image_2',
+  'image_3',
+  // banner / 轮播（单列宽幅）
+  'banner',
+  'banner_1',
+  'banner_2',
+  'slide',
+  'slide_1',
+  'carousel',
+  'swiper',
+  // 纯文字行 / 单列列表
+  'text_1',
+  'text_2',
+  'text_3',
+  'text_4',
+  'text_5',
+  'list_1',
+  'line_1',
+  // 7 个缺失 col_type 之 6 个内容码（2026-12-10 补）：
+  // 图标宫格 / 左图右文 / 居中卡片；big_big_blank_block 不加，
+  // 与 blank_block / big_blank_block 同口径，原生网格不画占位。
+  'icon_3_fill',
+  'icon_3_round_fill',
+  'icon_5',
+  'icon_5_no_crop',
+  'icon_1_left_pic',
+  'card_pic_3_center',
+};
+
 /// 列表条目 → 壳卡片。纯 UI 行（标题行/分割/输入框等）与站内
 /// 导航模板（hiker://empty 分段址）不进网格；@rule= 子页条目
 /// 保留（点开走 detail 的子页脚本路）。已声明分类的同名导航项
@@ -821,74 +965,12 @@ List<DramaSiteItem> haikuoMapCatalogItems(
   required bool fromSearch,
   List<DramaSiteCategory> declaredClasses = const [],
 }) {
-  // 一份列表里能画出来的版式：原来的名片白名单只认网格/竖卡，
-  // 规则把 banner、单列横条、纯文字行混在同一个列表里时，那些条目
-  // 会被整条丢掉，于是"混排"根本无从谈起（2026-12-07 补）。
-  // 这里扩到「网格 n 列 / 单列大图 / 横条 / 文字行」四族；按钮类
-  // （scroll_button 等）与导航条目仍按下面的规则挡掉。
-  const cardCols = {
-    '',
-    'card',
-    'film',
-    // 网格与单列
-    'movie_4',
-    'movie_5',
-    'movie_3',
-    'movie_2',
-    'movie_1',
-    'movie_1_left_pic',
-    'movie_1_vertical_pic',
-    'movie_1_vertical_pic_blur',
-    'movie_1_center',
-    'movie_h_1',
-    'movie_h_2',
-    'movie_h_3',
-    'movie_h_4',
-    'movie_h_5',
-    'novel_1',
-    'novel_2',
-    'novel_3',
-    'novel_4',
-    'book_1',
-    'book_2',
-    'book_3',
-    'read_1',
-    'read_2',
-    'read_3',
-    // 图集
-    'pic_1',
-    'pic_1_full',
-    'pic_1_center',
-    'pic_2',
-    'pic_3',
-    'pic_4',
-    'pic_5',
-    'image_1',
-    'image_2',
-    'image_3',
-    // banner / 轮播（单列宽幅）
-    'banner',
-    'banner_1',
-    'banner_2',
-    'slide',
-    'slide_1',
-    'carousel',
-    'swiper',
-    // 纯文字行 / 单列列表
-    'text_1',
-    'text_2',
-    'text_3',
-    'text_4',
-    'text_5',
-    'list_1',
-    'line_1',
-  };
   final items = <DramaSiteItem>[];
   final seen = <String>{};
   for (final raw in rawItems) {
     if (raw is! Map) continue;
     final col = haikuoItemColType(raw);
-    if (!cardCols.contains(col)) continue;
+    if (!_haikuoCardCols.contains(col)) continue;
     final url = haikuoItemUrl(raw);
     if (url.isEmpty) continue;
     if (url.startsWith('hiker://empty') && !url.contains('@rule=')) continue;
@@ -911,7 +993,7 @@ List<DramaSiteItem> haikuoMapCatalogItems(
         title: title.isEmpty ? '未命名' : title,
         cover: pic,
         remark: haikuoItemDesc(raw),
-        colType: col,
+        colType: haikuoNormalizeColType(col),
         picHeaders: haikuoItemPicHeaders(raw),
         kind: meta.kind,
         folderId: meta.folderId,
@@ -1022,7 +1104,7 @@ DramaSiteDetail haikuoMapDetailItems(
     if ((isEpisodeCol || haikuoIsPlayEntry(url)) &&
         url.isNotEmpty &&
         !url.startsWith('hiker://empty')) {
-      final epTitle = title.isEmpty ? '选集' : title;
+      final epTitle = title.isEmpty ? '选集' : haikuoPlainTitle(title);
       episodes.add(
         DramaSiteEpisode(videoId: url, title: epTitle, seriesId: fallbackId),
       );
@@ -1052,9 +1134,12 @@ DramaSiteDetail haikuoMapDetailItems(
 
   return DramaSiteDetail(
     id: fallbackId,
-    title: head != null && haikuoItemTitle(head).isNotEmpty
-        ? haikuoItemTitle(head)
-        : fallbackTitle,
+    // 详情页是共享标准详情页：标题只去 INV-17 标记，不着色。
+    title: haikuoPlainTitle(
+      head != null && haikuoItemTitle(head).isNotEmpty
+          ? haikuoItemTitle(head)
+          : fallbackTitle,
+    ),
     cover: head != null && haikuoItemPic(head).isNotEmpty
         ? haikuoItemPic(head)
         : fallbackCover,

@@ -670,7 +670,9 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                   return HomeMediaCard(
                     item: MediaItem(
                       id: item.id,
-                      title: item.title,
+                      // INV-17：MediaItem 标题只留去标记后的纯文本，
+                      // 着色段另走 titleSpans（占位字形与语义标签同此）。
+                      title: haikuoPlainTitle(item.title),
                       cover: item.cover,
                       author: '',
                       badge: '',
@@ -681,6 +683,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                       actressAvatarName: item.isActressFolder ? item.title : '',
                     ),
                     coverWidth: width,
+                    titleSpans: _haikuoTitleSpans(item.title),
                     previewId: 'site:${widget.siteId}:${item.id}',
                     previewResolver: item.isFolder
                         ? null
@@ -703,6 +706,34 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
               ),
             ),
           );
+        case MixedBlockKind.icon:
+          // 图标宫格：方形图标 + 标题，列数按 icon_N（56px 图 + 两行标题）。
+          final iconColumns = block.columns.clamp(1, 5);
+          slivers.add(
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(homeGutter, 0, homeGutter, 16),
+              sliver: SliverGrid(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: iconColumns,
+                  crossAxisSpacing: homeGridGap,
+                  mainAxisSpacing: 12,
+                  mainAxisExtent: 104,
+                ),
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) => _MixedIconCell(
+                    item: block.items[index],
+                    colType: block.colType,
+                    onTap: () => openDramaSiteItem(
+                      context,
+                      widget.siteId,
+                      block.items[index],
+                    ),
+                  ),
+                  childCount: block.items.length,
+                ),
+              ),
+            ),
+          );
         case MixedBlockKind.row:
           slivers.add(
             SliverPadding(
@@ -711,6 +742,9 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                 delegate: SliverChildBuilderDelegate(
                   (context, index) => _MixedRowCard(
                     item: block.items[index],
+                    // icon_1_left_pic 是左图右文大图横条（96px、16/10），
+                    // 与 movie_1_left_pic 同口径。
+                    wide: block.colType == 'icon_1_left_pic',
                     onTap: () => openDramaSiteItem(
                       context,
                       widget.siteId,
@@ -785,11 +819,9 @@ class _MixedBannerCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
+                    _haikuoTitleText(
                       item.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
+                      const TextStyle(
                         color: Colors.white,
                         fontSize: 15,
                         fontWeight: FontWeight.w700,
@@ -821,11 +853,14 @@ class _MixedBannerCard extends StatelessWidget {
 }
 
 /// 混排横条:左封面(3:4 小图)右标题 + 备注,单列一条。
+/// [wide] 为真时是左图右文大图横条（96px、16/10，与一期
+/// `.thumb.wide` 同口径，icon_1_left_pic 用）。
 class _MixedRowCard extends StatelessWidget {
-  const _MixedRowCard({required this.item, required this.onTap});
+  const _MixedRowCard({required this.item, required this.onTap, this.wide = false});
 
   final DramaSiteItem item;
   final VoidCallback onTap;
+  final bool wide;
 
   @override
   Widget build(BuildContext context) {
@@ -839,9 +874,9 @@ class _MixedRowCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             SizedBox(
-              width: 74,
+              width: wide ? 96 : 74,
               child: AspectRatio(
-                aspectRatio: 3 / 4,
+                aspectRatio: wide ? 16 / 10 : 3 / 4,
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(8),
                   child: _MixedCover(cover: item.cover, title: item.title),
@@ -853,11 +888,9 @@ class _MixedRowCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
+                  _haikuoTitleText(
                     item.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    const TextStyle(
                       color: Colors.white,
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
@@ -916,11 +949,10 @@ class _MixedTextRow extends StatelessWidget {
               const SizedBox(width: 10),
             ],
             Expanded(
-              child: Text(
+              child: _haikuoTitleText(
                 item.title,
+                const TextStyle(color: Colors.white, fontSize: 14),
                 maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white, fontSize: 14),
               ),
             ),
             if (item.remark.isNotEmpty)
@@ -943,10 +975,14 @@ class _MixedTextRow extends StatelessWidget {
 /// 混排段的封面:有地址就加载,没有/加载失败退成名字首字占位
 /// （照演员库头像口径）,卡片形状不塌、不留空白块。
 class _MixedCover extends StatelessWidget {
-  const _MixedCover({required this.cover, this.title = ''});
+  const _MixedCover({required this.cover, this.title = '', this.fit = BoxFit.cover});
 
   final String cover;
   final String title;
+
+  /// 图怎么填满格子：默认裁剪（cover）；icon_5_no_crop 用 contain
+  /// 完整显示，不裁剪。
+  final BoxFit fit;
 
   Widget _placeholder() {
     final name = title.trim();
@@ -972,10 +1008,109 @@ class _MixedCover extends StatelessWidget {
     if (cover.isEmpty) return _placeholder();
     return Image.network(
       cover,
-      fit: BoxFit.cover,
+      fit: fit,
       errorBuilder: (context, error, stack) => _placeholder(),
     );
   }
+}
+
+/// 混排图标宫格：方形图标 + 标题。`round` 圆角 28，否则 12；
+/// `no_crop` 图完整显示（contain），否则裁剪（cover）；
+/// `fill` 图宽撑满格。
+class _MixedIconCell extends StatelessWidget {
+  const _MixedIconCell({
+    required this.item,
+    required this.colType,
+    required this.onTap,
+  });
+
+  final DramaSiteItem item;
+  final String colType;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final round = colType.contains('round');
+    final noCrop = colType.contains('no_crop');
+    final fill = colType.contains('fill');
+    return InkWell(
+      key: ValueKey('mixed-icon-${item.id}'),
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Column(
+        children: [
+          SizedBox(
+            width: fill ? double.infinity : 56,
+            height: 56,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(round ? 28 : 12),
+              child: _MixedCover(
+                cover: item.cover,
+                title: item.title,
+                fit: noCrop ? BoxFit.contain : BoxFit.cover,
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          _haikuoTitleText(
+            item.title,
+            const TextStyle(
+              color: Colors.white,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              height: 1.3,
+            ),
+            textAlign: TextAlign.center,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// INV-17 标题富文本：双引号标记段着色（与 [haikuoTitleSegments] 同口径）。
+/// 无标记回 null，调用方画原 Text；有标记才画 Text.rich。
+InlineSpan? _haikuoTitleSpans(String raw) {
+  final segments = haikuoTitleSegments(raw);
+  if (segments.length == 1 && segments.first.color == null) return null;
+  return TextSpan(
+    children: [
+      for (final seg in segments)
+        TextSpan(
+          text: seg.text,
+          style: seg.color == 'red'
+              ? const TextStyle(color: Color(0xFFFF0000))
+              : seg.color == 'orange'
+                  ? const TextStyle(color: Color(0xFFF0983C))
+                  : null,
+        ),
+    ],
+  );
+}
+
+Widget _haikuoTitleText(
+  String raw,
+  TextStyle style, {
+  int maxLines = 2,
+  TextAlign? textAlign,
+}) {
+  final spans = _haikuoTitleSpans(raw);
+  if (spans == null) {
+    return Text(
+      raw,
+      maxLines: maxLines,
+      overflow: TextOverflow.ellipsis,
+      textAlign: textAlign,
+      style: style,
+    );
+  }
+  return Text.rich(
+    spans,
+    maxLines: maxLines,
+    overflow: TextOverflow.ellipsis,
+    textAlign: textAlign ?? TextAlign.start,
+    style: style,
+  );
 }
 
 /// 触底自动加载哨兵：放在列表末尾的零高组件，监听外层滚动位置，

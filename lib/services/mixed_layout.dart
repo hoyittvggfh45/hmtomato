@@ -21,6 +21,9 @@ enum MixedBlockKind {
 
   /// 纯文字行:一行一条,没有封面也照样能看。
   text,
+
+  /// 图标宫格:方形图标 + 标题,列数按 `icon_N`。
+  icon,
 }
 
 /// 一段(连续同版式)条目。
@@ -97,6 +100,8 @@ MixedBlockKind mixedKindOf(String colType, int columns) {
       raw.startsWith('line_1')) {
     return MixedBlockKind.row;
   }
+  // 图标宫格：icon_1_left_pic 含 left_pic，行判定在先，不会误进 icon 段。
+  if (raw.startsWith('icon_')) return MixedBlockKind.icon;
   final spec = ruleSkeletonSpec(raw);
   switch (spec.family) {
     case RuleCardFamily.text:
@@ -127,7 +132,7 @@ List<MixedBlock> buildMixedBlocks(
         : items[i].colType.trim();
     final spec = ruleSkeletonSpec(effectiveCol);
     final kind = mixedKindOf(effectiveCol, fallbackColumns);
-    final columns = kind == MixedBlockKind.grid
+    final columns = kind == MixedBlockKind.grid || kind == MixedBlockKind.icon
         ? (effectiveCol.trim().isEmpty
               ? fallbackColumns.clamp(1, 5)
               : spec.columns)
