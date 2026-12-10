@@ -114,7 +114,7 @@ void main() {
     // ignore: avoid_print
     print('MOYI_PREVIEW pumped');
 
-    expect(find.text('鸿蒙视界'), findsOneWidget);
+    expect(find.text('万源同观'), findsOneWidget);
     expect(find.text('热播推荐'), findsOneWidget);
     // 「猜你想看」在两段网格后半段：844 高画布下它在首屏外，
     // CustomScrollView 懒加载还没建出，直接断言必是 0 个；
@@ -129,7 +129,7 @@ void main() {
     );
     expect(find.text('猜你想看'), findsOneWidget);
     await tester.scrollUntilVisible(
-      find.text('鸿蒙视界'),
+      find.text('万源同观'),
       -300,
       scrollable: find.byType(Scrollable).first,
     );

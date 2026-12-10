@@ -65,7 +65,7 @@ val hasReleaseSigning = listOf(
 ).all { it != null }
 
 android {
-    namespace = "com.hongmeng.fanqie"
+    namespace = "com.wanyuan.tongguan"
     compileSdk = flutter.compileSdkVersion
     // Compile the in-repository crypto core with the NDK's 16 KiB support.
     ndkVersion = "28.2.13676358"
@@ -101,7 +101,7 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.hongmeng.shijie"
+        applicationId = "com.wanyuan.tongguan"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -119,7 +119,7 @@ android {
         // --target-platform flag in CI keeps the build to arm64, and
         // scripts/verify_android_apk.py --abi rejects any unexpected
         // ABI in the APK.
-        // 鸿蒙番茄（2026-12-04 接手定版）：只出 arm64-v8a 64 位单架构包。
+        // 万源同观（2026-12-04 接手定版）：只出 arm64-v8a 64 位单架构包。
         // 此前两档通吃（arm64 + armeabi-v7a）在 CI 的 1.5G Gradle 堆下
         // packageRelease / mergeReleaseNativeDebugMetadata 必 OOM，
         // v2026.12.20 / v2026.12.21 构建皆死于此、发布页从未出包。

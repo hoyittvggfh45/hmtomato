@@ -84,7 +84,7 @@ class LinkSwapMemory {
   /// 系统清掉，用户说的正是「卸载重做、重新挂载又要换」。所以再往
   /// 手机存储的 MYTV 目录写一份小镜像——那个目录随手机走、重装还在。
   /// 目录不存在时尽力建出，建不出（没权限）才跳过，不影响主存储。
-  static const String mirrorFileName = '.hmtomato_link_swap.json';
+  static const String mirrorFileName = '.wanyuan-tongguan_link_swap.json';
 
   Future<Directory?> _mirrorDirectory() async {
     try {

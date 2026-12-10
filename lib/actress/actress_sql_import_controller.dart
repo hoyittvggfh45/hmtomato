@@ -494,7 +494,7 @@ class ActressDbTaskController extends ChangeNotifier {
         text.contains('eacces') ||
         text.contains('errno = 13') ||
         text.contains('pathaccessexception')) {
-      return '系统不让读这个文件（没有读取权限）。安卓 11 以上：到系统设置 → 应用 → 鸿蒙视界 → 权限里打开「所有文件访问权限」；或者把文件先放进手机的「下载」文件夹，再重新选一次导入';
+      return '系统不让读这个文件（没有读取权限）。安卓 11 以上：到系统设置 → 应用 → 万源同观 → 权限里打开「所有文件访问权限」；或者把文件先放进手机的「下载」文件夹，再重新选一次导入';
     }
     if (text.contains('timeoutexception')) {
       return '读取文件超时，导入没能完成。原数据库没有改动，重新导一次试试';

@@ -95,7 +95,7 @@ class PlayerFailureReport {
       }
     }
     return [
-      '鸿蒙视界播放诊断',
+      '万源同观播放诊断',
       '应用版本：$version',
       if (Platform.isAndroid)
         '设备：${_safeText(environment['model'] as String? ?? '未获取')}',

@@ -14,24 +14,18 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../services/platform_channel.dart';
 import 'auth_seed.dart';
 
-/// 鉴权频道（公开频道预览页，无需 token / 登录 / 凭据）。
-const String kAuthFeedUrl = 'https://t.me/s/hmsjjq';
+/// 鉴权主源（2026-12-10 改名后）：GitHub 仓内镜像鉴权帖原文（纯文本）。
+/// TG 频道那路已移除。拉闸以仓库/CF 为准。
+const String kAuthFeedRepoUrl =
+    'https://raw.githubusercontent.com/hoyittvggfh45/wanyuan-tongguan/main/auth/feed.txt';
 
-/// 备用鉴权源（用户 2026-12-09 批准新增）：GitHub 仓内镜像同一条鉴权帖
-/// 原文（纯文本，与频道帖同格式）。只在主源拉取全部失败时才读；
-/// 主源拉到即以主源为唯一权威（主源拉闸不被备用覆盖、主源正常不被
-/// 备用误拦），备用内容走同一套解析与验签判定，不放宽任何规则。
-const String kAuthFeedBackupUrl =
-    'https://raw.githubusercontent.com/hoyittvggfh45/hmtomato-shell/main/auth/feed.txt';
-
-/// CF 线路（用户 2026-12-09 批准新增第三源）：Cloudflare Worker 托管
-/// 同一鉴权帖原文（纯文本，与 auth/feed.txt 同格式，部署见
-/// tools/auth_cf_worker/）。只在 TG 主源与 GitHub 镜像都拉不到时才读；
-/// 拉闸以主源为准口径不变，CF 内容走同一套解析与验签判定，不放宽。
+/// CF 线路：Cloudflare Worker 托管同一鉴权帖原文（纯文本，与
+/// auth/feed.txt 同格式，部署见 tools/auth_cf_worker/）。只在仓库主源
+/// 拉不到时才读；拉闸以仓库/CF 为准，任一源拉闸都 fail-closed 拦住。
 const String kAuthFeedCfUrl = 'https://hmauth.ystv.top/feed.txt';
 
 /// 官方包名。四壳同步时只改这一行。
-const String kAuthOfficialPackage = 'com.hongmeng.shijie';
+const String kAuthOfficialPackage = 'com.wanyuan.tongguan';
 
 /// 允许的发布钥数量上限（帖里可以写「签名：」「签名2：」… 多把，
 /// 本地构建钥与云端构建钥各自对号，两把都对不上才闪退）。
@@ -44,13 +38,13 @@ const List<String> kAuthCoreAssets = <String>[
   'assets/auth/core_local.bin',
 ];
 
-/// 鉴权帖第一行的固定标记。频道里找「最新一条以它开头的帖子」。
+/// 鉴权帖第一行的固定标记：帖子必须以它开头。
 const String kAuthMark = '🔐';
 
 /// 拉取超时（指南：8 秒；正常网络下鉴权门最多多花 3 秒）。
 const Duration kAuthFetchTimeout = Duration(seconds: 8);
 
-/// 拉取尝试次数：t.me 在部分网络下 DNS 污染/瞬断是常态，单次失败就拦
+/// 拉取尝试次数：仓库/CF 在部分网络下瞬断是常态，单次失败就拦
 /// 会误伤正常用户；重试只重复拉同一地址，不改鉴权源与判定。
 const int kAuthFetchAttempts = 3;
 
@@ -95,28 +89,9 @@ class AuthFeed {
         signatures: _signatures,
       );
 
-  /// 从 `t.me/s/<channel>` 预览页 HTML 里取最新一条鉴权帖。
-  ///
-  /// 解析规则与指南第 2 节一致：第一行必须是 [kAuthMark]；
-  /// `状态` 只认「正常 / 拉闸」；`签名` 必须是 64 位 hex。
-  /// 任何一项不符合就返回 null——**不猜、不放宽**，调用方按「鉴权异常」拦住。
-  static AuthFeed? parse(String html, {DateTime? now}) {
-    if (html.isEmpty) return null;
-    // 一条消息一个 text 容器。非贪婪到最近的 </div>：海阔的鉴权帖是自己发的
-    // 纯文本（两行），里面不会有嵌套 div。
-    final blockRe =
-        RegExp(r'<div class="tgme_widget_message_text[^"]*"[^>]*>([\s\S]*?)</div>');
-    final blocks = blockRe.allMatches(html).toList();
-    for (final block in blocks.reversed) {
-      final text = _htmlToText(block.group(1) ?? '');
-      if (!text.trimLeft().startsWith(kAuthMark)) continue;
-      return _fromText(text, now: now);
-    }
-    return null;
-  }
-
-  /// 从备用源纯文本镜像解析：内容就是鉴权帖原文，规则与 [parse] 完全一致
-  /// （标记开头、状态只认正常/拉闸、签名 64 位 hex），不猜不放宽。
+  /// 从仓库/CF 纯文本鉴权帖解析：内容就是鉴权帖原文，规则是标记开头、
+  /// 状态只认正常/拉闸、签名 64 位 hex，任何一项不符合就返回 null——
+  /// 不猜、不放宽，调用方按「鉴权异常」拦住。
   static AuthFeed? parseText(String text, {DateTime? now}) {
     if (!text.trimLeft().startsWith(kAuthMark)) return null;
     return _fromText(text.trim(), now: now);
@@ -241,12 +216,13 @@ class AuthDecision {
       AuthDecision._(verdict: AuthVerdict.tampered, channelState: reason);
 }
 
-/// 启动鉴权门（指南第 4 节）。
+/// 启动鉴权门。
 ///
-/// 启动第一步跑：包名自检 → 签名自检（与频道鉴权帖比对）→ 状态检查 →
+/// 启动第一步跑：包名自检 → 签名自检（与仓库/CF 鉴权帖比对）→ 状态检查 →
 /// 解密鉴权核心拿启动密钥。任何一步不过都不进主界面。
 ///
-/// 可注入 [probe] / [fetch] / [cache] 便于单测（真机上走默认实现）。
+/// 可注入 [probe] / [fetchRepo] / [fetchCf] / [readCache] 便于单测
+/// （真机上走默认实现）。
 class AuthGate {
   AuthGate._();
 
@@ -268,8 +244,7 @@ class AuthGate {
   /// 跑一次鉴权门。
   Future<AuthDecision> enforce({
     Future<Map<String, dynamic>?> Function()? probe,
-    Future<AuthFeed?> Function()? fetch,
-    Future<AuthFeed?> Function()? fetchBackup,
+    Future<AuthFeed?> Function()? fetchRepo,
     Future<AuthFeed?> Function()? fetchCf,
     Future<AuthFeed?> Function()? readCache,
     Future<void> Function(AuthFeed)? writeCache,
@@ -303,12 +278,11 @@ class AuthGate {
     }
 
     final now = (clock ?? DateTime.now)();
-    // 拉取顺序：TG 主源（重试）→ GitHub 镜像（重试）→ CF 线路（重试）
-    // → 24h 缓存。主源拉到即唯一权威：主源拉闸不查备用（防旧镜像绕过
-    // 拉闸），主源正常不被备用内容误拦；备用/CF 只救「前面源完全拉不
-    // 到」的用户，且其拉闸同样 fail-closed 拦住。任一源成功都刷新缓存。
-    var feed = await (fetch ?? _fetchFeed)();
-    feed ??= await (fetchBackup ?? _fetchBackupFeed)();
+    // 拉取顺序：仓库主源（重试）→ CF 线路（重试）→ 24h 缓存。
+    // 先拉到的源即唯一权威：仓库拉闸不查 CF（防旧镜像绕过拉闸），
+    // 仓库正常不被 CF 内容误拦；CF 只救「仓库完全拉不到」的用户，
+    // 且其拉闸同样 fail-closed 拦住。任一源成功都刷新缓存。
+    var feed = await (fetchRepo ?? _fetchRepoFeed)();
     feed ??= await (fetchCf ?? _fetchCfFeed)();
     if (feed == null) {
       final cached = await (readCache ?? _readCache)();
@@ -367,10 +341,8 @@ class AuthGate {
     }
   }
 
-  Future<AuthFeed?> _fetchFeed() => _fetchFrom(kAuthFeedUrl, AuthFeed.parse);
-
-  Future<AuthFeed?> _fetchBackupFeed() =>
-      _fetchFrom(kAuthFeedBackupUrl, AuthFeed.parseText);
+  Future<AuthFeed?> _fetchRepoFeed() =>
+      _fetchFrom(kAuthFeedRepoUrl, AuthFeed.parseText);
 
   Future<AuthFeed?> _fetchCfFeed() =>
       _fetchFrom(kAuthFeedCfUrl, AuthFeed.parseText);
@@ -521,30 +493,4 @@ class AuthGate {
   /// 测试用：重置已解锁状态。
   @visibleForTesting
   void resetBootForTest() => _boot = null;
-}
-
-/// HTML 片段 → 纯文本（帖子只有 br / a / emoji 图片）。
-String _htmlToText(String html) {
-  var text = html
-      .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
-      .replaceAll(RegExp(r'<[^>]+>'), '');
-  const entities = {
-    '&amp;': '&',
-    '&lt;': '<',
-    '&gt;': '>',
-    '&quot;': '"',
-    '&#39;': "'",
-    '&#x27;': "'",
-    '&nbsp;': ' ',
-  };
-  entities.forEach((key, value) => text = text.replaceAll(key, value));
-  text = text.replaceAllMapped(
-    RegExp(r'&#x([0-9a-fA-F]+);'),
-    (m) => String.fromCharCode(int.tryParse(m.group(1)!, radix: 16) ?? 63),
-  );
-  text = text.replaceAllMapped(
-    RegExp(r'&#(\d+);'),
-    (m) => String.fromCharCode(int.tryParse(m.group(1)!) ?? 63),
-  );
-  return text.trimRight();
 }

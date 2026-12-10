@@ -13,7 +13,7 @@ import 'js_bridge.dart';
 /// 落点：lib/services/js_xptv_runtime.dart（与 js_catvod_runtime.dart 同级）。
 /// 前置：libregexp 类内 \\- 补丁（FIX_CATSOURCE_QUICKJS_REGEX_1267.md 第一层）。
 const String _xptvPrelude = r'''
-// XPTV App 单站蜘蛛运行时垫片（鸿蒙视界 QuickJS 内运行）
+// XPTV App 单站蜘蛛运行时垫片（万源同观 QuickJS 内运行）
 // 注入顺序：本文件 -> 蜘蛛脚本 -> 驱动脚本（同一 eval，与猫源运行时同模式）。
 // 覆盖面以 fangkuia/XPTV js/ 48 个样本实测 API 为准；未覆盖项显式抛中文错误，不静默返回空。
 (function () {

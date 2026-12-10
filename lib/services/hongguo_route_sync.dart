@@ -33,7 +33,7 @@ class HongguoRouteSync {
   /// 文件在本仓 mirror/hongguo_routes.json，合并推送后生效；在此
   /// 之前拉不到会自动落到包内基线，无副作用。
   static const mirrorRawUrl =
-      'https://raw.githubusercontent.com/hoyittvggfh45/hmtomato/main/mirror/hongguo_routes.json';
+      'https://raw.githubusercontent.com/hoyittvggfh45/wanyuan-tongguan/main/mirror/hongguo_routes.json';
 
   static const _proxyPrefixes = ['https://gh-proxy.com/', 'https://gh-proxy.org/'];
 

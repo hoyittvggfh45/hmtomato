@@ -96,9 +96,12 @@ void main() {
       }
     });
 
-    test('全索引绿点分布（168 绿：海阔包接桥转绿，py 57 绿、live 全红）', () {
+    // 2026-12-09 app/env 分类删除后，60 条 app/env 不再可装：绿点从 168
+    // 降到 109（py 57 + jar 51 + hiker 1；其余 59 条无格式条目全是
+    // app/env，live 全红、module 在非空壳版不可装）。
+    test('全索引绿点分布（109 绿：海阔包接桥转绿，py 57 绿、live 全红）', () {
       final entries = fixtureEntries();
-      expect(entries.where((e) => e.installable).length, 168);
+      expect(entries.where((e) => e.installable).length, 109);
       final pys = entries.where((e) => e.fxpKind == 'py').toList();
       expect(pys.length, 57);
       expect(pys.every((e) => e.installable), isTrue);
