@@ -708,7 +708,7 @@ void main() {
         isTrue,
       );
       expect(
-        File('${mirrorDir.path}/.hmtomato_link_swap.json').existsSync(),
+        File('${mirrorDir.path}/.wanyuan-tongguan_link_swap.json').existsSync(),
         isTrue,
       );
       // 模拟卸载重装：私有目录被清（全新空目录），镜像目录不变。
@@ -764,7 +764,7 @@ void main() {
       );
       expect(missingMirrorDir.existsSync(), isTrue);
       expect(
-        File('${missingMirrorDir.path}/.hmtomato_link_swap.json')
+        File('${missingMirrorDir.path}/.wanyuan-tongguan_link_swap.json')
             .existsSync(),
         isTrue,
       );

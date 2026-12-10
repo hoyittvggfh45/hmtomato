@@ -120,7 +120,7 @@ Future<void> main() async {
   await runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
     // 网络容灾（DoH）先装再跑鉴权门：鉴权帖拉取走 package:http，
-    // 此前 HttpOverrides 在鉴权之后才装，t.me 在 DNS 污染网络下裸直连
+    // 此前 HttpOverrides 在鉴权之后才装，仓库/CF 在 DNS 污染网络下裸直连
     // 必挂、部分用户整页「鉴权异常」。只调装配顺序，不改鉴权源与判定。
     try {
       await NetResiliencePreferences.instance.load();
@@ -128,7 +128,7 @@ Future<void> main() async {
     } catch (_) {
       // 容灾装配失败不挡鉴权门，拉取退回系统 DNS。
     }
-    // 启动第一步：鉴权门（包名自检 → 签名自检 → 频道鉴权帖状态 → 解密核心）。
+    // 启动第一步：鉴权门（包名自检 → 签名自检 → 仓库/CF 鉴权帖状态 → 解密核心）。
     // 换包名/换签名/核心解不开 = 篡改，直接退出进程，不显示任何界面；
     // 拉闸、鉴权源拉不到、断网无缓存 = 整页提示，不进主界面。
     Future<void> bootAfterAuth() async {
@@ -654,7 +654,7 @@ class _FqAppState extends State<FqApp> {
                       child: framed,
                     );
                   },
-                  title: '鸿蒙视界',
+                  title: '万源同观',
                   debugShowCheckedModeBanner: false,
                   // OLED 纯黑只在深色下生效（浅色时 createTheme 直接忽略）。
                   theme: _theme(

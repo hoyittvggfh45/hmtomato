@@ -1,8 +1,8 @@
 # 鉴权 CF 线路
 
-App 拉取顺序：TG 主源 → GitHub 镜像 `auth/feed.txt` → CF 线路
-`https://hmauth.ystv.top/feed.txt` → 24h 缓存。CF 只救前两源都拉不到的
-用户；拉闸以主源为准，解析/验签与其它源完全一致。
+App 拉取顺序：GitHub 仓库 `auth/feed.txt` → CF 线路
+`https://hmauth.ystv.top/feed.txt` → 24h 缓存。CF 只救仓库拉不到的
+用户；拉闸以仓库/CF 为准，解析/验签与其它源完全一致。
 
 ## 形态
 
@@ -12,7 +12,7 @@ Cloudflare Worker `hongmeng-auth`（自定义域 `hmauth.ystv.top`，域名已�
 
 ## 同步纪律
 
-发鉴权帖/拉闸时三处同步：TG 频道帖、仓内 `auth/feed.txt`、
+发鉴权帖/拉闸时两处同步：仓内 `auth/feed.txt`、
 `worker.js` 内嵌文本（改后重新部署）。回源正常时内嵌文本只是兜底。
 
 ## 部署

@@ -49,8 +49,8 @@ class HomeHero extends StatelessWidget {
   /// 官方 `@string/gl`。
   static const String categoryLabel = '分类';
 
-  /// 修仙版自己的品牌名（App 标题「鸿蒙视界」），不用「魔蚁box」。
-  static const String brandName = '鸿蒙视界';
+  /// 修仙版自己的品牌名（App 标题「万源同观」），不用「魔蚁box」。
+  static const String brandName = '万源同观';
 
   /// 右上角放大镜圆钮的回调：搜索入口常驻。
   final VoidCallback onSearch;

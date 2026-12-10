@@ -1,4 +1,4 @@
-// 鸿蒙视界 TMDB 匹配 Worker（免 key 化，2026-12-08）
+// 万源同观 TMDB 匹配 Worker（免 key 化，2026-12-08）
 //
 // 形态照 Yingxia 的服务端 tmdb-match：TMDB key 只存在服务端 secret 里，
 // App 不带 key、用户不用填。本文件为自研实现，只借行为形态不搬代码。

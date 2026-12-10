@@ -1,4 +1,4 @@
-# TMDB 匹配 Worker（鸿蒙视界免 key 化）
+# TMDB 匹配 Worker（万源同观免 key 化）
 
 形态照 Yingxia 的服务端 tmdb-match：TMDB key 只存在服务端 secret 里，
 App 不带 key、用户不用在设置里填。自研实现，只借行为形态。
