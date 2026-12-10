@@ -161,9 +161,9 @@ void main() {
       expect(s.javdbImageCdnRewrite, isFalse);
     });
 
-    test('分类定稿 12 类默认全勾', () {
-      expect(panScrapeCategories.length, 12);
-      expect(s.enabledCategories.length, 12);
+    test('分类定稿 13 类默认全勾', () {
+      expect(panScrapeCategories.length, 13);
+      expect(s.enabledCategories.length, 13);
       expect(
         s.enabledCategories,
         containsAll(PanScrapeDefaults.defaultEnabledCategories),

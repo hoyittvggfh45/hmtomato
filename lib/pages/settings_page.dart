@@ -10,11 +10,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../cloud_drive/cloud_drive_browse_page.dart';
 import '../cloud_drive/cloud_drive_screen.dart';
+import '../cloud_drive/pan_scrape_auto_queue.dart';
+import '../cloud_drive/pan_scrape_settings.dart';
+import '../cloud_drive/pan_scrape_settings_page.dart';
 import '../services/app_skin.dart';
 import '../services/app_theme.dart';
 import '../services/audio_preferences.dart';
-import '../services/proxy_settings.dart';
 import '../services/native_player.dart';
 import '../services/player_enhance.dart';
 import '../services/builtin_core_mode.dart';
@@ -32,7 +35,6 @@ import '../services/subtitle_online.dart';
 import '../services/site_health.dart';
 import '../widgets/settings/settings_widgets.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
-import 'api_service_page.dart';
 import 'bottom_nav_manage_page.dart';
 import 'app_update_page.dart';
 import 'bytevc2_verify_page.dart';
@@ -45,9 +47,9 @@ import 'hongguo_route_status_page.dart';
 import 'leekos_player_settings_page.dart';
 import 'library_backup_page.dart';
 import 'ai_source_page.dart';
+import 'network_service_page.dart';
 import 'onekey_py_page.dart';
 import 'parse_center_page.dart';
-import 'proxy_settings_page.dart';
 import 'settings_category_page.dart';
 import 'site_icon_pack_page.dart';
 import 'source_management_page.dart';
@@ -365,6 +367,11 @@ class SettingsPage extends StatelessWidget {
           // 2026-12-10 服务中心清理：服务中心页与底栏「服务」页签全部
           // 去掉，8 张卡里只有云服务有用，移到设置「数据」类，点进去
           // 就是原来的云服务页（WebDAV / 115 等云盘）；其余 7 张不要。
+          // 2026-12-10 网盘页清理（1281）：网盘页上的登入进本类——
+          // 就是本项「云服务」（CloudDriveScreen，已有同类项，不另
+          // 建）；网盘浏览单列一项，点进完整网盘主体（网盘切换／搜
+          // 索全在，首页网盘档已撤下）；网盘页上的刮削设置也进本
+          // 类（原网盘页 tune 按钮的落点，点进去就是原刮削设置页）。
           SettingsItem(
             icon: LucideIcons.cloud,
             title: '云服务',
@@ -373,6 +380,36 @@ class SettingsPage extends StatelessWidget {
               context,
               MaterialPageRoute(builder: (_) => const CloudDriveScreen()),
             ),
+          ),
+          SettingsItem(
+            icon: LucideIcons.folder_search,
+            title: '网盘浏览',
+            subtitle: '网盘切换、搜索网盘视频',
+            onTap: (context, setState) => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const CloudDriveBrowsePage(),
+              ),
+            ),
+          ),
+          // 刮削设置（原网盘页 tune 按钮的落点）：点进原刮削设置页，
+          // 返回带回新设置即重建后台刮削队列（与原多媒体页同口径）。
+          SettingsItem(
+            icon: LucideIcons.wand_sparkles,
+            title: '刮削设置',
+            subtitle: '网盘刮削：自动刮削、站点链、分类文件夹',
+            onTap: (context, setState) async {
+              final initial = await PanScrapeSettingsStore().load();
+              if (!context.mounted) return;
+              final next = await Navigator.push<PanScrapeSettings>(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => PanScrapeSettingsPage(initial: initial),
+                ),
+              );
+              if (next == null) return;
+              await PanScrapeAutoBootstrap.reloadSettings(next);
+            },
           ),
           SettingsItem(
             icon: LucideIcons.bookmark,
@@ -395,17 +432,14 @@ class SettingsPage extends StatelessWidget {
           _clearHistItem(),
         ],
       ),
+      // 2026-12-10 设置合并（1281）：「网络」（内置代理与出口设置）
+      // 与「服务」（本地接口地址与可用端点）合成一项「网络与服务」，
+      // 点进去同一页：上半页代理设置、下半页本地接口，两边内容都在。
       SettingsCategory(
         icon: LucideIcons.network,
-        title: '网络',
-        subtitle: '内置代理与出口设置',
-        items: [_proxyItem()],
-      ),
-      SettingsCategory(
-        icon: LucideIcons.cpu,
-        title: '服务',
-        subtitle: '本地接口地址与可用端点',
-        pageBuilder: (_) => const ApiServicePage(),
+        title: '网络与服务',
+        subtitle: '内置代理、本地接口地址与可用端点',
+        pageBuilder: (_) => const NetworkServicePage(),
         items: const [],
       ),
       SettingsCategory(
@@ -1398,36 +1432,6 @@ class SettingsPage extends StatelessWidget {
 
   /// 总开关（默认开）：按搜索 / 详情 / 播放成功率学习站点健康度，
   /// 供搜索调度与选站弹窗状态点使用；关时不打点不排序。
-  /// 内置代理入口：尾部实时显示当前出口形态（直连／系统代理／
-  /// 手动代理），点进代理设置页细调。
-  SettingsItem _proxyItem() => SettingsItem(
-    icon: LucideIcons.network,
-    title: '内置代理',
-    subtitle: '手动代理、系统代理与直连的出口设置',
-    trailingBuilder: (context) => ValueListenableBuilder<String>(
-      valueListenable: ProxySettingsStore.instance.statusLabel,
-      builder: (context, value, _) => Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            value,
-            style: TextStyle(fontSize: 13, color: moyiMutedOnDark),
-          ),
-          const SizedBox(width: 4),
-          Icon(
-            LucideIcons.chevron_right,
-            size: 18,
-            color: moyiMutedOnDark,
-          ),
-        ],
-      ),
-    ),
-    onTap: (context, _) => Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const ProxySettingsPage()),
-    ),
-  );
-
   SettingsItem _siteHealthEnabledItem() => SettingsItem(
     icon: LucideIcons.activity,
     title: '站点健康排序',

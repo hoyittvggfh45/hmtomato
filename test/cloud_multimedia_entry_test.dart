@@ -164,7 +164,17 @@ void main() {
 
     testWidgets('未登录：空态 + 去网盘登录钮', (tester) async {
       await tester.pumpWidget(
-        scene(CloudMultimediaBody(driveEntries: () => const [])),
+        scene(
+          CloudMultimediaBody(
+            driveEntries: () => const [],
+            // 假管线：空态与管线无关，但不挂后台队列——队列是进程
+            // 级单例、带 30 秒定时器，挂上会让收尾报定时器残留。
+            coverFetcher: (_) async => '',
+            metadataFetcher:
+                ({required String title, String? year, String? typeHint}) async =>
+                    null,
+          ),
+        ),
       );
       await settle(tester);
       expect(find.byKey(const ValueKey('pan-multimedia-empty')), findsOneWidget);

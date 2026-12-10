@@ -70,6 +70,42 @@ void main() {
       expect(id.parsed?.episode, 5);
     });
 
+    test('裸女优名（报障六名）：日文文件夹名认 actress 型', () {
+      for (final name in ['麻美ゆま', '七ツ森りり', '桜空もも', '君島みお', 'ひなたまりん', '鳳華りん']) {
+        final id = panIdentify(name);
+        expect(id.kind, PanScrapeKind.actress, reason: name);
+        expect(id.actressName, name, reason: name);
+        expect(id.stableKey, startsWith('actress:'), reason: name);
+      }
+    });
+
+    test('裸女优名：编号后缀与合集尾巴剥掉再认', () {
+      expect(panIdentify('桜空もも 001').actressName, '桜空もも');
+      expect(panIdentify('麻美ゆま-01').actressName, '麻美ゆま');
+      expect(panIdentify('君島みお (1)').actressName, '君島みお');
+      expect(panIdentify('麻美ゆま合集').actressName, '麻美ゆま');
+      for (final name in ['桜空もも 001', '麻美ゆま-01', '君島みお (1)']) {
+        expect(panIdentify(name).kind, PanScrapeKind.actress, reason: name);
+      }
+    });
+
+    test('裸女优名：罗马音全名与中文名也认', () {
+      final romaji = panIdentify('Asami Yuma');
+      expect(romaji.kind, PanScrapeKind.actress);
+      expect(romaji.actressName, 'Asami Yuma');
+      expect(panIdentify('刘亦菲').kind, PanScrapeKind.actress);
+    });
+
+    test('单个英文词不是人名：仍走影视链', () {
+      expect(panIdentify('Avatar').kind, PanScrapeKind.film);
+      expect(panIdentify('Avatar').actressName, isNull);
+    });
+
+    test('裸女优名不抢番号与国产分型', () {
+      expect(panIdentify('SSIS-001 麻美ゆま.mp4').kind, PanScrapeKind.coded);
+      expect(panIdentify('麻豆传媒 MD-0123 某标题.mp4').kind, PanScrapeKind.domestic);
+    });
+
     test('国产：麻豆番号前缀归国产型', () {
       final id = panIdentify('麻豆传媒 MD-0123 某标题.mp4');
       expect(id.kind, PanScrapeKind.domestic);

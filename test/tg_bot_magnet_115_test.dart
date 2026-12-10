@@ -1,16 +1,23 @@
 // TG 机器人收磁力 → 115 自动离线：key 存取（本地、无默认值）、
 // getUpdates 解析、轮询提交去重、完成判定。
+//
+// 2026-12-10 网盘页清理（1281）：机器人卡片从 115 离线任务页
+// 移进登入页（CloudDriveScreen）；widget 测试改泵卡片本体
+// [TgBotMagnetCard]，断言同一套交互（填 key 保存、开轮询收磁力、
+// 完成通知、可播），离线任务页不再挂它。
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/cloud_drive/cloud_115_offline.dart';
 import 'package:fqapp/cloud_drive/cloud_credential_store.dart';
 import 'package:fqapp/cloud_drive/cloud_drive_types.dart';
-import 'package:fqapp/cloud_drive/cloud_pan115_offline_page.dart';
 import 'package:fqapp/cloud_drive/tg_bot_magnet.dart';
+import 'package:fqapp/cloud_drive/tg_bot_magnet_card.dart';
 
 const _token =
     '123456789:AAEabcdefghijklmnopqrstuvwxyz0123456789';
@@ -31,6 +38,7 @@ Map<String, dynamic> _msg(int id, String text) => {
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    TgBotMagnetPoller.resetForTest();
   });
 
   group('key 存取', () {
@@ -277,7 +285,155 @@ void main() {
     });
   });
 
-  testWidgets('离线页：填 key 保存、开轮询收磁力、完成通知、可播', (tester) async {
+  group('409 冲突与 webhook（2026-12-10 磁力入库 409 报障）', () {
+    test('productionFetch 遇 409 抛冲突异常，不再是含糊的轮询失败', () async {
+      final fetch = TgBotMagnetPoller.productionFetch(
+        MockClient(
+          (_) async => http.Response(
+            '{"ok":false,"description":"Conflict: terminated by other getUpdates request"}',
+            409,
+          ),
+        ),
+        _token,
+      );
+      await expectLater(fetch(), throwsA(isA<TgBotConflictException>()));
+      // 冲突文案讲清是别处在轮询或挂了 webhook、本机已停。
+      try {
+        await fetch();
+        fail('应抛冲突异常');
+      } on TgBotConflictException catch (e) {
+        expect(e.message, contains('已在别处轮询'));
+        expect(e.message, contains('已停止轮询'));
+      }
+    });
+
+    test('productionFetch 401 仍是 key 无效、500 仍是普通轮询失败', () async {
+      final badKey = TgBotMagnetPoller.productionFetch(
+        MockClient((_) async => http.Response('{"ok":false}', 401)),
+        _token,
+      );
+      await expectLater(badKey(), throwsA(isA<Exception>()));
+      try {
+        await badKey();
+        fail('应抛错');
+      } catch (e) {
+        expect(e.toString(), contains('key 无效'));
+      }
+      final serverError = TgBotMagnetPoller.productionFetch(
+        MockClient((_) async => http.Response('oops', 500)),
+        _token,
+      );
+      await expectLater(serverError(), throwsA(isA<Exception>()));
+    });
+
+    test('fetchWebhookUrl：挂了回地址、没挂回空串、查失败回空串', () async {
+      final withHook = await TgBotMagnetPoller.getWebhookUrl(
+        MockClient(
+          (_) async => http.Response(
+            '{"ok":true,"result":{"url":"https://example.com/hook"}}',
+            200,
+          ),
+        ),
+        _token,
+      );
+      expect(withHook, 'https://example.com/hook');
+      final noHook = await TgBotMagnetPoller.getWebhookUrl(
+        MockClient(
+          (_) async => http.Response('{"ok":true,"result":{"url":""}}', 200),
+        ),
+        _token,
+      );
+      expect(noHook, '');
+      final failed = await TgBotMagnetPoller.getWebhookUrl(
+        MockClient((_) async => http.Response('nope', 500)),
+        _token,
+      );
+      expect(failed, '');
+    });
+
+    test('409 停轮询不重试：首轮即停，定时器不再跑', () async {
+      var calls = 0;
+      var conflicts = 0;
+      final poller = TgBotMagnetPoller(
+        fetchUpdates: ({int? offset, int? timeoutSeconds}) async {
+          calls++;
+          throw const TgBotConflictException();
+        },
+        submit: (_) async => const Pan115SubmitResult(ok: true),
+        listTasks: () async => const [],
+        onEvent: (_) {},
+        pollInterval: const Duration(milliseconds: 50),
+      );
+      poller.onConflict = (_) => conflicts++;
+      await poller.start();
+      expect(poller.running, isFalse);
+      expect(poller.hasConflict, isTrue);
+      expect(calls, 1);
+      expect(conflicts, 1);
+      expect(poller.lastError, contains('已在别处轮询'));
+      // 定时器已停：再等两轮间隔也不会再拉。
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(calls, 1);
+      poller.stop();
+    });
+
+    test('webhook 已挂：start 不起轮询、不拉取，报冲突', () async {
+      var calls = 0;
+      final reasons = <String>[];
+      final poller = TgBotMagnetPoller(
+        fetchUpdates: ({int? offset, int? timeoutSeconds}) async {
+          calls++;
+          return _updatesBody([]);
+        },
+        submit: (_) async => const Pan115SubmitResult(ok: true),
+        listTasks: () async => const [],
+        onEvent: (_) {},
+        fetchWebhookUrl: () async => 'https://example.com/hook',
+      );
+      poller.onConflict = reasons.add;
+      await poller.start();
+      expect(poller.running, isFalse);
+      expect(calls, 0);
+      expect(reasons.single, contains('webhook'));
+      expect(poller.lastError, contains('webhook'));
+    });
+
+    test('webhook 没挂：start 正常起轮询', () async {
+      var calls = 0;
+      final poller = TgBotMagnetPoller(
+        fetchUpdates: ({int? offset, int? timeoutSeconds}) async {
+          calls++;
+          return _updatesBody([]);
+        },
+        submit: (_) async => const Pan115SubmitResult(ok: true),
+        listTasks: () async => const [],
+        onEvent: (_) {},
+        fetchWebhookUrl: () async => '',
+      );
+      await poller.start();
+      expect(poller.running, isTrue);
+      expect(calls, 1);
+      poller.stop();
+      expect(poller.running, isFalse);
+    });
+
+    test('单实例守卫：轮询在跑时 anyRunning 为真，停后为假', () async {
+      expect(TgBotMagnetPoller.anyRunning, isFalse);
+      final poller = TgBotMagnetPoller(
+        fetchUpdates: ({int? offset, int? timeoutSeconds}) async =>
+            _updatesBody([]),
+        submit: (_) async => const Pan115SubmitResult(ok: true),
+        listTasks: () async => const [],
+        onEvent: (_) {},
+      );
+      await poller.start();
+      expect(TgBotMagnetPoller.anyRunning, isTrue);
+      poller.stop();
+      expect(TgBotMagnetPoller.anyRunning, isFalse);
+    });
+  });
+
+  testWidgets('登入页机器人卡片：填 key 保存、开轮询收磁力、完成通知、可播', (tester) async {
     final prefs = await SharedPreferences.getInstance();
     final store = TgBotTokenStore(CloudCredentialStore(prefs));
     final submitted = <String>[];
@@ -285,51 +441,51 @@ void main() {
     var fetchCalls = 0;
     await tester.pumpWidget(
       MaterialApp(
-        home: CloudPan115OfflinePage(
-          loadTasks: () async => const [],
-          loadQuota: () async => null,
-          searchFiles: (_) async => [
-            const CloudDriveFile(
-              id: 'f1',
-              name: 'ABC-123.mp4',
-              isFolder: false,
-              kind: CloudFileKind.video,
-            ),
-          ],
-          openFile: (_, file) async {
-            opened.add(file.name);
-          },
-          readClipboard: () async => '',
-          submitMagnet: (url) async {
-            submitted.add(url);
-            return const Pan115SubmitResult(ok: true);
-          },
-          botTokenStore: store,
-          buildBotPoller:
-              ({
-                required fetchUpdates,
-                required submit,
-                required listTasks,
-                required onEvent,
-              }) => TgBotMagnetPoller(
-                fetchUpdates: ({int? offset, int? timeoutSeconds}) async {
-                  fetchCalls++;
-                  if (fetchCalls > 1) return _updatesBody([]);
-                  return _updatesBody([
-                    _msg(1, 'magnet:?xt=urn:btih:$_h1'),
-                  ]);
-                },
-                submit: submit,
-                listTasks: () async => [
-                  Pan115OfflineTask(
-                    infoHash: _h1.toLowerCase(),
-                    name: 'ABC-123.mp4',
-                    percent: 1,
-                    done: true,
-                  ),
-                ],
-                onEvent: onEvent,
+        home: Scaffold(
+          body: TgBotMagnetCard(
+            loadTasks: () async => const [],
+            searchFiles: (_) async => [
+              const CloudDriveFile(
+                id: 'f1',
+                name: 'ABC-123.mp4',
+                isFolder: false,
+                kind: CloudFileKind.video,
               ),
+            ],
+            openFile: (_, file) async {
+              opened.add(file.name);
+            },
+            submitMagnet: (url) async {
+              submitted.add(url);
+              return const Pan115SubmitResult(ok: true);
+            },
+            botTokenStore: store,
+            buildBotPoller:
+                ({
+                  required fetchUpdates,
+                  required submit,
+                  required listTasks,
+                  required onEvent,
+                }) => TgBotMagnetPoller(
+                  fetchUpdates: ({int? offset, int? timeoutSeconds}) async {
+                    fetchCalls++;
+                    if (fetchCalls > 1) return _updatesBody([]);
+                    return _updatesBody([
+                      _msg(1, 'magnet:?xt=urn:btih:$_h1'),
+                    ]);
+                  },
+                  submit: submit,
+                  listTasks: () async => [
+                    Pan115OfflineTask(
+                      infoHash: _h1.toLowerCase(),
+                      name: 'ABC-123.mp4',
+                      percent: 1,
+                      done: true,
+                    ),
+                  ],
+                  onEvent: onEvent,
+                ),
+          ),
         ),
       ),
     );
