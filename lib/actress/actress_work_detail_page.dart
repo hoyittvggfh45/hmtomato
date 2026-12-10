@@ -14,6 +14,7 @@ import '../cloud_drive/cloud_providers.dart'
     show CloudDriveException, pan115IsVip;
 import '../cloud_drive/drive_code_play.dart';
 import '../cloud_drive/magnet_offline.dart';
+import '../cloud_drive/magnet_cloud_play.dart';
 import '../cloud_drive/magnet_play.dart';
 import '../models/media_item.dart' show Chapter, MediaItem;
 import '../pages/hongguo_login_page.dart';
@@ -165,6 +166,7 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.autoOffline,
     this.drivePlayFinder,
     this.magnetPlay,
+    this.magnetCloudFallback,
     this.magnetStateResolver,
     this.pan115VipProbe,
     this.onActress,
@@ -199,6 +201,7 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.autoOffline,
     this.drivePlayFinder,
     this.magnetPlay,
+    this.magnetCloudFallback,
     this.magnetStateResolver,
     this.pan115VipProbe,
     this.onActress,
@@ -237,6 +240,7 @@ class ActressWorkDetailPage extends StatefulWidget {
     this.autoOffline,
     this.drivePlayFinder,
     this.magnetPlay,
+    this.magnetCloudFallback,
     this.magnetStateResolver,
     this.pan115VipProbe,
     this.onActress,
@@ -300,6 +304,10 @@ class ActressWorkDetailPage extends StatefulWidget {
   /// 磁力播放等待器：磁力经 115 离线落盘后页内直接播网
   /// 盘那一份（测试注入假件，生产缺省见 _prodMagnetPlayer）。
   final MagnetPlayWaiter? magnetPlay;
+
+  /// 未登录 115 时的通用云播兜底（测试注入假件；生产缺省
+  /// 走解析源聚合中心，见 resolveMagnetViaParseCenter）。
+  final MagnetCloudPlayFallback? magnetCloudFallback;
 
   /// 库内磁力三态解析器（测试注入假件；生产缺省现建默认
   /// 解析器，接 115 任务/已提交表/查盘，见 actress_magnet_state）。
@@ -1538,8 +1546,16 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     await _runMagnetPlayWaiter(url);
   }
 
-  /// 磁力播放等待器一轮：等待帧实显、就绪验活起播、未登入
-  /// 引导、失败给中文原因。JavDB 磁力与库内磁力共用。
+  /// 磁力云播放编排器实例（本轮）：取消时除等待器外也要截
+  /// 兜底腿，见 [_cancelMagnetPlay]。
+  MagnetCloudPlayResolver? _magnetCloudResolver;
+
+  /// 磁力播放等待器一轮：115 腿先行（等待器原样），未登录
+  /// 115 时进通用云播解析兜底（磁力云播放总入口
+  /// [MagnetCloudPlayResolver]）；就绪验活起播（115 腿与兜
+  /// 底腿都走同一条 [_startPlayback]，续播按作品键读，与
+  /// 普通播放同一套链）、失败给中文原因。JavDB 磁力与库内
+  /// 磁力共用。
   Future<void> _runMagnetPlayWaiter(String url) async {
     final waiter = widget.magnetPlay ?? _prodMagnetPlayer;
     final gen = ++_magnetPlayGen;
@@ -1549,9 +1565,16 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         message: '正在准备磁力播放…',
       );
     });
-    final result = await waiter.run(
+    final resolver = MagnetCloudPlayResolver(
+      run115: ({required code, required url, onProgress}) =>
+          waiter.run(code: code, url: url, onProgress: onProgress),
+      resolveFallback:
+          widget.magnetCloudFallback ?? resolveMagnetViaParseCenter,
+    );
+    _magnetCloudResolver = resolver;
+    final result = await resolver.play(
       code: _code,
-      url: url,
+      magnetUrl: url,
       onProgress: (progress) {
         if (!mounted || gen != _magnetPlayGen) return;
         if (progress.isWaiting) {
@@ -1559,49 +1582,66 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         }
       },
     );
+    _magnetCloudResolver = null;
     if (!mounted || gen != _magnetPlayGen) return;
     setState(() => _magnetPlayProgress = null);
-    switch (result.phase) {
-      case MagnetPlayPhase.ready:
-        // 网盘那一份已就绪：库内磁力副标同步升「网盘可播」。
-        if (_dbMagnets.isNotEmpty) {
+    switch (result.kind) {
+      case MagnetCloudPlayKind.ready:
+        // 115 腿就绪：库内磁力副标同步升「网盘可播」；兜底腿
+        // 就绪不升（文件不在网盘里）。
+        if (result.via115 && _dbMagnets.isNotEmpty) {
           setState(() => _dbMagnetState = MagnetDriveState.drivePlayable);
         }
-        await _playMagnetDriveHit(result);
-      case MagnetPlayPhase.notLoggedIn:
-        await _showMagnetLoginDialog();
-      case MagnetPlayPhase.failed:
-      case MagnetPlayPhase.timedOut:
+        await _playMagnetDriveHit(
+          url: result.url,
+          headers: result.headers,
+          message: result.message.isNotEmpty
+              ? result.message
+              : (result.via115 ? '115 网盘里已有这部片，直接播放' : '通用云播解析成功，开始播放'),
+          via115: result.via115,
+        );
+      case MagnetCloudPlayKind.failed:
+      case MagnetCloudPlayKind.timedOut:
         _snack(result.message);
+      case MagnetCloudPlayKind.cancelled:
+        break; // 取消：静默回原样。
       default:
-        break; // cancelled 等：静默回原样。
+        break; // submitted/downloading 不是本编排器的终局。
     }
   }
 
-  /// 取消磁力播放等待：等待器置标收尾，页面立刻回原样，
-  /// 播放键照常走三池竞速，不锁死。
+  /// 取消磁力播放等待：等待器与编排器同时置标收尾，页面立
+  /// 刻回原样，播放键照常走三池竞速，不锁死。
   void _cancelMagnetPlay() {
     _magnetPlayGen++;
     (widget.magnetPlay ?? _prodMagnetPlayer).cancel();
+    _magnetCloudResolver?.cancel();
     if (!mounted) return;
     setState(() => _magnetPlayProgress = null);
   }
 
-  /// 磁力播放就绪：网盘直链先同尺验活，再以「115网盘」
-  /// 线页内起播（与竞速赢家同一条 _startPlayback 路）。
-  Future<void> _playMagnetDriveHit(MagnetPlayProgress result) async {
-    final hit = result.hit;
-    if (hit == null) return;
-    final target = ActressPlayTarget(hit.url, hit.headers);
+  /// 磁力播放就绪：直链先同尺验活，再以对应线路页内起播
+  /// （与竞速赢家同一条 _startPlayback 路，续播同普通播放）。
+  /// 115 腿挂「115网盘」线，兜底腿挂「云播」线（两腿续播键
+  /// 都按作品读，不分腿）。
+  Future<void> _playMagnetDriveHit({
+    required String url,
+    required Map<String, String> headers,
+    required String message,
+    required bool via115,
+  }) async {
+    final target = ActressPlayTarget(url, headers);
     if (!await _verify(target)) {
       if (!mounted) return;
       _snack('网盘文件已就绪，但取到的链接暂时播不了，请稍后再试');
       return;
     }
     if (!mounted) return;
-    var line = _lines.where((row) => row.id == 'pan115-magnet').firstOrNull;
+    final lineId = via115 ? 'pan115-magnet' : 'magnet-cloud';
+    final lineLabel = via115 ? '115网盘' : '云播';
+    var line = _lines.where((row) => row.id == lineId).firstOrNull;
     if (line == null) {
-      line = _Line(id: 'pan115-magnet', label: '115网盘', target: target);
+      line = _Line(id: lineId, label: lineLabel, target: target);
       _lines.add(line);
     } else {
       line.target = target;
@@ -1609,7 +1649,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     line.verified = true;
     await _startPlayback(line, target);
     if (!mounted) return;
-    _snack(result.message);
+    _snack(message);
   }
 
   /// 磁力条目点按分流（2026-11-27 用户新令，取代原「点按只

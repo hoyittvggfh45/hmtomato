@@ -12,6 +12,8 @@ import 'actress_generic_db.dart';
 import 'actress_json_fallback.dart';
 import 'actress_magnet_library.dart';
 import 'actress_magnet_play.dart';
+import '../cloud_drive/magnet_cloud_play.dart'
+    show resolveMagnetViaParseCenter;
 import 'actress_models.dart';
 import 'actress_online_detail.dart';
 import 'actress_search_match.dart';
@@ -3264,8 +3266,9 @@ class _FilmDetailPageState extends State<FilmDetailPage> {
     }
     setState(() => _magnetBusy = true);
     try {
-      final outcome = await MagnetOfflinePlayFlow(
+      final outcome = await MagnetOfflinePlayFlow.withFallback(
         gateway,
+        resolveFallback: resolveMagnetViaParseCenter,
       ).play(code: _magnetCode, magnetUrls: urls);
       if (!mounted) return;
       await _handleMagnetOutcome(outcome);
@@ -3302,10 +3305,16 @@ class _FilmDetailPageState extends State<FilmDetailPage> {
           store: widget.store,
         );
       case MagnetPlayOutcomeKind.needsLogin:
+        // 流里已带明确原因（未登录 + 兜底也没解析出来时是
+        // 两腿都失败的文案；没配兜底时是老口径引导）。
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('115 还没登入：先去底部「网盘」页登入 115，再回来点播'),
-            duration: Duration(seconds: 5),
+          SnackBar(
+            content: Text(
+              outcome.message.isNotEmpty
+                  ? outcome.message
+                  : '115 还没登入：先去底部「网盘」页登入 115，再回来点播',
+            ),
+            duration: const Duration(seconds: 5),
           ),
         );
       case MagnetPlayOutcomeKind.submitted:

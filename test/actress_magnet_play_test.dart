@@ -26,6 +26,7 @@ import 'package:fqapp/actress/actress_work_detail_page.dart';
 import 'package:fqapp/cloud_drive/auto_offline.dart';
 import 'package:fqapp/cloud_drive/cloud_115_offline.dart';
 import 'package:fqapp/cloud_drive/cloud_providers.dart';
+import 'package:fqapp/cloud_drive/magnet_cloud_play.dart';
 import 'package:fqapp/cloud_drive/magnet_offline.dart';
 import 'package:fqapp/cloud_drive/magnet_play.dart';
 
@@ -343,6 +344,7 @@ void main() {
 
     ActressWorkDetailPage page({
       MagnetPlayWaiter? magnetPlay,
+      MagnetCloudPlayFallback? magnetCloudFallback,
       Future<bool?> Function()? vipProbe,
       ControlledNativePlayer? player,
       Key? key,
@@ -372,6 +374,7 @@ void main() {
           submit: (url) async => const Pan115SubmitResult(ok: true),
         ),
         magnetPlay: magnetPlay,
+        magnetCloudFallback: magnetCloudFallback,
         pan115VipProbe: vipProbe,
         stillCache: ActressStillCache(directoryOf: () async => cacheDir),
         probeFetch: _probeOk,
@@ -570,6 +573,82 @@ void main() {
       expect(playBtn.onPressed, isNotNull);
       // 放行被取消轮询的挂起延时，别让假时钟留尾。
       await tester.pump(const Duration(seconds: 5));
+    });
+
+    testWidgets('未登录 115 + 兜底解析出直链：页内起播兜底那一份（同 _startPlayback 路）', (
+      tester,
+    ) async {
+      tallView(tester);
+      final player = ControlledNativePlayer();
+      final deps = _PlayDeps()..loggedIn = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: page(
+            magnetPlay: deps.build(),
+            magnetCloudFallback: (_) async => const MagnetCloudFallbackResult(
+              url: 'https://parse.test/stream.m3u8',
+              hadSources: true,
+            ),
+            player: player,
+          ),
+        ),
+      );
+      await _until(
+        tester,
+        () => find
+            .byKey(const ValueKey('work-detail-magnet-play'))
+            .evaluate()
+            .isNotEmpty,
+      );
+      await tester.tap(find.byKey(const ValueKey('work-detail-magnet-play')));
+      await _until(
+        tester,
+        () => player.calls.any(
+          (c) => c == 'create:https://parse.test/stream.m3u8',
+        ),
+      );
+      // 115 腿零提交（未登录根本没交），兜底直链走了正常起播。
+      expect(deps.submittedUrls, isEmpty);
+      expect(
+        find.byKey(const ValueKey('work-detail-magnet-wait')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('未登录 115 + 兜底也无源：给明确文案，不起播、不静默', (
+      tester,
+    ) async {
+      tallView(tester);
+      final player = ControlledNativePlayer();
+      final deps = _PlayDeps()..loggedIn = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: page(
+            magnetPlay: deps.build(),
+            magnetCloudFallback: (_) async =>
+                const MagnetCloudFallbackResult(url: '', hadSources: false),
+            player: player,
+          ),
+        ),
+      );
+      await _until(
+        tester,
+        () => find
+            .byKey(const ValueKey('work-detail-magnet-play'))
+            .evaluate()
+            .isNotEmpty,
+      );
+      await tester.tap(find.byKey(const ValueKey('work-detail-magnet-play')));
+      await _until(
+        tester,
+        () => find.text(kMagnetCloudNoSourceMessage).evaluate().isNotEmpty,
+      );
+      expect(
+        player.calls.any(
+          (c) => c == 'create:https://parse.test/stream.m3u8',
+        ),
+        isFalse,
+      );
     });
   });
 }

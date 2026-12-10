@@ -70,8 +70,11 @@ class Pan115OfflineTask {
 }
 
 /// 从磁力链接里取 infohash（btih 值，小写）；取不到回空。
+/// 键名大小写不敏感（`BTIH:` 大写写法也要认得出，磁力识别
+/// 本就容忍大小写）。
 String pan115InfoHashOf(String url) {
-  final match = RegExp(r'btih:([A-Za-z0-9]+)').firstMatch(url);
+  final match = RegExp(r'btih:([A-Za-z0-9]+)', caseSensitive: false)
+      .firstMatch(url);
   if (match == null) return '';
   return match.group(1)!.toLowerCase();
 }

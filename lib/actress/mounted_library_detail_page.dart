@@ -53,6 +53,8 @@ import 'actress_adapter_models.dart';
 import 'actress_avatar.dart';
 import 'actress_inline_player.dart';
 import 'actress_magnet_enrich.dart';
+import '../cloud_drive/magnet_cloud_play.dart'
+    show resolveMagnetViaParseCenter;
 import 'actress_magnet_play.dart';
 import 'actress_models.dart';
 import 'actress_online_detail.dart';
@@ -1011,6 +1013,7 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
           widget.magnetLauncher ??
           MagnetLineLauncher(
             gateway: actressPan115GatewayOf(widget.repository),
+            resolveFallback: resolveMagnetViaParseCenter,
           );
       final outcome = await launcher.play(
         code: _code ?? '',
@@ -1049,7 +1052,13 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
                   0,
                 );
               case MagnetPlayOutcomeKind.needsLogin:
-                _snack('115 网盘还没登录：去「网盘」页登录 115 后再点磁力就能播');
+                // 流里已带明确原因（未登录 + 兜底也没解析出来
+                // 时是两腿都失败的文案）。
+                _snack(
+                  drive.message.isNotEmpty
+                      ? drive.message
+                      : '115 网盘还没登录：去「网盘」页登录 115 后再点磁力就能播',
+                );
               case MagnetPlayOutcomeKind.submitted:
               case MagnetPlayOutcomeKind.downloading:
               case MagnetPlayOutcomeKind.failed:
