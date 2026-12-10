@@ -9,12 +9,20 @@ static HuoyiStringFunc g_request = NULL;
 static HuoyiStringFunc g_pdfa = NULL;
 static HuoyiStringFunc g_pdfh = NULL;
 static HuoyiStringFunc g_pd = NULL;
+static HuoyiStringFunc g_updfh = NULL;
+static HuoyiStringFunc g_upd = NULL;
+static HuoyiStringFunc g_updfa = NULL;
+static HuoyiStringFunc g_updfl = NULL;
 
 void huoyi_qjs_set_fetch(HuoyiFetchFunc fn) { g_fetch = fn; }
 void huoyi_qjs_set_request(HuoyiStringFunc fn) { g_request = fn; }
 void huoyi_qjs_set_pdfa(HuoyiStringFunc fn) { g_pdfa = fn; }
 void huoyi_qjs_set_pdfh(HuoyiStringFunc fn) { g_pdfh = fn; }
 void huoyi_qjs_set_pd(HuoyiStringFunc fn) { g_pd = fn; }
+void huoyi_qjs_set_updfh(HuoyiStringFunc fn) { g_updfh = fn; }
+void huoyi_qjs_set_upd(HuoyiStringFunc fn) { g_upd = fn; }
+void huoyi_qjs_set_updfa(HuoyiStringFunc fn) { g_updfa = fn; }
+void huoyi_qjs_set_updfl(HuoyiStringFunc fn) { g_updfl = fn; }
 
 void huoyi_qjs_free(char *ptr) { free(ptr); }
 
@@ -235,6 +243,102 @@ static JSValue js_pd(JSContext *ctx, JSValueConst this_val, int argc, JSValueCon
     return result;
 }
 
+/* _pdfh 系：第二选择器引擎（HtmlParser 语义），与 pdfh 系并存。
+   _pdfh/_pd 回字符串，_pdfa/_pdfl 回 outerHTML/标题$链接的 JSON 数组。
+   _pd 的第三参是 base（显式给出才补全 URL），_pdfl 的参是
+   (html, listRule, titleRule, urlRule, base)。 */
+static char *build_html_args_base(JSContext *ctx, int argc, JSValueConst *argv) {
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "html", JS_DupValue(ctx, argv[0]));
+    JS_SetPropertyStr(ctx, obj, "selector", JS_DupValue(ctx, argv[1]));
+    if (argc > 2) {
+        JS_SetPropertyStr(ctx, obj, "base", JS_DupValue(ctx, argv[2]));
+    }
+    char *arg = stringify_value(ctx, obj);
+    JS_FreeValue(ctx, obj);
+    return arg;
+}
+
+static char *build_html_args5(JSContext *ctx, int argc, JSValueConst *argv) {
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "html", JS_DupValue(ctx, argv[0]));
+    JS_SetPropertyStr(ctx, obj, "selector", JS_DupValue(ctx, argv[1]));
+    if (argc > 2) {
+        JS_SetPropertyStr(ctx, obj, "titleRule", JS_DupValue(ctx, argv[2]));
+    }
+    if (argc > 3) {
+        JS_SetPropertyStr(ctx, obj, "urlRule", JS_DupValue(ctx, argv[3]));
+    }
+    if (argc > 4) {
+        JS_SetPropertyStr(ctx, obj, "base", JS_DupValue(ctx, argv[4]));
+    }
+    char *arg = stringify_value(ctx, obj);
+    JS_FreeValue(ctx, obj);
+    return arg;
+}
+
+static JSValue js_updfh(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 2 || !g_updfh) {
+        return JS_ThrowTypeError(ctx, "_pdfh not available");
+    }
+    char *arg = build_html_args(ctx, argc, argv, 0);
+    if (!arg) return JS_EXCEPTION;
+    char *out = g_updfh(arg);
+    free(arg);
+    if (!out) return JS_NewString(ctx, "");
+    JSValue result = JS_NewString(ctx, out);
+    free(out);
+    return result;
+}
+
+static JSValue js_upd(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 2 || !g_upd) {
+        return JS_ThrowTypeError(ctx, "_pd not available");
+    }
+    char *arg = build_html_args_base(ctx, argc, argv);
+    if (!arg) return JS_EXCEPTION;
+    char *out = g_upd(arg);
+    free(arg);
+    if (!out) return JS_NewString(ctx, "");
+    JSValue result = JS_NewString(ctx, out);
+    free(out);
+    return result;
+}
+
+static JSValue js_updfa(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 2 || !g_updfa) {
+        return JS_ThrowTypeError(ctx, "_pdfa not available");
+    }
+    char *arg = build_html_args(ctx, argc, argv, 0);
+    if (!arg) return JS_EXCEPTION;
+    JSValue value = js_parse_or_empty(ctx, g_updfa, arg);
+    free(arg);
+    if (JS_IsException(value)) {
+        JSValue empty = JS_NewArray(ctx);
+        return empty;
+    }
+    return value;
+}
+
+static JSValue js_updfl(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 2 || !g_updfl) {
+        return JS_ThrowTypeError(ctx, "_pdfl not available");
+    }
+    char *arg = build_html_args5(ctx, argc, argv);
+    if (!arg) return JS_EXCEPTION;
+    JSValue value = js_parse_or_empty(ctx, g_updfl, arg);
+    free(arg);
+    if (JS_IsException(value)) {
+        JSValue empty = JS_NewArray(ctx);
+        return empty;
+    }
+    return value;
+}
+
 static char *json_escape(const char *s) {
     size_t len = strlen(s);
     /* 缓冲区按最坏情况算账：普通字符 1 字节、引号/反斜杠与
@@ -290,6 +394,10 @@ char *huoyi_qjs_eval(const char *script, int timeout_ms) {
     JS_SetPropertyStr(ctx, global, "pdfa", JS_NewCFunction(ctx, js_pdfa, "pdfa", 2));
     JS_SetPropertyStr(ctx, global, "pdfh", JS_NewCFunction(ctx, js_pdfh, "pdfh", 2));
     JS_SetPropertyStr(ctx, global, "pd", JS_NewCFunction(ctx, js_pd, "pd", 3));
+    JS_SetPropertyStr(ctx, global, "_pdfh", JS_NewCFunction(ctx, js_updfh, "_pdfh", 2));
+    JS_SetPropertyStr(ctx, global, "_pd", JS_NewCFunction(ctx, js_upd, "_pd", 3));
+    JS_SetPropertyStr(ctx, global, "_pdfa", JS_NewCFunction(ctx, js_updfa, "_pdfa", 2));
+    JS_SetPropertyStr(ctx, global, "_pdfl", JS_NewCFunction(ctx, js_updfl, "_pdfl", 5));
     JS_SetPropertyStr(ctx, global, "log", JS_NewCFunction(ctx, js_noop, "log", 1));
     JS_SetPropertyStr(ctx, global, "print", JS_NewCFunction(ctx, js_noop, "print", 1));
     JSValue console = JS_NewObject(ctx);

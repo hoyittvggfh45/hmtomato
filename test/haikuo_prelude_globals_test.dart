@@ -66,4 +66,82 @@ process.stdout.write(JSON.stringify(out));
     expect(vars['cleared'], isEmpty);
     expect(vars['varKept'], '1');
   });
+
+  test('be 是 batchExecute 的别名，顺序执行 + listener + successCount + break', () {
+    final prelude = haikuoJsPrelude;
+    const tail = r'''
+const calls = [];
+const listener = {
+  param: 'L',
+  func: function (param, id, err, res) {
+    calls.push([param, id, err, res]);
+    if (id === 'stop-here') return 'break';
+    return undefined;
+  },
+};
+const out = {
+  sameFn: be === batchExecute,
+  basic: be(
+    [
+      { id: 'a', func: function (p) { return p * 2; }, param: 3 },
+      { id: 'b', func: function (p) { return p + 1; }, param: 10 },
+    ],
+    listener,
+  ),
+  calls: calls.slice(),
+  limited: batchExecute(
+    [
+      { id: 'x', func: function () { return 'one'; } },
+      { id: 'y', func: function () { return 'two'; } },
+    ],
+    null,
+    1,
+  ),
+  broken: (function () {
+    calls.length = 0;
+    return batchExecute(
+      [
+        { id: 'stop-here', func: function () { return 's'; } },
+        { id: 'never', func: function () { return 'n'; } },
+      ],
+      listener,
+    );
+  })(),
+  failed: batchExecute(
+    [
+      {
+        id: 'boom',
+        func: function () { throw new Error('炸了'); },
+      },
+      { id: 'after', func: function () { return 'ok'; } },
+    ],
+    { func: function (param, id, err, res) { calls.push([id, err !== '', res]); } },
+  ),
+  sync: syncExecute({ func: function (p) { return p + '!'; }, param: 'hi' }),
+};
+process.stdout.write(JSON.stringify(out));
+''';
+    final dir = Directory.systemTemp.createTempSync('hk_be_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/run.js')
+      ..writeAsStringSync('globalThis.window = globalThis;\n$prelude\n$tail');
+    final result = Process.runSync('node', [file.path]);
+    expect(result.exitCode, 0, reason: '${result.stderr}');
+    final decoded = Map<String, dynamic>.from(
+      jsonDecode(result.stdout as String) as Map,
+    );
+    expect(decoded['sameFn'], isTrue);
+    expect(decoded['basic'], [6, 11]);
+    expect(decoded['calls'], [
+      ['L', 'a', '', 6],
+      ['L', 'b', '', 11],
+    ]);
+    // successCount=1：只跑第一条。
+    expect(decoded['limited'], ['one']);
+    // listener 回 'break'：第二条不再执行。
+    expect(decoded['broken'], ['s']);
+    // 某条抛错：err 非空、结果记 null，后续照常跑。
+    expect(decoded['failed'], [null, 'ok']);
+    expect(decoded['sync'], 'hi!');
+  });
 }

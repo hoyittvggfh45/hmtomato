@@ -552,6 +552,59 @@ batchFetch = function (tasks) {
 };
 bf = batchFetch;
 
+// 批量执行（官方 batchExecute / 别名 be）：tasks=[{id, func, param}]，
+// 顺序同步执行（壳内桥是同步的，顺序执行语义等价官方并发 + 逐条
+// 回调；一期运行时同语义）。listener 有两种形态：函数
+// (param, id, error, result)，或对象 {func, param}；每条完成
+// 后调一次，回 'break' 提前停；successCount 达标后剩余任务不再
+// 执行（官方的 successCount 是“成功几条就停”，不是总数）。
+// 返回每条结果数组（一期运行时同口径；官方 Java 版回 void）。
+batchExecute = function (tasks, listener, successCount) {
+  var list = Array.isArray(tasks) ? tasks : [];
+  var results = [];
+  var successes = 0;
+  var limit = (successCount === undefined || successCount === null)
+      ? -1 : Number(successCount);
+  if (isNaN(limit)) limit = -1;
+  for (var i = 0; i < list.length; i++) {
+    if (limit >= 0 && successes >= limit) break;
+    var task = list[i] || {};
+    var ret = null;
+    var err = '';
+    try {
+      if (typeof task.func === 'function') ret = task.func(task.param);
+      else if (typeof task.func === 'string' && task.func) {
+        ret = (0, eval)('(' + task.func + ')')(task.param);
+      } else ret = null;
+      if (ret !== undefined) successes++;
+    } catch (e) { err = String(e && e.message ? e.message : e); }
+    results.push(ret);
+    var stop = false;
+    try {
+      if (listener) {
+        if (typeof listener === 'function') {
+          var lr = listener(task.param, task.id, err, ret);
+          if (lr === 'break') stop = true;
+        } else if (typeof listener.func === 'function') {
+          var lr2 = listener.func(listener.param, task.id, err, ret);
+          if (lr2 === 'break') stop = true;
+        }
+      }
+    } catch (e) {}
+    if (stop) break;
+  }
+  return results;
+};
+be = batchExecute;
+syncExecute = function (task) {
+  var t = task || {};
+  if (typeof t.func === 'function') return t.func(t.param);
+  if (typeof t.func === 'string' && t.func) {
+    return (0, eval)('(' + t.func + ')')(t.param);
+  }
+  return null;
+};
+
 // 全局哈希（海阔常见写法）：走 CryptoJS 工厂的纯 JS 实现。
 md5 = function (text) {
   try { return CryptoJS.MD5(String(text == null ? '' : text)).toString(); }
