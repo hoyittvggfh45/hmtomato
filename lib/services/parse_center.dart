@@ -328,7 +328,12 @@ class ParseCenterStore {
   /// 同源自动点播嗅探重试；嗅到直链记成功清冷却，
   /// 失败记账、连败达阈进冷却；全失败回空串（调用方回原错误）。
   Future<String> resolve(String pageUrl) async {
-    if (!pageUrl.startsWith('http')) return '';
+    // 磁力链也能当解析入参（磁力云播放兜底腿把磁力当 {url} 填进
+    // 解析模板）；其余非 http 入参仍拒绝。
+    final lower = pageUrl.trim().toLowerCase();
+    if (!pageUrl.startsWith('http') && !lower.startsWith('magnet:')) {
+      return '';
+    }
     final sources = await load();
     final ordered = routeParseCenterSources(sources, pageUrl, nowMs: _nowMs());
     if (ordered.isEmpty) return '';

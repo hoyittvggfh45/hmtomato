@@ -34,6 +34,9 @@ enum MagnetPlayPhase {
   /// 已提交/任务在跑，等它下完（带进度）。
   waiting,
 
+  /// 未登录 115，正在走通用云播/解析兜底（磁力云播放总入口用）。
+  resolvingFallback,
+
   /// 文件就绪，可起播（结果带 hit）。
   ready,
 
@@ -79,7 +82,8 @@ class MagnetPlayProgress {
   bool get isWaiting =>
       phase == MagnetPlayPhase.looking ||
       phase == MagnetPlayPhase.submitting ||
-      phase == MagnetPlayPhase.waiting;
+      phase == MagnetPlayPhase.waiting ||
+      phase == MagnetPlayPhase.resolvingFallback;
 }
 
 /// 磁力播放主入口的优选：只在磁力形态里挑最优一条（与

@@ -1,4 +1,10 @@
 import '../cloud_drive/cloud_115_offline.dart';
+import '../cloud_drive/magnet_cloud_play.dart'
+    show
+        MagnetCloudFallbackResult,
+        kMagnetCloudFallbackFailedMessage,
+        kMagnetCloudNoSourceMessage,
+        normalizeMagnetLink;
 import 'actress_adapter_repository.dart' show Pan115Gateway;
 import 'actress_magnet_library.dart';
 
@@ -171,10 +177,8 @@ class MagnetPlayOutcome {
     headers: headers,
   );
 
-  factory MagnetPlayOutcome.needsLogin() => const MagnetPlayOutcome._(
-    MagnetPlayOutcomeKind.needsLogin,
-    message: '115 还没登入',
-  );
+  factory MagnetPlayOutcome.needsLogin([String message = '115 还没登入']) =>
+      MagnetPlayOutcome._(MagnetPlayOutcomeKind.needsLogin, message: message);
 
   factory MagnetPlayOutcome.submitted(String message) =>
       MagnetPlayOutcome._(MagnetPlayOutcomeKind.submitted, message: message);
@@ -201,10 +205,42 @@ class MagnetPlayOutcome {
 }
 
 /// 磁力点播链：查网盘 → 在离线中 → 提交离线。网关可注入。
+/// 未登录 115（或没有番号可查盘）时，有兜底就走通用云播解析
+/// （磁力云播放总入口同一条兜底腿）；没兜底时保持老口径
+/// needsLogin/失败，不静默。
 class MagnetOfflinePlayFlow {
-  MagnetOfflinePlayFlow(this.gateway);
+  MagnetOfflinePlayFlow(this.gateway) : resolveFallback = null;
 
   final Pan115Gateway gateway;
+
+  /// 通用云播兜底（生产传 [resolveMagnetViaParseCenter]）：
+  /// 不传 = 老行为（未登录只回 needsLogin）。
+  final Future<MagnetCloudFallbackResult> Function(String magnetUrl)?
+  resolveFallback;
+
+  MagnetOfflinePlayFlow.withFallback(this.gateway, {this.resolveFallback});
+
+  /// 未登录/无番号时试兜底腿：解析出直链回 playable；没解析
+  /// 出来回 needsLogin + 明确原因（登录 115 仍是出路，调用方
+  /// 据此弹登录引导或给文案）。
+  Future<MagnetPlayOutcome?> _tryFallback(String magnet) async {
+    final fallback = resolveFallback;
+    if (fallback == null) return null;
+    MagnetCloudFallbackResult result;
+    try {
+      result = await fallback(normalizeMagnetLink(magnet));
+    } catch (_) {
+      result = const MagnetCloudFallbackResult(url: '', hadSources: true);
+    }
+    if (result.resolved) {
+      return MagnetPlayOutcome.playable(url: result.url);
+    }
+    return MagnetPlayOutcome.needsLogin(
+      result.hadSources
+          ? kMagnetCloudFallbackFailedMessage
+          : kMagnetCloudNoSourceMessage,
+    );
+  }
 
   Future<MagnetPlayOutcome> play({
     required String code,
@@ -217,8 +253,11 @@ class MagnetOfflinePlayFlow {
     if (magnets.isEmpty) {
       return MagnetPlayOutcome.failed('这部作品没有磁力链接');
     }
+    // 115 腿要番号查盘；没番号时不直接判死：兜底腿只认磁力链，
+    // 有兜底就先走兜底，没兜底才回「没有番号」。
     if (code.trim().isEmpty) {
-      return MagnetPlayOutcome.failed('这部作品没有番号，没法去网盘里找');
+      return await _tryFallback(magnets.first) ??
+          MagnetPlayOutcome.failed('这部作品没有番号，没法去网盘里找');
     }
     var loggedIn = false;
     try {
@@ -226,7 +265,12 @@ class MagnetOfflinePlayFlow {
     } catch (_) {
       loggedIn = false;
     }
-    if (!loggedIn) return MagnetPlayOutcome.needsLogin();
+    if (!loggedIn) {
+      // 未登录 115：先走通用云播解析兜底，解析不出才回
+      // needsLogin（带明确原因，不静默）。
+      return await _tryFallback(magnets.first) ??
+          MagnetPlayOutcome.needsLogin();
+    }
 
     // 1) 网盘里已有这部片：取链直接播。
     try {

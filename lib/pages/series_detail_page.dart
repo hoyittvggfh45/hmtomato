@@ -6,9 +6,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 
-import '../actress/actress_adapter_models.dart' show AppFailure;
+import '../actress/actress_adapter_models.dart'
+    show AppFailure, Drama, DramaDetail;
+import '../actress/actress_adapter_models.dart' as actress_models;
 import '../actress/actress_adapter_player.dart' show pushPlayer;
 import '../actress/actress_adapter_repository.dart' show XiuxianAppRepository;
+import '../actress/actress_magnet_play.dart'
+    show MagnetOfflinePlayFlow, MagnetPlayOutcome, MagnetPlayOutcomeKind;
+import '../actress/actress_online_detail.dart' show actressPan115GatewayOf;
+import '../cloud_drive/cloud_115_offline.dart' show pan115InfoHashOf;
+import '../cloud_drive/magnet_cloud_play.dart'
+    show normalizeMagnetLink, resolveMagnetViaParseCenter;
 import '../actress/actress_adapter_store.dart' show LocalStore;
 import '../actress/actress_crosssite_probe.dart'
     show CrossSiteLine, CrossSiteRowPlan, CrossSiteVersion, planCrossSiteRows;
@@ -351,6 +359,10 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   /// 补全是否已落定（JAV 补全或非 JAV 搜索回填跑完，成败都算）。
   /// 底线说明要等落定后才判断「全空」。
   bool _fillSettled = false;
+
+  /// 磁力云播进行中（防重复点按；就绪后走 pushPlayer，续播与
+  /// 普通播放同一套链）。
+  bool _filmMagnetBusy = false;
 
   /// 非 JAV 同站同名搜索回填：命中条目的站详情（只填空位，生效
   /// getter 里排在本站详情与番号补全之后）与命中条目的封面。
@@ -2104,11 +2116,83 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     ];
   }
 
+  /// 磁力云播（影视区详情页磁力行尾播放钮）：115 离线优先（网盘
+  /// 里有直接播、没有提交离线后播），未登录 115 时走通用云播
+  /// 解析兜底，两条路都播不了给明确中文原因。番号为空时 115
+  /// 腿没法查盘，直接走兜底腿（只认磁力链）。就绪后经
+  /// pushPlayer 起播，Drama id 按番号/哈希固定（115 与兜底
+  /// 两腿共用），续播与选集与普通播放同一套链。
+  Future<void> _playFilmMagnet(String magnet) async {
+    if (_filmMagnetBusy) return;
+    final code = _filmCode;
+    setState(() => _filmMagnetBusy = true);
+    try {
+      MagnetPlayOutcome outcome;
+      final gateway = actressPan115GatewayOf(XiuxianAppRepository.shared);
+      if (gateway != null && code.trim().isNotEmpty) {
+        outcome = await MagnetOfflinePlayFlow.withFallback(
+          gateway,
+          resolveFallback: resolveMagnetViaParseCenter,
+        ).play(code: code, magnetUrls: [magnet]);
+      } else {
+        // 115 不可用或没有番号：只走通用云播解析兜底。
+        final fallback = await resolveMagnetViaParseCenter(
+          normalizeMagnetLink(magnet),
+        );
+        outcome = fallback.resolved
+            ? MagnetPlayOutcome.playable(url: fallback.url)
+            : MagnetPlayOutcome.failed(
+                fallback.hadSources
+                    ? '通用云播解析没能找到可播地址：请先登录 115 走离线播放，或换一条磁力再试'
+                    : '115 网盘不可用，也没有可用的通用解析源：请先登录 115，或在设置里添加解析源后再试',
+              );
+      }
+      if (!mounted) return;
+      switch (outcome.kind) {
+        case MagnetPlayOutcomeKind.playable:
+          final key = code.trim().isNotEmpty
+              ? code.trim()
+              : pan115InfoHashOf(magnet);
+          await pushPlayer<void>(
+            context,
+            detail: DramaDetail(
+              Drama(
+                id: 'magnet:$key',
+                source: 'magnet',
+                title: _titleText,
+                tags: code.trim().isNotEmpty ? [code.trim()] : const [],
+              ),
+              [
+                actress_models.Episode({
+                  'id': outcome.url,
+                  'title': '正片',
+                  'direct': true,
+                  'headers': outcome.headers,
+                }, 1),
+              ],
+            ),
+            initialIndex: 0,
+            repository: XiuxianAppRepository.shared,
+            store: LocalStore.instance,
+          );
+        case MagnetPlayOutcomeKind.needsLogin:
+        case MagnetPlayOutcomeKind.submitted:
+        case MagnetPlayOutcomeKind.downloading:
+        case MagnetPlayOutcomeKind.failed:
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(outcome.message)));
+      }
+    } finally {
+      if (mounted) setState(() => _filmMagnetBusy = false);
+    }
+  }
+
   /// 磁力区（2026-11-28 验收线：片库作品按番号反查到磁力就
   /// 要显示）：数据只认补全服务从女优库 detail 带回的
   /// magnetUrls 全量，库里没有就是不画、不编造。逐条列出，
-  /// 点按复制链接；115 离线播放在演员库作品详情里走（同一
-  /// 番号），这里只做显示与复制，不另接播放链。
+  /// 点按复制链接；行尾播放钮走磁力云播（115 离线优先，
+  /// 未登录时通用解析兜底）。
   List<Widget> _filmMagnetBlock() {
     final magnets = _fill?.magnets ?? const <String>[];
     if (magnets.isEmpty) return const [];
@@ -2133,7 +2217,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
             const SizedBox(height: 4),
             const Text(
               '这个番号在女优库里挂有磁力，点按任意一条复制链接；'
-              '要走 115 网盘播放，去演员库打开这部作品。',
+              '点行尾播放钮直接云播（115 离线优先，未登录时走通用解析）。',
               style: TextStyle(
                 fontSize: 12,
                 height: 1.5,
@@ -2171,10 +2255,15 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      const Icon(
-                        Icons.copy_outlined,
-                        size: 15,
-                        color: Colors.white54,
+                      IconButton(
+                        key: ValueKey('film-detail-db-magnet-play-$i'),
+                        icon: const Icon(
+                          Icons.play_circle_outline,
+                          size: 18,
+                          color: Colors.white70,
+                        ),
+                        tooltip: '云播这条磁力',
+                        onPressed: () => _playFilmMagnet(magnets[i]),
                       ),
                     ],
                   ),

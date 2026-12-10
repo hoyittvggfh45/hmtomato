@@ -10,6 +10,12 @@ import 'actress_database.dart';
 import 'actress_film_library.dart';
 import 'actress_magnet_library.dart';
 import 'actress_magnet_play.dart';
+import '../cloud_drive/magnet_cloud_play.dart'
+    show
+        MagnetCloudFallbackResult,
+        kMagnetCloudFallbackFailedMessage,
+        kMagnetCloudNoSourceMessage,
+        normalizeMagnetLink;
 import 'actress_models.dart';
 import 'javdb_api.dart';
 
@@ -567,13 +573,20 @@ class MagnetLineOutcome {
   final String message;
 }
 
-/// 磁力点播启动器（详情页磁力行点播的唯一入口）：只走 115
-/// 离线链（凡人口径，见文件头裁决 #8 注记）；网关没接上回
-/// 中文失败原因，不许默默失败。
+/// 磁力点播启动器（详情页磁力行点播的唯一入口）：115 离线链
+/// 优先（凡人口径，见文件头裁决 #8 注记）；未登录 115 或网关
+/// 没接上时走通用云播解析兜底（调用方传 [resolveFallback]，
+/// 生产走解析聚合中心）；两条路都不通回中文失败原因，不许
+/// 默默失败。
 class MagnetLineLauncher {
-  MagnetLineLauncher({required this.gateway});
+  MagnetLineLauncher({required this.gateway, this.resolveFallback});
 
   final Pan115Gateway? gateway;
+
+  /// 通用云播兜底（生产传 [resolveMagnetViaParseCenter]）：
+  /// 不传 = 老行为（网关不在直接回失败）。
+  final Future<MagnetCloudFallbackResult> Function(String magnetUrl)?
+  resolveFallback;
 
   Future<MagnetLineOutcome> play({
     required String code,
@@ -588,10 +601,34 @@ class MagnetLineLauncher {
       return MagnetLineOutcome.failed('这部作品没有磁力链接');
     }
     if (gateway != null) {
-      final outcome = await MagnetOfflinePlayFlow(
-        gateway!,
-      ).play(code: code, magnetUrls: magnets);
+      final flow = resolveFallback == null
+          ? MagnetOfflinePlayFlow(gateway!)
+          : MagnetOfflinePlayFlow.withFallback(
+              gateway!,
+              resolveFallback: resolveFallback,
+            );
+      final outcome = await flow.play(code: code, magnetUrls: magnets);
       return MagnetLineOutcome.drive(outcome);
+    }
+    // 网关没接上（115 不可用）：兜底腿只认磁力链，有兜底就试，
+    // 解析出直链直接播；没解析出来给明确原因。
+    if (resolveFallback != null) {
+      MagnetCloudFallbackResult result;
+      try {
+        result = await resolveFallback!(normalizeMagnetLink(magnets.first));
+      } catch (_) {
+        result = const MagnetCloudFallbackResult(url: '', hadSources: true);
+      }
+      if (result.resolved) {
+        return MagnetLineOutcome.drive(
+          MagnetPlayOutcome.playable(url: result.url),
+        );
+      }
+      return MagnetLineOutcome.failed(
+        result.hadSources
+            ? kMagnetCloudFallbackFailedMessage
+            : kMagnetCloudNoSourceMessage,
+      );
     }
     return MagnetLineOutcome.failed('115 网盘还没接上，这部片暂时播不了');
   }
