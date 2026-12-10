@@ -34,7 +34,6 @@ import 'app_update_page.dart';
 import 'bytevc2_verify_page.dart';
 import 'cached_books_page.dart';
 import 'cached_dramas_page.dart';
-import 'content_filter_page.dart';
 import 'cultivation_titles_page.dart';
 import 'hongguo_device_page.dart';
 import 'hongguo_login_page.dart';
@@ -83,7 +82,6 @@ class SettingsPage extends StatelessWidget {
           _autoSubtitleItem(),
           _subtitleVisibleItem(),
           _adultContentItem(),
-          _contentFilterItem(),
           if (!isWindowsDesktop)
             SettingsItem(
               icon: LucideIcons.layout_grid,
@@ -888,18 +886,6 @@ class SettingsPage extends StatelessWidget {
     ),
     onTap: (context, setState) =>
         unawaited(MidnightGate.setEnabled(!MidnightGate.activated.value)),
-  );
-
-  /// 内容过滤（2026-12-09 用户令）：关键词/番号前缀/女优黑名单、
-  /// 最短时长、已看隐藏、弱化模式，进管理页编辑名单。
-  SettingsItem _contentFilterItem() => SettingsItem(
-    icon: LucideIcons.ban,
-    title: '内容过滤',
-    subtitle: '关键词/番号前缀/女优黑名单、最短时长、已看隐藏',
-    onTap: (context, _) => Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const ContentFilterPage()),
-    ),
   );
 
   /// OLED 纯黑：画布纯黑省电，卡片 / 弹层保持近黑，靠描边撑住层次。

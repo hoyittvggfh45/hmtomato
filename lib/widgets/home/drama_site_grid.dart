@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import '../../hiker/haikuo_site_client.dart';
 import '../../models/media_item.dart';
 import '../../services/backend_transport.dart';
-import '../../services/content_filter.dart';
 import '../../services/drama_site_content.dart';
 import '../../services/drama_site_play.dart';
 import '../../services/drama_sites.dart';
@@ -226,20 +225,13 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
   void initState() {
     super.initState();
     MidnightGate.activated.addListener(_onGateChanged);
-    ContentFilterPreferences.instance.config.addListener(_onFilterChanged);
-    unawaited(ContentFilterPreferences.instance.load());
     _loadFirst();
   }
 
   @override
   void dispose() {
     MidnightGate.activated.removeListener(_onGateChanged);
-    ContentFilterPreferences.instance.config.removeListener(_onFilterChanged);
     super.dispose();
-  }
-
-  void _onFilterChanged() {
-    if (mounted) setState(() {});
   }
 
   @override
@@ -446,14 +438,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
         ),
       );
     }
-    // 空判断用过滤后可见条目：整页被过滤藏空时也走空态，不画
-    // 零卡空白网格 +「没有更多了」（零卡时触底哨兵不触发）。
-    final visibleItems = ContentFilter.visibleSiteItems(
-      ContentFilterPreferences.instance.config.value,
-      _items,
-      watchedIds: ContentFilterPreferences.instance.watchedIds,
-    );
-    if (visibleItems.isEmpty) {
+    if (_items.isEmpty) {
       return SliverMainAxisGroup(
         slivers: [
           if (widget.showFilterBar && _filterGroups.isNotEmpty)
@@ -480,7 +465,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     // 按 col_type 分段画,别一股脑塞进同一个网格。
     final mixed =
         widget.mixedLayout &&
-        itemsNeedMixedLayout(visibleItems, ruleColType: widget.ruleColType);
+        itemsNeedMixedLayout(_items, ruleColType: widget.ruleColType);
     if (mixed) {
       return SliverMainAxisGroup(
         slivers: [
@@ -488,7 +473,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
             SliverToBoxAdapter(child: _filterBar()),
           ..._mixedSlivers(
             buildMixedBlocks(
-              visibleItems,
+              _items,
               ruleColType: widget.ruleColType,
               fallbackColumns: dramaGridColumns,
             ),
@@ -513,7 +498,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
               mainAxisExtent: homeCardExtent(context, cardWidth, scaler),
             ),
             delegate: SliverChildBuilderDelegate((context, index) {
-              final item = visibleItems[index];
+              final item = _items[index];
               return HomeMediaCard(
                 item: MediaItem(
                   id: item.id,
@@ -545,7 +530,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                       },
                 onTap: () => openDramaSiteItem(context, widget.siteId, item),
               );
-            }, childCount: visibleItems.length),
+            }, childCount: _items.length),
           ),
         ),
         ..._tailSlivers(),
