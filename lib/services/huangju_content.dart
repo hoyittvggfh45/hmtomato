@@ -146,7 +146,9 @@ class HuangjuContentClient implements DramaSiteContentClient {
   Future<List<DramaSiteCategory>> categories() async {
     final result = await _get('/categories', const {});
     final rows = result.value;
-    if (rows is! List) throw StateError('剧果分类数据格式无效');
+    // /categories 回 {}（非 list）时不再抛错：回落仅 [@new 最新]
+    //（2026-12-10 实测，站方分类接口已不返回列表）。
+    if (rows is! List) return const [DramaSiteCategory('@new', '最新')];
     final categories = [const DramaSiteCategory('@new', '最新')];
     final seen = {'@new'};
     for (final entry in rows) {

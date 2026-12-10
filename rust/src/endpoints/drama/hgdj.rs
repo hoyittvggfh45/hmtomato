@@ -1,5 +1,6 @@
 //! 黄果短剧：HTML 站（huangguoai.com），列表走 ZakaCard 解析
-//! （hg-drama-card 块），详情走 /video/<id>/，取流走集页的
+//! （hg-drama-card 块），详情走 /video/<id>/，取流先走新版 POST
+//! /api/videos/<id>/episodes/<ep>/playback，失败回落集页的
 //! epPlaySrcs JSON blob（current.src/srcHevc → videoSrc →
 //! 编号最大的分集地址），封面字节可能为 AES 加密（jar 的
 //! ZakaDrama.picOpen），核心返回原地址，待手机侧验证。
@@ -393,7 +394,11 @@ pub(crate) async fn categories() -> ApiResult<Value> {
 }
 
 pub(crate) async fn catalog(category_id: &str, page: i64) -> ApiResult<Value> {
-    let path = if let Some(slug) = category_id.strip_prefix("t:") {
+    // 'all' 落首分类 /ai-duanju/：站方无 /all，拼出 huangguoai.com/all
+    // 回 404（2026-12-10 实测）。
+    let path = if category_id == "all" {
+        "/ai-duanju/".to_string()
+    } else if let Some(slug) = category_id.strip_prefix("t:") {
         format!("/tag/{slug}/")
     } else {
         category_id.to_string()
@@ -507,11 +512,62 @@ pub(crate) async fn detail(series_id: &str) -> ApiResult<Value> {
     }))
 }
 
+fn playback_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"/video/(\d+)(?:/ep-(\d+))?/").unwrap())
+}
+
+/// 新版取流：POST /api/videos/<id>/episodes/<ep>/playback，取
+/// data.streams.main/hevc 或 data.url/video_url；取不到返回 None，
+/// 调用方回落旧 epPlaySrcs blob 路（2026-12-10 实测：旧 blob 已空）。
+async fn playback_url(video_id: &str) -> Option<String> {
+    let caps = playback_re().captures(video_id)?;
+    let vid = caps.get(1)?.as_str();
+    let ep = caps.get(2).map(|m| m.as_str()).unwrap_or("1");
+    let url = format!("{HOST}/api/videos/{vid}/episodes/{ep}/playback");
+    let resp = client().ok()?.post(&url)
+        .header("User-Agent", UA)
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/json")
+        .header("Referer", format!("{HOST}/"))
+        .body("{}")
+        .send()
+        .await
+        .ok()?;
+    if resp.status().as_u16() != 200 {
+        return None;
+    }
+    let text = resp.text().await.ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let data = get(&v, "data").unwrap_or(&Value::Null);
+    let streams = get(data, "streams").unwrap_or(&Value::Null);
+    for key in ["main", "hevc"] {
+        let u = text_of(streams, &[key]);
+        if !u.is_empty() {
+            return Some(u);
+        }
+    }
+    for key in ["url", "video_url"] {
+        let u = text_of(data, &[key]);
+        if !u.is_empty() {
+            return Some(u);
+        }
+    }
+    None
+}
+
 pub(crate) async fn play(video_id: &str) -> ApiResult<Value> {
     if video_id.contains(".m3u8") {
         return Ok(json!({
             "url": video_id,
             "header": {"User-Agent": UA, "Referer": format!("{HOST}/")},
+        }));
+    }
+    // 新版 playback 接口优先；失败回落旧路。
+    if let Some(url) = playback_url(video_id).await {
+        return Ok(json!({
+            "url": url,
+            "header": {"User-Agent": UA, "Referer": video_id},
         }));
     }
     let html = fetch(video_id).await?;

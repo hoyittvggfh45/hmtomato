@@ -515,4 +515,74 @@ void main() {
     expect(detail.extra.containsKey('vid_list'), isFalse);
     expect(detail.extra.containsKey('series_title'), isFalse);
   });
+
+  test('短剧 1281：红果镜像 catalog(all) 走 /rank/hot-drama', () async {
+    var requested = '';
+    final client = HgtvMirrorContentClient(
+      MockClient((request) async {
+        requested = request.url.toString();
+        return http.Response.bytes(
+          utf8.encode(
+            '<a href="/detail?series_id=123">'
+            '<p class="pc-title-a">镜像剧</p></a>',
+          ),
+          200,
+          headers: {'content-type': 'text/html; charset=utf-8'},
+        );
+      }),
+    );
+    final page = await client.catalog('all', 1);
+    expect(requested, 'https://hongguoduanju.com/rank/hot-drama');
+    expect(page.items.length, 1);
+    expect(page.items.first.title, '镜像剧');
+  });
+
+  test('短剧 1281：河果 catalog(all) 落首分类 462', () async {
+    var requested = '';
+    final client = HeguoContentClient(
+      MockClient((request) async {
+        requested = request.url.toString();
+        return http.Response.bytes(
+          utf8.encode(
+            '<script id="__NEXT_DATA__" type="application/json">'
+            '{"props":{"pageProps":{"bookList":['
+            '{"bookId":"7","bookName":"河果剧","coverWap":"https://x/c.jpg"}'
+            ']}}}</script>',
+          ),
+          200,
+          headers: {'content-type': 'text/html; charset=utf-8'},
+        );
+      }),
+    );
+    final page = await client.catalog('all', 1);
+    expect(requested, contains('/browse/462/1'));
+    expect(page.items.length, 1);
+    expect(page.items.first.title, '河果剧');
+  });
+
+  test('短剧 1281：星果 catalog(all) 落 resourceId 1287', () async {
+    var requested = '';
+    final client = XingguoContentClient(
+      MockClient((request) async {
+        requested = request.url.toString();
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'data': {
+                'datalist': [
+                  {'bookId': '9', 'name': '星果剧', 'chapterCount': 12},
+                ],
+              },
+            }),
+          ),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }),
+    );
+    final page = await client.catalog('all', 1);
+    expect(requested, contains('resourceId=1287'));
+    expect(page.items.length, 1);
+    expect(page.items.first.title, '星果剧');
+  });
 }

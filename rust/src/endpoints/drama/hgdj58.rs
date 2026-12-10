@@ -45,12 +45,14 @@ use crate::error::{ApiError, ApiResult};
 
 use super::{arr_of, category_json, client, episode_json, get, int_of, item_json, text_of};
 
+/// 线路：快线在前（2026-12-10 实测：a5/a6 最快，a2 在前会拖慢；
+/// 原顺序 a2..a6 已重排）。
 const ORIGINS: &[&str] = &[
-    "https://a2.hgdjap2.com",
-    "https://a3.hgdjap3.com",
-    "https://a4.hgdjap4.com",
     "https://a5.hgdjap5.com",
     "https://a6.hgdjap6.com",
+    "https://a4.hgdjap4.com",
+    "https://a3.hgdjap3.com",
+    "https://a2.hgdjap2.com",
 ];
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const H5_ORIGIN: &str = "https://xn---176198876-wj2q194rql3bfw9g.hgdjh58.com";
@@ -241,6 +243,7 @@ fn descriptor_url(v: &Value, origin: &str) -> String {
 }
 
 /// 取封面描述（thumb 优先），返回直链；失败返回空串。
+/// 只试前两条快线：全线路逐个试会把封面请求拖慢（2026-12-10 实测）。
 async fn resolve_cover(thumb_path: &str) -> String {
     if thumb_path.is_empty() {
         return String::new();
@@ -252,7 +255,7 @@ async fn resolve_cover(thumb_path: &str) -> String {
     } else {
         format!("/{thumb_path}")
     };
-    for origin in ORIGINS {
+    for origin in ORIGINS.iter().take(2) {
         let (status, v) = get_once(origin, &path).await;
         if status == 200 {
             let u = descriptor_url(&v, origin);
@@ -279,7 +282,14 @@ fn card_fields(v: &Value) -> (String, String, String, String) {
 
 async fn cards_with_covers(list: &[Value]) -> Vec<Value> {
     let fields: Vec<(String, String, String, String)> = list.iter().map(card_fields).collect();
-    let covers = join_all(fields.iter().map(|(_, _, thumb, _)| resolve_cover(thumb))).await;
+    // 封面并发限 4：30 条封面一次全量 join_all 会把请求打满
+    //（2026-12-10 实测）。
+    let mut covers: Vec<String> = Vec::with_capacity(fields.len());
+    for chunk in fields.chunks(4) {
+        let part =
+            join_all(chunk.iter().map(|(_, _, thumb, _)| resolve_cover(thumb))).await;
+        covers.extend(part);
+    }
     fields
         .into_iter()
         .zip(covers.into_iter())
@@ -313,11 +323,17 @@ pub(crate) async fn categories() -> ApiResult<Value> {
 
 pub(crate) async fn catalog(category_id: &str, page: i64) -> ApiResult<Value> {
     let page = if page < 1 { 1 } else { page };
-    let mut path = format!("/dramas/home?page={page}&page_size=30&order=hot");
-    if category_id != "home" && !category_id.is_empty() {
+    // home/all/空走 recommend：home 接口全线 >60 秒超时、列表空
+    //（2026-12-10 实测）。
+    let path = if category_id == "home"
+        || category_id.is_empty()
+        || category_id == "all"
+    {
+        format!("/dramas/recommend?page={page}&page_size=30&tab=hot")
+    } else {
         let enc = url::form_urlencoded::byte_serialize(category_id.as_bytes()).collect::<String>();
-        path.push_str(&format!("&category_id={enc}"));
-    }
+        format!("/dramas/home?page={page}&page_size=30&order=hot&category_id={enc}")
+    };
     let v = api_get(&path).await;
     let items = list_of(&v);
     let total = int_of(&v, &["total"]);
