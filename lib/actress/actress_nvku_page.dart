@@ -19,6 +19,7 @@ import 'actress_list_page.dart';
 import 'actress_local_db_page.dart';
 import 'actress_magnet_enrich.dart';
 import 'actress_magnet_import.dart';
+import 'magnet_import_dialog.dart';
 import 'actress_mjv_mapping.dart';
 import 'actress_models.dart';
 import 'actress_nvku_cache.dart';
@@ -869,33 +870,11 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   }
 
   /// 磁力入库弹层：粘贴磁力（可多条）→自动提番号补全→
-  /// 落增量覆盖层，导入库本体不动。
+  /// 落增量覆盖层，导入库本体不动。弹层打开时已预填后台从
+  /// TG 机器人拉到的磁力（见 magnet_import_dialog.dart），
+  /// 也可点「从 TG 机器人拉取」再手动拉一次。
   Future<void> _openMagnetImport() async {
-    final controller = TextEditingController();
-    final text = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('磁力入库'),
-        content: TextField(
-          key: const ValueKey('nvku-magnet-import-input'),
-          controller: controller,
-          maxLines: 6,
-          decoration: const InputDecoration(
-            hintText: '粘贴磁力链接，可多条\n自动提番号补封面标题女优，增量入库',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(controller.text),
-            child: const Text('入库'),
-          ),
-        ],
-      ),
-    );
+    final text = await showMagnetImportDialog(context: context);
     if (text == null || text.trim().isEmpty || !mounted) return;
     final outcome = await MagnetImportStore.instance.importText(text);
     if (!mounted) return;
