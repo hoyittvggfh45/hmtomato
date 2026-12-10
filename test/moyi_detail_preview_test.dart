@@ -492,7 +492,7 @@ void main() {
     expect(find.text('共 8 集 · 当前第 1 集'), findsOneWidget);
     expect(find.text('站源： 在线播放'), findsOneWidget);
     expect(find.byKey(const ValueKey('film-detail-follow')), findsOneWidget);
-    expect(find.text('加入追剧'), findsOneWidget);
+    expect(find.text('追剧'), findsOneWidget);
     expect(find.text('选集'), findsOneWidget);
     expect(find.text('简介'), findsOneWidget);
     expect(find.text('本片剧照'), findsOneWidget);
