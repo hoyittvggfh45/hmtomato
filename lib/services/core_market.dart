@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core_library_binary.dart';
+import 'egress_http.dart';
 import 'core_library_manager.dart';
 
 /// 内核市场索引里的一条产物：某一个平台/架构的那一个文件。
@@ -172,7 +173,9 @@ String coreTargetLabel(CoreLibraryTarget target) => switch (target) {
 /// 独立的核心仓库按需取。市场只负责「找、下、校验」，真正落地与启用仍旧
 /// 交给 [CoreLibraryManager]，所以格式、架构、接口指纹三道闸一条都不少。
 class CoreMarket {
-  CoreMarket({http.Client? client}) : _client = client ?? http.Client();
+  /// 默认客户端经统一出口工厂（内置代理一期）：内核市场是长驻
+  /// 单例，用 liveClient 按出口代数自动换内层；测试可注入假客户端。
+  CoreMarket({http.Client? client}) : _client = client ?? EgressHttp.liveClient();
 
   static const _sourceKey = 'core_market_source';
 

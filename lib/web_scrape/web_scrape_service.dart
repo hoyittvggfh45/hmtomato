@@ -1,8 +1,7 @@
 // 移植自 NexHub（https://github.com/nexhub-app/NexHub，提交 37ddbdd，Apache-2.0）。
 // 原始路径：lib/core/scraper/web_scrape_service.dart。
-// 移植状态：改编——HttpFetcher（dio）未随本批移植，抓取改走本树现有
-// package:http（与红果等 Dart 直取客户端同款的 plain http.Client，
-// 系统代理只交给 Rust 核心与 jar 侧、VPN 走网络层，见下方抓取层注释）
+// 移植状态：改编——HttpFetcher（dio）未随本批移植，抓取改走本树
+// package:http（客户端经统一出口工厂造，见下方抓取层注释）
 // + gbk_codec 的 decodeHttpBody 解码；验证页判定改走随本批移植的
 // VerificationDetector，命中时同样抛 VerificationRequiredException，契约不变。
 // 抽取逻辑（ScrapeMode/ScrapeResult/ScrapeLink 与各模式分支）与原文一致；
@@ -16,6 +15,7 @@ library;
 
 import 'package:http/http.dart' as http;
 
+import '../services/egress_http.dart';
 import '../services/gbk_codec.dart';
 import 'html_utils.dart';
 import 'verification_detector.dart';
@@ -79,17 +79,16 @@ typedef ScrapeFetcher = Future<ScrapeFetchResponse> Function(String url);
 
 /// 抓取层默认实现：`package:http` GET + 浏览器 UA + 30 秒超时。
 ///
-/// 代理说明（实施前已核对本树现有链路）：本树 Dart 侧直取客户端（红果、
-/// 各果站、MacCMS 等）一律用 plain `http.Client()`，没有任何一处给 Dart
-/// 的 http 配代理；系统代理只由 SystemProxyService 交给 Rust 核心与 jar
-/// 侧，Dart 直取靠用户 VPN 走网络层。本抓取沿用同一写法，不另发明代理
-/// 配置；[client] 可注入（测试用假客户端），不传时每次请求新建并关闭。
+/// 代理说明（内置代理一期已改）：默认客户端改经统一出口工厂
+/// [EgressHttp.createClient] 造——当前出口（手动＞系统＞直连）对本
+/// 抓取链生效，出口连不上时按设置回落直连重试一次。[client] 仍可
+/// 注入（测试用假客户端），不传时每次请求新建并关闭。
 Future<ScrapeFetchResponse> fetchScrapeResponse(
   String url, {
   http.Client? client,
 }) async {
   final owned = client == null;
-  final httpClient = client ?? http.Client();
+  final httpClient = client ?? EgressHttp.createClient();
   try {
     final response = await httpClient
         .get(

@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 
 import 'cf_fetch_bridge.dart';
+import 'egress_http.dart';
 import 'fixad_m3u8.dart';
 import 'hls_ad_filter.dart';
 import 'local_proxy_preferences.dart';
@@ -143,7 +144,13 @@ class LocalMediaProxy {
   Future<void>? _starting;
   final _sessions = <String, _ProxySession>{};
   final _order = <String>[];
-  http.Client _client = http.Client();
+
+  /// 上游取数客户端：经统一出口工厂（内置代理一期），作用面是
+  /// 播放漏斗——只有档位「全局」时才走出口（默认「仅代理取页」
+  /// 不把视频流量塞给代理）；liveClient 按出口代数自动换内层。
+  http.Client _client = EgressHttp.liveClient(
+    scope: EgressScope.playbackFunnel,
+  );
 
   /// FongMiTV 形态的代理分发：`proxy://do=py&siteKey=xxx&u=...` 这类
   /// 地址（见 danai.py）没有蜘蛛上下文可解，交给调用方按 siteKey 找
@@ -266,7 +273,7 @@ class LocalMediaProxy {
 
   void debugResetForTest() {
     _client.close();
-    _client = http.Client();
+    _client = EgressHttp.liveClient(scope: EgressScope.playbackFunnel);
     _sessions.clear();
     _order.clear();
     _segmentCache.clear();

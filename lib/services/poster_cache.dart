@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'egress_http.dart';
+
 /// 单次图片请求的超时：30 秒。
 ///
 /// cached_network_image 4.0.3 / flutter_cache_manager 3.5.0 没有任何超时
@@ -54,7 +56,12 @@ class PosterCache extends CacheManager with ImageCacheManager {
           cacheKey,
           stalePeriod: stalePeriod,
           maxNrOfCacheObjects: maxEntries,
-          fileService: TimeoutFileService(),
+          // 图片链经统一出口工厂（内置代理一期）：liveClient 本身
+          // 不换对象、内层按出口代数重建，缓存管理器是长驻单例
+          // 也不必跟着重建。
+          fileService: TimeoutFileService(
+            httpClient: EgressHttp.liveClient(),
+          ),
         ),
       );
 

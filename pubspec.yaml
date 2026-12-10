@@ -37,6 +37,8 @@ dependencies:
 
   http: ^1.6.0
   crypto: 3.0.8
+  # 自动代理二期：解析 Clash YAML 订阅（proxies 列表）。
+  yaml: ^3.1.2
   # A3/A4m remote-source crypto (DH + AES-CBC / AES-GCM). Upstream pins
   # 4.0.0; 3.9.1 is what the local pub cache carries and its API surface
   # for the used classes is identical - revisit when the cache has 4.0.0.

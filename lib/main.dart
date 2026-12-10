@@ -91,7 +91,8 @@ import 'services/swipe_guide_store.dart';
 import 'services/local_media_proxy.dart';
 import 'services/local_proxy_preferences.dart';
 import 'services/local_proxy_route.dart';
-import 'services/system_proxy.dart';
+import 'services/proxy_settings.dart';
+import 'services/proxy_auto.dart';
 import 'actress/actress_nav_avatar.dart';
 import 'widgets/editable_bottom_nav_bar.dart';
 import 'widgets/external_intake_presenter.dart';
@@ -394,6 +395,17 @@ Future<void> _initializeLocalData() async {
   } catch (error, stack) {
     AppLog.w('startup', '插件系统接线失败，插件功能本会话不可用', error: error, stack: stack);
   }
+  // 内置代理设置（一期）：读盘并按「手动＞系统＞直连」裁决应用一次
+  // 出口；失败退化为直连继续，不拖启动。
+  unawaited(ProxySettingsStore.instance.load());
+  // 自动代理（二期）：读盘恢复节点／订阅／开关，有节点时启动测活
+  // 并应用最优节点；之后每 10 分钟定期测活切换。失败退化为当前
+  // 出口继续，不拖启动。
+  unawaited(
+    ProxyAutoService.instance.load().then((_) {
+      ProxyAutoService.instance.startPeriodic();
+    }),
+  );
   // 短剧切后台悬浮窗开关（#24）：异步读取，失败退化为默认关闭。
   unawaited(PlayerPreferences.loadFloatingWindow());
   // 系统画中画「按 Home 自动进窗」开关：异步读取，失败退化为默认关闭。
@@ -415,10 +427,11 @@ Future<void> _initializeLocalData() async {
         online: view.online,
         metered: view.metered,
       );
-      // 网络变化时重新应用出口代理：用户开关 VPN/梯子后，系统代理变了，
-      // 核心的出口要跟着变（有代理走代理、无代理传空串回直连）；失败不抛、
-      // 不影响下载队列的门控。
-      unawaited(SystemProxyService.applyEgressProxy());
+      // 网络变化时重新裁决出口：用户开关 VPN/梯子后，系统代理变了，
+      // 出口要跟着变（手动代理优先、其次系统代理、无代理回直连）；
+      // 统一经代理设置层裁决，不再直接下发系统代理，避免冲掉手动
+      // 设置；失败不抛、不影响下载队列的门控。
+      unawaited(ProxySettingsStore.instance.reapply());
     });
   } catch (_) {
     // 监听连通性只为自动暂停下载；拿不到不构成启动失败，但值得留一条记录，

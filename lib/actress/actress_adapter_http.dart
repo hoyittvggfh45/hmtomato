@@ -12,14 +12,16 @@
 //   haikuoShieldCheck（隐藏浏览器解盾那套修仙版没有，只搬判定，
 //   判定为挑战时调用方按“取不到”处理，不起浏览器）。
 //
-// 直连：魔蚁 ContentHttp 同样是直连（应用内代理机件已删），本文件
-// 用 dart:io HttpClient 直连，不接修仙版代理设置。
+// 出口：魔蚁 ContentHttp 原是直连（应用内代理机件已删）；本树自
+// 内置代理一期起改经统一出口工厂（EgressHttp）造客户端——当前
+// 出口（手动＞系统＞直连）对女优库直取生效，出口变更按代重建。
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import '../services/egress_http.dart';
 import '../services/gbk_codec.dart' show gbkDecode;
 import 'actress_adapter_models.dart' show AppFailure;
 
@@ -92,18 +94,27 @@ String _decodeWithCharset(List<int> bytes, String charset) {
   }
 }
 
-/// 内容取数客户端：直连。女优库只用 [getRaw]（名册/现爬）与 [get]。
+/// 内容取数客户端：经统一出口工厂取数。女优库只用 [getRaw]
+/// （名册/现爬）与 [get]。
 class ContentHttp {
   ContentHttp();
 
   HttpClient? _client;
 
+  /// 客户端的上次出口代数：出口变更后按代重建，不吃旧出口。
+  int _clientGeneration = -1;
+
   HttpClient get _currentClient {
+    final generation = EgressHttp.generation;
     final existing = _client;
-    if (existing != null) return existing;
-    final created = HttpClient()
+    if (existing != null && _clientGeneration == generation) {
+      return existing;
+    }
+    existing?.close();
+    final created = EgressHttp.createHttpClient()
       ..connectionTimeout = const Duration(seconds: 10);
     _client = created;
+    _clientGeneration = generation;
     return created;
   }
 
@@ -426,7 +437,7 @@ typedef FeedProbeFetch =
     );
 
 /// 默认探针：HttpClient GET + Range bytes=0-2047，只读首个数据块
-/// 就取消订阅（直链大文件不会整段下载），直连。
+/// 就取消订阅（直链大文件不会整段下载），客户端经统一出口工厂。
 Future<FeedProbeResponse> probeStreamHead(
   String url,
   Map<String, String> headers,
@@ -436,7 +447,7 @@ Future<FeedProbeResponse> probeStreamHead(
   if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
     throw AppFailure('验播地址无效');
   }
-  final client = HttpClient()..connectionTimeout = timeout;
+  final client = EgressHttp.createHttpClient()..connectionTimeout = timeout;
   try {
     final request = await client.getUrl(uri).timeout(timeout);
     request.followRedirects = true;
