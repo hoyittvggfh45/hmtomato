@@ -1,5 +1,6 @@
 import '../services/desktop_platform.dart';
 import '../widgets/desktop_settings_body.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -45,10 +46,14 @@ import 'onekey_py_page.dart';
 import 'parse_center_page.dart';
 import 'proxy_settings_page.dart';
 import 'settings_category_page.dart';
+import 'site_icon_pack_page.dart';
 import 'source_management_page.dart';
 import 'system_tts_settings_page.dart';
 import 'text_replacement_page.dart';
+import 'tmdb_settings_page.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
+
 import '../widgets/xp/xp_window_kit.dart';
 import '../widgets/xp/xp_dialog_shell.dart';
 
@@ -249,6 +254,15 @@ class SettingsPage extends StatelessWidget {
               MaterialPageRoute(builder: (_) => const HongguoDevicePage()),
             ),
           ),
+          SettingsItem(
+            icon: LucideIcons.film,
+            title: 'TMDB',
+            subtitle: 'TMDB key 与海报视频来源（TMDB / B站）',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const TmdbSettingsPage()),
+            ),
+          ),
         ],
       ),
       SettingsCategory(
@@ -263,6 +277,15 @@ class SettingsPage extends StatelessWidget {
             onTap: (context, _) => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const SourceManagementPage()),
+            ),
+          ),
+          SettingsItem(
+            icon: LucideIcons.shapes,
+            title: '源图标包',
+            subtitle: '徽章包切换、整包下载到本地、单站自定义图标',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const SiteIconPackPage()),
             ),
           ),
           SettingsItem(
@@ -514,16 +537,14 @@ class SettingsPage extends StatelessWidget {
         }
         final entries = await registry.addLegadoImport(effective);
         if (!context.mounted) return;
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('已导入 ${entries.length} 个书源')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('已导入 ${entries.length} 个书源')));
         return;
       }
       switch (classifyBookSourceInput(effective)) {
         case BookSourceImportKind.invalid:
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(const SnackBar(content: Text('输入内容不是有效的书源')));
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('输入内容不是有效的书源')));
         case BookSourceImportKind.remote:
           final entries = await registry.addLegadoRemote(effective.trim());
           if (!context.mounted) return;
@@ -539,9 +560,8 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (e) {
       if (!context.mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('导入失败：$e')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('导入失败：$e')));
     }
   }
 
@@ -645,9 +665,8 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('主题风格已切换，但未能保存')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('主题风格已切换，但未能保存')));
       }
     }
   }
@@ -757,9 +776,8 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('外观已更新，但未能保存')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('外观已更新，但未能保存')));
       }
     }
   }
@@ -810,7 +828,6 @@ class SettingsPage extends StatelessWidget {
     ),
   );
 
-
   /// 音频输出设备（批7 核对）：媒体路由由安卓系统策略决定
   /// （蓝牙/有线接入即自动切、断开回扬声器），应用内没有可靠
   /// 的强制切换口径（多内核播放器各走各的音频链，强切只会
@@ -851,9 +868,7 @@ class SettingsPage extends StatelessWidget {
               final opened = await NativePlayer.openSoundSettings();
               if (!opened && context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('系统声音设置打不开，请手动前往：系统设置 → 声音'),
-                  ),
+                  const SnackBar(content: Text('系统声音设置打不开，请手动前往：系统设置 → 声音')),
                 );
               }
             },
@@ -962,9 +977,8 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('OLED 纯黑已更新，但未能保存')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('OLED 纯黑已更新，但未能保存')));
       }
     }
   }
@@ -1027,9 +1041,8 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('背景动效已更新，但未能保存')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('背景动效已更新，但未能保存')));
       }
     }
   }
@@ -1098,9 +1111,8 @@ class SettingsPage extends StatelessWidget {
         file = await ImagePicker().pickImage(source: ImageSource.gallery);
       } catch (e) {
         if (context.mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text('选图失败：$e')));
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text('选图失败：$e')));
         }
         return;
       }
@@ -1116,9 +1128,8 @@ class SettingsPage extends StatelessWidget {
         imagePath = dest.path;
       } catch (_) {
         if (context.mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(const SnackBar(content: Text('图片保存失败，背景未改')));
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('图片保存失败，背景未改')));
         }
         return;
       }
@@ -1139,9 +1150,8 @@ class SettingsPage extends StatelessWidget {
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('背景已更新，但未能保存')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('背景已更新，但未能保存')));
       }
     }
   }
@@ -1439,15 +1449,13 @@ class SettingsPage extends StatelessWidget {
     try {
       await action();
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('已清空')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('已清空')));
       }
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('清空失败，请重试')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('清空失败，请重试')));
       }
     }
   }

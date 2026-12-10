@@ -1,5 +1,6 @@
 import '../widgets/desktop_chapter_sidebar.dart';
 import '../services/desktop_platform.dart';
+
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -14,6 +15,7 @@ import '../models/series_detail.dart';
 import '../models/shuqi_book.dart';
 import '../services/api_client.dart';
 import '../services/audio_history.dart';
+import '../services/detail_wallpaper_scope.dart';
 import '../services/drama_site_play.dart';
 import '../services/source_registry.dart';
 import '../services/book_open_preferences.dart';
@@ -193,9 +195,8 @@ class _DetailPageState extends State<DetailPage> {
 
   /// `第205章 风起` → `第205章`; the mockup CTA carries the number only.
   static String _chapterNumber(String title) {
-    final match = RegExp(
-      r'^第\s*[0-9０-９一二三四五六七八九十百千零两]+\s*[章节回集话]',
-    ).firstMatch(title.trim());
+    final match = RegExp(r'^第\s*[0-9０-９一二三四五六七八九十百千零两]+\s*[章节回集话]')
+        .firstMatch(title.trim());
     return match?.group(0)?.replaceAll(RegExp(r'\s+'), '') ?? title;
   }
 
@@ -213,9 +214,8 @@ class _DetailPageState extends State<DetailPage> {
 
   Future<void> _toggleShelf() async {
     if (!ShelfStore.instance.isReady) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('本地书架暂不可用，请重试')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('本地书架暂不可用，请重试')));
       return;
     }
     final added = await ShelfStore.instance.toggle(widget.item);
@@ -231,6 +231,8 @@ class _DetailPageState extends State<DetailPage> {
   @override
   void initState() {
     super.initState();
+    // 通用详情页同样自带海报背景：进页压住全局图片壁纸，不跟海报割裂。
+    DetailWallpaperScope.instance.enter();
     _tab = _isVideo
         ? (widget.item.kind == 'film' ? '影视' : '短剧')
         : kindLabels[widget.item.kind] ?? '小说';
@@ -255,6 +257,7 @@ class _DetailPageState extends State<DetailPage> {
 
   @override
   void dispose() {
+    DetailWallpaperScope.instance.exit();
     _scroll.dispose();
     final download = _download;
     if (download != null) {
@@ -1406,9 +1409,8 @@ class _DetailPageState extends State<DetailPage> {
 
   void _snack(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   Future<Map<String, dynamic>?> _readSavedRecord() async {
@@ -1641,9 +1643,8 @@ class _DetailPageState extends State<DetailPage> {
       readerStore: widget.readerStore,
     );
     if (!opened && mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('缓存已失效，请联网后重试')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('缓存已失效，请联网后重试')));
     }
   }
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../hiker/haikuo_clipboard.dart';
 import '../hiker/hiker_sites.dart';
@@ -10,14 +11,20 @@ import '../services/idj_plugin_store.dart';
 import '../services/playlet_share.dart';
 import '../services/site_detect_batch.dart';
 import '../services/site_health.dart';
+import '../services/site_identity.dart';
 import '../services/site_thumb_cache.dart';
+import '../services/source_icon_store.dart';
 import '../services/source_registry.dart';
+import 'site_icon_badge.dart';
 import 'plugin_zone_view.dart';
 import 'series_detail/moyi_detail_theme.dart';
 import 'site_detect_report.dart';
 import 'site_thumb_image.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
+
 import 'xp/xp_window_kit.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog_shell.dart';
 
 /// 站点在哪个区：builtin 内置区 / import 导入区 / plugin 插件区。
@@ -443,9 +450,8 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     if (SiteDetectResults.instance.running.value) return;
     final targets = detectTargetsFor(_entries.map((entry) => entry.id));
     if (targets.isEmpty) {
-      ScaffoldMessenger.maybeOf(
-        context,
-      )?.showSnackBar(const SnackBar(content: Text('这里没有可检测的站')));
+      ScaffoldMessenger.maybeOf(context)
+          ?.showSnackBar(const SnackBar(content: Text('这里没有可检测的站')));
       return;
     }
     // 2026-12-08 用户令第二版：用户点了不知道这是检测、也不知道在后台跑，
@@ -667,6 +673,18 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            // 单站自定义图标：相册选图或 URL 导入，都只存本地（见
+            // SourceIconStore）；不占爬取/分享/删除任何一支。
+            ListTile(
+              key: const ValueKey('site-grid-site-icon'),
+              leading: Icon(Icons.image_outlined, color: XpPalette.iconAccent),
+              title: const Text('换图标', style: TextStyle(fontSize: 15)),
+              subtitle: const Text(
+                '相册选图或输图片地址，存本地当本站图标',
+                style: TextStyle(fontSize: 12),
+              ),
+              onTap: () => Navigator.pop(menuContext, 'icon'),
+            ),
             if (canCrawl)
               ListTile(
                 key: const ValueKey('site-grid-site-crawl'),
@@ -756,7 +774,9 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
       ),
     );
     if (!mounted || action == null) return;
-    if (action == 'crawl') {
+    if (action == 'icon') {
+      await _changeSiteIcon(entry);
+    } else if (action == 'crawl') {
       final handler = widget.onCrawlSite;
       if (handler == null) return;
       // 先关掉选择站点弹窗，爬取窗口在干净的上层开。
@@ -770,6 +790,119 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
       await _exportHiker(entry);
     } else if (action == 'uninstall') {
       await _confirmUninstallHiker(entry);
+    }
+  }
+
+  /// 单站换图标（源图标自定义导入）：相册选图、URL 导入、清除三路，
+  /// 都只存本地（SourceIconStore），不改站点本身。站点键按归一口径
+  /// 算（host:… / id:…），与图标包、自定义登记同一把键。
+  Future<void> _changeSiteIcon(SiteGridEntry entry) async {
+    final siteKey = canonicalSiteKey(siteId: entry.id);
+    final urlController = TextEditingController();
+    var busy = false;
+    final done = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (stateContext, setDialogState) => XpAlertDialog(
+          key: const ValueKey('site-grid-site-icon-dialog'),
+          title: Text(
+            '换图标 · ${entry.name}',
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                key: const ValueKey('site-grid-site-icon-url-field'),
+                controller: urlController,
+                decoration: const InputDecoration(
+                  labelText: '图片地址（URL 导入）',
+                  hintText: 'https://…/icon.png',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      key: const ValueKey('site-grid-site-icon-gallery'),
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              XFile? file;
+                              try {
+                                file = await ImagePicker().pickImage(
+                                  source: ImageSource.gallery,
+                                );
+                              } catch (_) {
+                                file = null;
+                              }
+                              if (file == null) return;
+                              setDialogState(() => busy = true);
+                              final saved = await SourceIconStore.instance
+                                  .importFromFile(siteKey, file.path);
+                              if (dialogContext.mounted) {
+                                Navigator.pop(dialogContext, saved != null);
+                              }
+                            },
+                      child: const Text('从相册选图'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton(
+                      key: const ValueKey('site-grid-site-icon-url-import'),
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              final url = urlController.text.trim();
+                              if (url.isEmpty) return;
+                              setDialogState(() => busy = true);
+                              final saved = await SourceIconStore.instance
+                                  .importFromUrl(siteKey, url);
+                              if (dialogContext.mounted) {
+                                Navigator.pop(dialogContext, saved != null);
+                              }
+                            },
+                      child: const Text('URL 导入'),
+                    ),
+                  ),
+                ],
+              ),
+              if (SourceIconStore.instance.customIconFor(siteKey) != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: TextButton(
+                    key: const ValueKey('site-grid-site-icon-clear'),
+                    onPressed: () async {
+                      await SourceIconStore.instance.clearCustomIcon(siteKey);
+                      if (dialogContext.mounted) {
+                        Navigator.pop(dialogContext, true);
+                      }
+                    },
+                    child: const Text('清除自定义图标，恢复默认'),
+                  ),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              key: const ValueKey('site-grid-site-icon-cancel'),
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('取消'),
+            ),
+          ],
+        ),
+      ),
+    );
+    urlController.dispose();
+    if (!mounted) return;
+    if (done == true) {
+      setState(() {});
+      _snackHere('图标已换（已存本地）');
+    } else if (done == false) {
+      _snackHere('图标没换：图片打不开，或不是图片');
     }
   }
 
@@ -1552,15 +1685,22 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                     cache: widget.thumbCache,
                     fetcher: widget.thumbFetcher,
                     imageBuilder: widget.thumbImageBuilder,
-                    fallback: Container(
-                      color: moyiDarkCardFill,
-                      alignment: Alignment.center,
-                      child: Text(
-                        firstChar,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 20,
-                          fontWeight: FontWeight.w600,
+                    // 回落块走源图标徽章：默认包即旧首字块；新版徽章包
+                    // 画本地渐变徽章；有自定义 / 已下载图标时画本地图
+                    // （三种本地形态都不联网）。
+                    fallback: SiteIconBadge(
+                      siteKey: canonicalSiteKey(siteId: entry.id),
+                      name: entry.name,
+                      fallback: Container(
+                        color: moyiDarkCardFill,
+                        alignment: Alignment.center,
+                        child: Text(
+                          firstChar,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ),

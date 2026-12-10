@@ -38,7 +38,11 @@ import '../tmdb/tmdb_metadata.dart' show TmdbEpisode;
 import '../widgets/watch_together_entry.dart';
 import '../widgets/player/related_series_sheet.dart';
 import '../services/api_client.dart';
+import '../services/app_links.dart';
 import '../services/backend_transport.dart';
+import '../services/bilibili_preview.dart';
+import '../services/detail_wallpaper_scope.dart';
+import '../services/poster_video_source_preferences.dart';
 import '../services/cultivation.dart';
 import '../services/drama_site_content.dart' show DramaSiteItem;
 import '../services/detail_stills_resolver.dart';
@@ -332,6 +336,10 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   TmdbDetailFill? _tmdbFill;
   bool _tmdbFillStarted = false;
 
+  /// B站预览（海报视频来源 = B站时）：封面、简介与 BV 预告页；TMDB
+  /// 集剧照仍走 TMDB 补全链，不受来源切换影响。
+  BilibiliPreview? _bilibiliPreview;
+
   /// 未填 TMDB key：选集区给可感知提示，不静默全同封面。
   bool _tmdbKeyMissing = false;
 
@@ -421,6 +429,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   @override
   void initState() {
     super.initState();
+    // 详情页自带海报/剧照背景：进页即压住全局图片壁纸，不跟海报割裂；
+    // 出页恢复（嵌套详情靠计数，见 DetailWallpaperScope）。
+    DetailWallpaperScope.instance.enter();
     _currentIndex = widget.startIndex ?? 0;
     _hasProgress = widget.hasPlaybackProgress || _currentIndex > 0;
     _watchedIds = {...widget.watchedIds};
@@ -440,6 +451,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
 
   @override
   void dispose() {
+    DetailWallpaperScope.instance.exit();
     _requests.cancel();
     _scroll.dispose();
     super.dispose();
@@ -684,6 +696,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     if (filled.isNotEmpty) return filled;
     final searched = _searchFill?.synopsis ?? '';
     if (searched.isNotEmpty) return searched;
+    // 海报视频来源 = B站时简介走 B站搜索的视频简介（TMDB 仍是回落）。
+    final bilibiliDesc = _bilibiliPreview?.description ?? '';
+    if (bilibiliDesc.isNotEmpty) return bilibiliDesc;
     return _tmdbFill?.metadata.overview ?? '';
   }
 
@@ -723,6 +738,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     final filled = _fill?.cover ?? '';
     if (filled.isNotEmpty) return filled;
     if (_searchFillCover.isNotEmpty) return _searchFillCover;
+    // 海报视频来源 = B站时封面走 B站搜索封面（TMDB 海报仍是回落）。
+    final bilibiliCover = _bilibiliPreview?.cover ?? '';
+    if (bilibiliCover.isNotEmpty) return bilibiliCover;
     return _tmdbFill?.posterUrl ?? '';
   }
 
@@ -1477,6 +1495,40 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     ),
   );
 
+  /// B站预告入口行：海报视频来源 = B站且搜到预告时才画；点开 BV 页
+  /// （系统浏览器），不占本站播放线路。
+  Widget _bilibiliPreviewRow() {
+    final preview = _bilibiliPreview!;
+    final minutes = preview.durationSeconds ~/ 60;
+    final seconds = preview.durationSeconds % 60;
+    final duration = preview.durationSeconds > 0
+        ? ' · ${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}'
+        : '';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+      child: GestureDetector(
+        key: const ValueKey('series-detail-bilibili-preview'),
+        behavior: HitTestBehavior.opaque,
+        onTap: () => unawaited(openAppLink(context, preview.videoUrl)),
+        child: Row(
+          children: [
+            const Icon(Icons.play_circle_outline, size: 18),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                'B站预告：${preview.title}$duration',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13),
+              ),
+            ),
+            const Icon(Icons.chevron_right, size: 18),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _episodeSection() => SeriesDetailEpisodes(
     episodes: _episodes,
     currentIndex: _currentIndex,
@@ -1590,6 +1642,16 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
         isAdultTmdbDetailTitle(widget.shelfSiteId) ||
         isAdultTmdbDetailTitle(widget.engineSiteId);
     if (adult) return;
+    // 海报视频来源 = B站：先查 B站预览（封面 / 简介 / BV 预告），
+    // TMDB 补全链照常跑（集剧照与演员仍要它）。
+    await PosterVideoSourcePreferences.instance.load();
+    if (PosterVideoSourcePreferences.instance.source.value ==
+        PosterVideoSource.bilibili) {
+      final preview = await BilibiliPreviewService.instance.search(_titleText);
+      if (mounted && preview != null) {
+        setState(() => _bilibiliPreview = preview);
+      }
+    }
     try {
       if (widget.tmdbDetailLoader == null) {
         final config = await TmdbConfig.load();
@@ -1911,15 +1973,11 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                         onRefresh: _refreshDetail,
                         purifyEnabled: purifyEnabled,
                         onPurifyChanged: (value) {
-                          unawaited(
-                            PagePurifyPreferences.setEnabled(value),
-                          );
+                          unawaited(PagePurifyPreferences.setEnabled(value));
                           if (mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
-                                content: Text(
-                                  value ? '页面净化已开启' : '页面净化已关闭',
-                                ),
+                                content: Text(value ? '页面净化已开启' : '页面净化已关闭'),
                               ),
                             );
                           }
@@ -1938,6 +1996,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
             ),
             // 选集与简介复用现有区（自带左右 16 间距，与上面对齐）。
             _episodeSection(),
+            // 海报视频来源 = B站且搜到预告时，选集下方挂一条 B站预告
+            // 入口（BV 页外跳，不占播放线路）。
+            if (_bilibiliPreview != null) _bilibiliPreviewRow(),
             _filmIntroSection(),
             // 短评区（三源聚合去重）：有番号才挂，拿不到整区
             // 隐藏；站内评论取站详情原字段。
@@ -2748,18 +2809,16 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
       await Share.share(_toolsShareText());
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('分享失败，请重试')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('分享失败，请重试')));
     }
   }
 
   Future<void> _copyDetailLink() async {
     await Clipboard.setData(ClipboardData(text: _toolsCopyText()));
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已复制')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('已复制')));
   }
 
   /// 刷新详情：详情重载完才报「已刷新」；重载内部已吞错，不抛。
@@ -2767,9 +2826,8 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     await _loadDetail();
     if (_isFilmSite) await _loadFilmDetail();
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已刷新')),
-    );
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('已刷新')));
   }
 
   /// 影视区本片剧照：取详情页自带剧照（`FilmSiteDetail.stills`），横排

@@ -278,22 +278,34 @@ class _SeriesDetailEpisodesState extends State<SeriesDetailEpisodes> {
 
   Widget _rangeStrip(HomePalette palette, int range, int rangeCount) {
     _revealSelectedRange(range);
-    return Row(
-      children: [
-        Expanded(
-          child: SingleChildScrollView(
-            key: const ValueKey('series-episode-pages'),
-            controller: _rangeScroll,
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (var page = 0; page < rangeCount; page++)
-                  _rangeChip(palette, page, page == range),
-              ],
+    // 分段条右缘虚化：横向滚动的胶囊到右缘渐隐收掉，不硬切（详情选集
+    // 右侧美化；左缘不虚化，当前段起点始终实色可读）。
+    return ShaderMask(
+      key: const ValueKey('series-episode-pages-fade'),
+      shaderCallback: (bounds) => const LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: [Colors.white, Colors.white, Colors.transparent],
+        stops: [0.0, 0.82, 1.0],
+      ).createShader(bounds),
+      blendMode: BlendMode.dstIn,
+      child: Row(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              key: const ValueKey('series-episode-pages'),
+              controller: _rangeScroll,
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (var page = 0; page < rangeCount; page++)
+                    _rangeChip(palette, page, page == range),
+                ],
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 

@@ -14,6 +14,7 @@ import 'services/drama_sites.dart';
 import 'services/web_page_fetch.dart';
 import 'services/net_resilience.dart';
 import 'services/platform_channel.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter/services.dart';
@@ -54,6 +55,10 @@ import 'services/audio_download_store.dart';
 import 'services/audio_floating_routes.dart';
 import 'services/drama_cache_preferences.dart';
 import 'services/episode_still_preferences.dart';
+import 'services/detail_wallpaper_scope.dart';
+import 'services/poster_video_source_preferences.dart';
+import 'services/site_icon_pack.dart';
+import 'services/source_icon_store.dart';
 import 'services/audio_preferences.dart';
 import 'services/player_preferences.dart';
 import 'services/player_layout_preferences.dart';
@@ -144,18 +149,20 @@ Future<void> main() async {
       await AuthGate.instance.killProcess();
     }
     if (!auth.allowed) {
-      runApp(AuthBlockApp(
-        message: auth.message ?? '鉴权异常',
-        onRetry: () async {
-          final again = await AuthGate.instance.enforce();
-          if (again.verdict == AuthVerdict.tampered) {
-            await AuthGate.instance.killProcess();
-          }
-          if (!again.allowed) return again.message ?? '鉴权异常';
-          await bootAfterAuth();
-          return null;
-        },
-      ));
+      runApp(
+        AuthBlockApp(
+          message: auth.message ?? '鉴权异常',
+          onRetry: () async {
+            final again = await AuthGate.instance.enforce();
+            if (again.verdict == AuthVerdict.tampered) {
+              await AuthGate.instance.killProcess();
+            }
+            if (!again.allowed) return again.message ?? '鉴权异常';
+            await bootAfterAuth();
+            return null;
+          },
+        ),
+      );
       return;
     }
     // 装配失败不许挡住界面：记一条错误后照常 runApp，各页面自行退化。
@@ -198,9 +205,8 @@ Future<void> _prepareRuntime() async {
   // 插件回 false 表示没能调起选择器（没有可分享的应用），必须原样返回：
   // 「调不起来」与「已分享」是两件事。
   SharePlusLite.handler = ({required title, required text}) async {
-    final launched = await const AppMethodChannel(
-      'fqapp/share',
-    ).invokeMethod<bool>('shareText', {'title': title, 'text': text});
+    final launched = await const AppMethodChannel('fqapp/share')
+        .invokeMethod<bool>('shareText', {'title': title, 'text': text});
     return launched ?? false;
   };
   // Rust 核心日志的读取入口：日志页「Rust」视图读 runtime_dir/rust.log。
@@ -319,6 +325,11 @@ Future<void> _initializeLocalData() async {
   // 详情页选集剧照开关（影视区 16:9 剧照瓦片）：读盘失败按默认开启，
   // 详情页 build 时就能拿到真值，不会先按文案格画一遍再跳版式。
   unawaited(EpisodeStillPreferences.instance.load());
+  // 海报视频来源（TMDB / B站）与源图标包、单站自定义图标：启动即读盘，
+  // 详情页与站点列表首帧就按用户选的来源/包画，不先闪默认再跳。
+  unawaited(PosterVideoSourcePreferences.instance.load());
+  unawaited(SiteIconPackService.instance.load());
+  unawaited(SourceIconStore.instance.load());
   // 本地代理（FongMiTV 同款）：开关默认开，启动时读盘、开着就起服务
   // （9978 起找空闲端口），关着就不起；/proxy 的 do/siteKey 分发同
   // 时接线。失败只退化为「本次启动不常驻」，播放时按需再起，不挡启动。
@@ -563,6 +574,7 @@ class _FqAppState extends State<FqApp> {
                 oledModeNotifier,
                 backgroundNotifier,
                 skinNotifier,
+                DetailWallpaperScope.instance.depth,
               ]),
               builder: (context, _) {
                 final oled = oledModeNotifier.value;
@@ -596,9 +608,12 @@ class _FqAppState extends State<FqApp> {
                     );
                     // 图片背景：图片铺满 + 半透明罩（浅色罩白、深色罩黑），
                     // 正文颜色按主题亮度来，罩住后仍可读；墨水屏不铺图。
+                    // 详情页打开时不铺：详情页自带海报/剧照背景，首页壁纸
+                    // 再铺一层会跟海报割裂（见 DetailWallpaperScope）。
                     if (!eink &&
                         background.isImage &&
-                        background.imagePath != null) {
+                        background.imagePath != null &&
+                        !DetailWallpaperScope.instance.suppressed) {
                       final isDark =
                           Theme.of(context).brightness == Brightness.dark;
                       final scrim = isDark ? Colors.black : Colors.white;
@@ -842,8 +857,7 @@ class _RootShellState extends State<RootShell>
       return const Center(
         child: Padding(
           padding: EdgeInsets.all(32),
-          child: Text('演员库未安装\n到插件市场安装「演员库」插件后显示',
-              textAlign: TextAlign.center),
+          child: Text('演员库未安装\n到插件市场安装「演员库」插件后显示', textAlign: TextAlign.center),
         ),
       );
     }
@@ -851,8 +865,7 @@ class _RootShellState extends State<RootShell>
       return const Center(
         child: Padding(
           padding: EdgeInsets.all(32),
-          child: Text('18 成人内容未开启\n到设置里打开后显示演员库',
-              textAlign: TextAlign.center),
+          child: Text('18 成人内容未开启\n到设置里打开后显示演员库', textAlign: TextAlign.center),
         ),
       );
     }
@@ -986,9 +999,8 @@ class _RootShellState extends State<RootShell>
   Future<void> _onHideNavTab(String id) async {
     final ok = await _bottomNavPrefs.hide(id);
     if (!ok && mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('至少保留一个页签')));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('至少保留一个页签')));
     }
   }
 
