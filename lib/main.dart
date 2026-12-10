@@ -83,6 +83,7 @@ import 'services/player_style_config.dart';
 import 'services/site_library.dart';
 import 'services/source_registry.dart';
 import 'services/idj_plugin_store.dart';
+import 'services/enc_plugin_store.dart';
 import 'services/idj_runtime.dart';
 import 'services/jar_bridge.dart';
 import 'services/zakatv_builtin.dart';
@@ -208,8 +209,9 @@ Future<void> _prepareRuntime() async {
   // 插件回 false 表示没能调起选择器（没有可分享的应用），必须原样返回：
   // 「调不起来」与「已分享」是两件事。
   SharePlusLite.handler = ({required title, required text}) async {
-    final launched = await const AppMethodChannel('fqapp/share')
-        .invokeMethod<bool>('shareText', {'title': title, 'text': text});
+    final launched = await const AppMethodChannel(
+      'fqapp/share',
+    ).invokeMethod<bool>('shareText', {'title': title, 'text': text});
     return launched ?? false;
   };
   // Rust 核心日志的读取入口：日志页「Rust」视图读 runtime_dir/rust.log。
@@ -404,6 +406,11 @@ Future<void> _initializeLocalData() async {
     ).probe;
     IdjPluginStore.onInstalledChanged = () {
       unawaited(SourceRegistry.instance.syncIdjPluginSites());
+    };
+    // enc 插件站接线（2026-12-10 NEC 入库修复）：装/卸后登记表
+    // 对账，装上的 enc 包进站点列表（插件区）。
+    EncPluginStore.onInstalledChanged = () {
+      unawaited(SourceRegistry.instance.syncEncPluginSites());
     };
     IdjPluginStore.siteKeyTaken = (siteKey) {
       if (SourceRegistry.instance.customById(siteKey) != null) return true;
@@ -1009,8 +1016,9 @@ class _RootShellState extends State<RootShell>
   Future<void> _onHideNavTab(String id) async {
     final ok = await _bottomNavPrefs.hide(id);
     if (!ok && mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('至少保留一个页签')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('至少保留一个页签')));
     }
   }
 

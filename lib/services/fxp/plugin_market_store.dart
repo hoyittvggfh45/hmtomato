@@ -974,6 +974,26 @@ class PluginMarketStore {
       hikerLedger.remove(entry.pluginId);
       await _writeIdLedger(_hikerIdsKey, hikerLedger);
     }
+    // enc 包卸载：登记行按 extra['pluginId']（`enc:<sha16>`，
+    // sha16 即安装时 sha256 摘要前 16 位）摘，载荷一并清掉；
+    // 只摘已装账不摘行，下次对账会把残留包重新登记回来。
+    // 注：removed 在下面的归属匹配段才声明，这里先记到局部表，
+    // 末尾再并进去（Dart 不许先用后声明）。
+    final removedEnc = <String>[];
+    if (entry.isEnc && entry.sha256.length >= 16) {
+      final encId = entry.sha256.substring(0, 16);
+      for (final source in registry.custom.toList()) {
+        if (source.kind != SourceKind.encPlugin) continue;
+        if (source.extra['pluginId'] != 'enc:$encId') continue;
+        try {
+          await registry.removeCustom(source.id);
+          removedEnc.add(source.name);
+        } catch (_) {}
+      }
+      try {
+        await EncPluginStore.instance.uninstall(encId);
+      } catch (_) {}
+    }
     // 归属匹配认两种形态：jar 站地址是落盘路径、含 pluginId
     // 原形；py 站地址是落盘文件名，pluginId 里的点已被清洗成
     // 下划线（SourceRegistry._sanitizeFileBase 口径）——只认原形
@@ -982,7 +1002,7 @@ class PluginMarketStore {
       entry.pluginId,
       entry.pluginId.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_'),
     };
-    final removed = <String>[];
+    final removed = <String>[...removedEnc];
     for (final source in registry.custom.toList()) {
       final address = source.address;
       if (!idForms.any(address.contains)) continue;

@@ -64,6 +64,11 @@ class EncPluginStore {
   EncPluginStore._();
   static final EncPluginStore instance = EncPluginStore._();
 
+  /// 装 / 卸后通知登记侧对账（`main.dart` 里接到
+  /// `SourceRegistry.syncEncPluginSites`）。未接线时只改登记，
+  /// 调用方（插件区界面）自己刷新列表。
+  static void Function()? onInstalledChanged;
+
   Future<Map<String, dynamic>> _read() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_prefsKey);
@@ -100,6 +105,7 @@ class EncPluginStore {
     all[id] = {...info.toJson(), 'payload': text};
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefsKey, jsonEncode(all));
+    onInstalledChanged?.call();
     return info;
   }
 
@@ -108,5 +114,6 @@ class EncPluginStore {
       ..remove(id);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_prefsKey, jsonEncode(all));
+    onInstalledChanged?.call();
   }
 }

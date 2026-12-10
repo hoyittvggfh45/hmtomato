@@ -55,6 +55,7 @@ List<SourceEntry> videoPagePlayableSites(List<SourceEntry> entries) {
               entry.kind == SourceKind.jsImport ||
               entry.kind == SourceKind.xbpqImport ||
               entry.kind == SourceKind.idjPlugin ||
+              entry.kind == SourceKind.encPlugin ||
               entry.kind == SourceKind.cloudDrive ||
               (entry.kind == SourceKind.legadoImport &&
                   entry.extra['hasExplore'] == true)) &&
@@ -188,7 +189,9 @@ List<({String id, String name})> visibleVideoZoneSites(
   final builtinIds = builtinVideoZoneIds(customEntries);
   final pluginIds = <String>{
     for (final entry in customEntries)
-      if (entry.kind == SourceKind.idjPlugin) entry.id,
+      if (entry.kind == SourceKind.idjPlugin ||
+          entry.kind == SourceKind.encPlugin)
+        entry.id,
   };
   final gatedVisible = visibleSiteIds(
     [
@@ -247,7 +250,9 @@ List<SiteGridEntry> videoZoneSiteEntries(
   final builtinIds = builtinVideoZoneIds(customEntries);
   final pluginIds = <String>{
     for (final entry in customEntries)
-      if (entry.kind == SourceKind.idjPlugin) entry.id,
+      if (entry.kind == SourceKind.idjPlugin ||
+          entry.kind == SourceKind.encPlugin)
+        entry.id,
   };
   final customById = <String, SourceEntry>{
     for (final entry in customEntries) entry.id: entry,
@@ -625,6 +630,30 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     if (picked == null) {
       // 弹窗里删/藏了当前站：当前站不在可见表里就回落到首站，别留野 id。
       await _fallBackVideoZoneSiteIfHidden();
+      return;
+    }
+    // enc 插件站守卫（2026-12-10 NEC 入库修复）：行已进列表，但
+    // 载荷是宿主私有密钥加密的 JS、无密钥解不开，没有分类也没有
+    // 可播内容；点开不切站、不进空白详情页，直接明说暂不能播。
+    if (SourceRegistry.instance.customById(picked)?.kind ==
+        SourceKind.encPlugin) {
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('暂不能播'),
+          content: const Text(
+            '这个 enc 插件是加密包，需要宿主密钥解密后才能播，'
+            '现在只能在站点列表里看到它、还打不开。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('知道了'),
+            ),
+          ],
+        ),
+      );
       return;
     }
     try {
