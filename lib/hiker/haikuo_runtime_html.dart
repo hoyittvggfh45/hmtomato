@@ -174,7 +174,7 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
   .textrows { display: flex; flex-direction: column; }
   .textrow { padding: 11px 4px; font-size: 14px; border-bottom: 1px solid rgba(177,75,255,.16); }
   .textrow.center { text-align: center; }
-  .textrow .hl-red { color: #FF6B6B; } .textrow .hl-orange { color: #FFA940; }
+  .textrow .hl-red, .hl-red { color: #FF0000; } .textrow .hl-orange, .hl-orange { color: #f0983c; }
   .textgrid { display: grid; gap: 8px; margin-bottom: 8px; }
   .textgrid .tcell { padding: 9px 6px; text-align: center; font-size: 13px; border-radius: 10px;
     background: rgba(25,16,41,.92); border: 1px solid rgba(177,75,255,.22); }
@@ -182,6 +182,7 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
   .richtext { font-size: 14px; line-height: 1.7; color: #D9CDEF; word-break: break-word; padding: 6px 2px 12px; }
   .richtext img { max-width: 100%; border-radius: 8px; }
   .picgrid { display: grid; gap: 8px; }
+  .picgrid.center { justify-content: center; }
   .picgrid img { width: 100%; display: block; border-radius: 10px; object-fit: cover; }
   .picfull { width: 100%; display: block; border-radius: 12px; margin-bottom: 10px; }
   .piccenter { text-align: center; margin-bottom: 10px; }
@@ -192,10 +193,12 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
     display: flex; align-items: center; justify-content: center; font-size: 22px; font-weight: 700; color: #fff; }
   .iconitem.round img, .iconitem.round .iglyph { border-radius: 50%; }
   .iconitem.small img, .iconitem.small .iglyph { width: 40px; height: 40px; font-size: 17px; border-radius: 10px; }
+  .iconitem.fill img, .iconitem.fill .iglyph { width: 100%; height: auto; aspect-ratio: 1; }
+  .iconitem.nocrop img { object-fit: contain; }
   .iconitem .it { margin-top: 6px; font-size: 12px; font-weight: 600; text-align: center; line-height: 1.3;
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .divider { height: 1px; background: rgba(177,75,255,.3); margin: 12px 0; }
-  .blankblock { height: 18px; }
+  .blankblock { height: 18px; } .blankblock.bigbig { height: 36px; }
   .avatarrow { display: flex; gap: 10px; align-items: center; padding: 10px 4px; border-bottom: 1px solid rgba(177,75,255,.14); }
   .avatarrow img { width: 46px; height: 46px; border-radius: 50%; object-fit: cover; flex-shrink: 0; }
   .avatarrow .at { flex: 1; min-width: 0; font-size: 14px; font-weight: 600; }
@@ -3983,7 +3986,7 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
     // col_type 优先于规则级（JS 解析结果支持混排，官方语义）。
     var sections = [];
     items.forEach(function (it, index) {
-      var col = colTypeOf(it) || ruleColType;
+      var col = normalizeColType(colTypeOf(it) || ruleColType);
       var last = sections[sections.length - 1];
       if (last && last.col === col && !isSingleBlockCol(col)) {
         last.indexes.push(index);
@@ -4054,18 +4057,47 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
     });
   }
   function isSingleBlockCol(col) {
-    return col === 'line' || col === 'line_blank' || col === 'blank_block' || col === 'big_blank_block' ||
+    return col === 'line' || col === 'line_blank' || col === 'blank_block' || col === 'big_blank_block' || col === 'big_big_blank_block' ||
       col === 'rich_text' || col === 'long_text' || col === 'input' ||
       col === 'icon_1_search' || col === 'movie_1_vertical_pic' ||
       col === 'movie_1_vertical_pic_blur' || col === 'pic_1_full' ||
       col === 'pic_1_center' || col === 'avatar';
   }
   function markupTitle(raw) {
-    // text_1 混色：中文双引号里的字标红、单引号里的字标橙。
-    var esc = escapeHtml(raw);
-    esc = esc.replace(/“([^”]*)”/g, '<span class="hl-red">$1</span>');
-    esc = esc.replace(/‘([^’]*)’/g, '<span class="hl-orange">$1</span>');
-    return esc;
+    // INV-17（规格 02 §3.4）：不含 ““/‘‘ → 纯文本直出（HTML 标签原样显示）；
+    // 含 ““ → 红 #FF0000，否则含 ‘‘ → 橙 #f0983c；有标记时其余部分按 HTML
+    // 解析（规则借此嵌 <font> 标签），故走 sanitizeRichHtml 清洗后出，
+    // 不让站方数据里的脚本/事件属性进桥页面；无标记时直接转义。
+    // 旧单引号着色（“红字”→红）随之取消：与官方不符的自研口径。
+    var s = String(raw == null ? '' : raw);
+    if (s.indexOf('““') < 0 && s.indexOf('‘‘') < 0) return escapeHtml(s);
+    var open, close, cls;
+    if (s.indexOf('““') >= 0) { open = '““'; close = '””'; cls = 'hl-red'; }
+    else { open = '‘‘'; close = '’’'; cls = 'hl-orange'; }
+    var parts = s.split(open);
+    var out = parts[0];
+    for (var i = 1; i < parts.length; i++) {
+      var seg = parts[i].split(close);
+      out += '<span class="' + cls + '">' + seg[0] + '</span>' + seg.slice(1).join(close);
+    }
+    return sanitizeRichHtml(out);
+  }
+  // INV-10：未知 col_type 回落 movie_3。已知 = getColTypes() 50 码 + 7 个新码
+  // + 本文件按族分支处理的 text_[2-9]/icon_*/card_pic_*；空串保持空
+  // （无声明走既有默认分支：卡片墙/平铺，不动）。
+  var KNOWN_COL_TYPES_CACHE = null;
+  function isKnownColType(col) {
+    if (!KNOWN_COL_TYPES_CACHE) {
+      KNOWN_COL_TYPES_CACHE = {};
+      getColTypes().forEach(function (c) { KNOWN_COL_TYPES_CACHE[c] = 1; });
+    }
+    if (KNOWN_COL_TYPES_CACHE[col]) return true;
+    return /^text_[2-9]$/.test(col) || /^icon_/.test(col) || /^card_pic_/.test(col);
+  }
+  function normalizeColType(col) {
+    var c = String(col == null ? '' : col);
+    if (!c || isKnownColType(c)) return c;
+    return 'movie_3';
   }
   // 富文本清洗：站方页面片段经规则进入 rich_text / avatar 描述后会在
   // 本页 innerHTML 渲染，本页带原生桥（写文件/下载/导入规则等），
@@ -4172,10 +4204,10 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
   function cardHtml(it, index, marquee) {
     var pic = itemPic(it);
     var rawTitle = itemTitle(it);
-    var title = escapeHtml(rawTitle);
+    var title = markupTitle(rawTitle);
     var ph = tileGlyph(rawTitle);
     var descText = itemDesc(it) || selectedCatName();
-    var desc = escapeHtml(descText);
+    var desc = markupTitle(descText);
     var badge = episodeBadge(it);
     var picHtml = pic
       ? '<img class="pic" loading="lazy" src="' + escapeHtml(pic) + '" onerror="this.className=\'pic placeholder\';this.removeAttribute(\'src\');this.textContent=\'' + ph + '\'">'
@@ -4197,8 +4229,8 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
     var desc = itemDesc(it);
     return '<div class="tile" data-index="' + index + '">' +
       '<div class="glyph" style="background:' + tileColor(name) + '">' + escapeHtml(tileGlyph(name)) + '</div>' +
-      '<div class="t">' + escapeHtml(name) + '</div>' +
-      (desc ? '<div class="d">' + escapeHtml(desc) + '</div>' : '') +
+      '<div class="t">' + markupTitle(name) + '</div>' +
+      (desc ? '<div class="d">' + markupTitle(desc) + '</div>' : '') +
       '</div>';
   }
   function extraOf(it) { return (it && it.extra) || {}; }
@@ -4255,6 +4287,7 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
     return 15;
   }
   function sectionHtml(col, indexes, items) {
+    col = normalizeColType(col);
     var html = '';
     var i, it, index;
     if (col === 'movie_2') {
@@ -4280,8 +4313,8 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
         var pic = itemPic(it);
         html += '<div class="rowitem" data-index="' + index + '">' +
           (pic ? '<img class="thumb' + (col === 'movie_1_left_pic' ? ' wide' : '') + '" loading="lazy" src="' + escapeHtml(pic) + '">' : '') +
-          '<div class="rmeta"><div class="rtitle">' + escapeHtml(itemTitle(it)) + '</div>' +
-          (itemDesc(it) ? '<div class="rdesc">' + escapeHtml(itemDesc(it)) + '</div>' : '') +
+          '<div class="rmeta"><div class="rtitle">' + markupTitle(itemTitle(it)) + '</div>' +
+          (itemDesc(it) ? '<div class="rdesc">' + markupTitle(itemDesc(it)) + '</div>' : '') +
           '</div></div>';
       }
       html += '</div>';
@@ -4314,7 +4347,7 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
         var lvStyle = lineVisibleStyle(it) + textFontColorStyle(it);
         html += '<div class="textrow' + (col === 'text_center_1' ? ' center' : '') + '" data-index="' + index + '"' + (lvStyle ? ' style="' + lvStyle + '"' : '') + '>' +
           markupTitle(itemTitle(it)) +
-          (itemDesc(it) ? '<div class="d" style="font-size:12px;color:#B4A5CE">' + escapeHtml(itemDesc(it)) + '</div>' : '') +
+          (itemDesc(it) ? '<div class="d" style="font-size:12px;color:#B4A5CE">' + markupTitle(itemDesc(it)) + '</div>' : '') +
           '</div>';
       }
       html += '</div>';
@@ -4330,7 +4363,7 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
         var cellStyle = (align === 'left' || align === 'right' || align === 'center') ? 'text-align:' + align + ';' : '';
         cellStyle += textFontColorStyle(it);
         var alignStyle = cellStyle ? ' style="' + cellStyle + '"' : '';
-        html += '<div class="tcell" data-index="' + index + '"' + alignStyle + '>' + escapeHtml(itemTitle(it) || '选集') + '</div>';
+        html += '<div class="tcell" data-index="' + index + '"' + alignStyle + '>' + markupTitle(itemTitle(it) || '选集') + '</div>';
       }
       html += '</div>';
       return html;
@@ -4373,19 +4406,37 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
       }
       return html;
     }
+    if (col === 'icon_1_left_pic') {
+      // 左图右文行：与 movie_1_left_pic 同口径（.rowitem + thumb wide），
+      // 必须放在 /^icon_/ 分支之前，否则会被 icon 正则截走画成宫格。
+      html += '<div class="rows">';
+      for (i = 0; i < indexes.length; i++) {
+        index = indexes[i]; it = items[index];
+        var lpic = itemPic(it);
+        html += '<div class="rowitem" data-index="' + index + '">' +
+          (lpic ? '<img class="thumb wide" loading="lazy" src="' + escapeHtml(lpic) + '">' : '') +
+          '<div class="rmeta"><div class="rtitle">' + markupTitle(itemTitle(it)) + '</div>' +
+          (itemDesc(it) ? '<div class="rdesc">' + markupTitle(itemDesc(it)) + '</div>' : '') +
+          '</div></div>';
+      }
+      html += '</div>';
+      return html;
+    }
     if (/^icon_/.test(col)) {
-      var iconCols = col === 'icon_2' || col === 'icon_2_round' ? 2 : col === 'icon_small_3' ? 3 : 4;
+      var iconCols = col === 'icon_2' || col === 'icon_2_round' ? 2 : col === 'icon_small_3' || col === 'icon_3_fill' || col === 'icon_3_round_fill' ? 3 : col === 'icon_5' || col === 'icon_5_no_crop' ? 5 : 4;
       var round = col.indexOf('round') >= 0;
       var small = col.indexOf('small') >= 0;
+      var fill = col.indexOf('fill') >= 0;
+      var nocrop = col === 'icon_5_no_crop';
       html += '<div class="iconrow" style="grid-template-columns:repeat(' + iconCols + ',1fr)">';
       for (i = 0; i < indexes.length; i++) {
         index = indexes[i]; it = items[index];
         var ipic = itemPic(it);
         var iname = itemTitle(it) || '未命名';
-        html += '<div class="iconitem' + (round ? ' round' : '') + (small ? ' small' : '') + '" data-index="' + index + '">' +
+        html += '<div class="iconitem' + (round ? ' round' : '') + (small ? ' small' : '') + (fill ? ' fill' : '') + (nocrop ? ' nocrop' : '') + '" data-index="' + index + '">' +
           (ipic ? '<img loading="lazy" src="' + escapeHtml(ipic) + '">'
             : '<div class="iglyph" style="background:' + tileColor(iname) + '">' + escapeHtml(tileGlyph(iname)) + '</div>') +
-          '<div class="it">' + escapeHtml(iname) + '</div></div>';
+          '<div class="it">' + markupTitle(iname) + '</div></div>';
       }
       html += '</div>';
       return html;
@@ -4394,8 +4445,8 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
       for (i = 0; i < indexes.length; i++) html += '<div class="divider"></div>';
       return html;
     }
-    if (col === 'line_blank' || col === 'blank_block' || col === 'big_blank_block') {
-      for (i = 0; i < indexes.length; i++) html += '<div class="blankblock"></div>';
+    if (col === 'line_blank' || col === 'blank_block' || col === 'big_blank_block' || col === 'big_big_blank_block') {
+      for (i = 0; i < indexes.length; i++) html += '<div class="blankblock' + (col === 'big_big_blank_block' ? ' bigbig' : '') + '"></div>';
       return html;
     }
     if (col === 'avatar') {
@@ -4407,7 +4458,7 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
         var aDesc = aDescRaw ? sanitizeRichHtml(decodeEntities(aDescRaw)) : '';
         html += '<div class="avatarrow" data-index="' + index + '">' +
           (apic ? '<img loading="lazy" src="' + escapeHtml(apic) + '">' : '') +
-          '<div class="at">' + escapeHtml(itemTitle(it)) + '</div>' +
+          '<div class="at">' + markupTitle(itemTitle(it)) + '</div>' +
           (aDesc ? '<div class="ad">' + aDesc + '</div>' : '') + '</div>';
       }
       return html;
@@ -4420,7 +4471,7 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
         var tiStyle = lineVisibleStyle(it);
         html += '<div class="textrow" data-index="' + index + '"' + (tiStyle ? ' style="' + tiStyle + '"' : '') + '>' +
           (tpic ? '<img style="width:22px;height:22px;border-radius:6px;vertical-align:middle;margin-right:8px" src="' + escapeHtml(tpic) + '">' : '') +
-          escapeHtml(itemTitle(it)) + '</div>';
+          markupTitle(itemTitle(it)) + '</div>';
       }
       html += '</div>';
       return html;
@@ -4429,7 +4480,7 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
       html += '<div class="chips' + (col === 'scroll_button' ? ' scroll' : '') + '">';
       for (i = 0; i < indexes.length; i++) {
         index = indexes[i];
-        html += '<button type="button" class="chipbtn" data-index="' + index + '">' + escapeHtml(itemTitle(items[index])) + '</button>';
+        html += '<button type="button" class="chipbtn" data-index="' + index + '">' + markupTitle(itemTitle(items[index])) + '</button>';
       }
       html += '</div>';
       return html;
@@ -4446,22 +4497,22 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
             html += '<div class="cardpic half" data-index="' + index + '">' +
               (ppic ? '<div class="bg" style="background-image:url(\'' + escapeHtml(ppic) + '\');filter:blur(' + cardBlurPx(it) + 'px) brightness(.55)"></div>' : '') +
               '<div class="fg">' + (ppic ? '<img loading="lazy" src="' + escapeHtml(ppic) + '">' : '') +
-              '<div class="ct">' + escapeHtml(itemTitle(it)) + '</div></div></div>';
+              '<div class="ct">' + markupTitle(itemTitle(it)) + '</div></div></div>';
           }
           html += '</div>';
         }
         html += '</div>';
         return html;
       }
-      var cardCols = col === 'card_pic_1' ? 1 : col === 'card_pic_3' ? 3 : 2;
-      html += '<div class="picgrid" style="grid-template-columns:repeat(' + cardCols + ',1fr)">';
+      var cardCols = col === 'card_pic_1' ? 1 : col === 'card_pic_3' || col === 'card_pic_3_center' ? 3 : 2;
+      html += '<div class="picgrid' + (col === 'card_pic_3_center' ? ' center' : '') + '" style="grid-template-columns:repeat(' + cardCols + ',1fr)">';
       for (i = 0; i < indexes.length; i++) {
         index = indexes[i]; it = items[index];
         var cpic = itemPic(it);
         html += '<div class="cardpic" data-index="' + index + '">' +
           (cpic ? '<div class="bg" style="background-image:url(\'' + escapeHtml(cpic) + '\');filter:blur(' + cardBlurPx(it) + 'px) brightness(.55)"></div>' : '') +
           '<div class="fg">' + (cpic ? '<img loading="lazy" src="' + escapeHtml(cpic) + '">' : '') +
-          '<div class="ct">' + escapeHtml(itemTitle(it)) + '</div></div></div>';
+          '<div class="ct">' + markupTitle(itemTitle(it)) + '</div></div></div>';
       }
       html += '</div>';
       return html;
@@ -4526,6 +4577,7 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
     items.forEach(function (it, index) {
       var col = colTypeOf(it);
       if (col === '*') col = ''; // sdetail_col_type 的 * = 默认处理
+      col = normalizeColType(col); // 未知码并进 movie_3 卡片网格
       var title = itemTitle(it);
       var desc = itemDesc(it);
       var url = (it && (it.url || it.link)) || '';
@@ -4540,8 +4592,8 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
           (pic ? '<div class="bg" style="background-image:url(\'' + escapeHtml(pic) + '\')"></div>' : '') +
           '<div class="fg">' +
           (pic ? '<div class="posterwrap"><img class="poster" loading="lazy" src="' + escapeHtml(pic) + '"><!--HAIKUO_POSTERPLAY--></div>' : '') +
-          '<div class="info"><div class="t">' + escapeHtml(title) + '</div>' +
-          (desc ? '<div class="d">' + escapeHtml(desc) + '</div>' : '') +
+          '<div class="info"><div class="t">' + markupTitle(title) + '</div>' +
+          (desc ? '<div class="d">' + markupTitle(desc) + '</div>' : '') +
           '</div></div></div>';
         return;
       }
@@ -4559,12 +4611,12 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
       }
       if (col === 'text_center_1') {
         closeEpGrid();
-        html += '<div class="d-sec center" data-index="' + index + '">' + escapeHtml(title) + '</div>';
+        html += '<div class="d-sec center" data-index="' + index + '">' + markupTitle(title) + '</div>';
         return;
       }
       if (col === 'text_1') {
         closeEpGrid();
-        html += '<div class="d-line" data-index="' + index + '"><span class="tag">线路</span><span>' + escapeHtml(title) + '</span></div>';
+        html += '<div class="d-line" data-index="' + index + '"><span class="tag">线路</span><span>' + markupTitle(title) + '</span></div>';
         return;
       }
       if (col === 'line') {
@@ -4572,9 +4624,9 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
         html += '<div class="divider"></div>';
         return;
       }
-      if (col === 'line_blank' || col === 'blank_block' || col === 'big_blank_block') {
+      if (col === 'line_blank' || col === 'blank_block' || col === 'big_blank_block' || col === 'big_big_blank_block') {
         closeEpGrid();
-        html += '<div class="blankblock"></div>';
+        html += '<div class="blankblock' + (col === 'big_big_blank_block' ? ' bigbig' : '') + '"></div>';
         return;
       }
       if (col === 'long_text') {
@@ -4603,13 +4655,13 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
         html += cardHtml(it, index);
         return;
       }
-      if (col === 'movie_1_left_pic' || col === 'movie_1') {
+      if (col === 'movie_1_left_pic' || col === 'movie_1' || col === 'icon_1_left_pic') {
         closeEpGrid();
         var rPic = itemPic(it);
         html += '<div class="rowitem" data-index="' + index + '">' +
           (rPic ? '<img class="thumb wide" loading="lazy" src="' + escapeHtml(rPic) + '">' : '') +
-          '<div class="rmeta"><div class="rtitle">' + escapeHtml(title) + '</div>' +
-          (desc ? '<div class="rdesc">' + escapeHtml(desc) + '</div>' : '') + '</div></div>';
+          '<div class="rmeta"><div class="rtitle">' + markupTitle(title) + '</div>' +
+          (desc ? '<div class="rdesc">' + markupTitle(desc) + '</div>' : '') + '</div></div>';
         return;
       }
       if (col === 'movie_1_vertical_pic' || col === 'movie_1_vertical_pic_blur') {
@@ -4620,13 +4672,13 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
             (vPic ? '<div class="bg" style="background-image:url(\'' + escapeHtml(vPic) + '\')"></div>' : '') +
             (extraOf(it).gradient ? '<div class="vgrad"></div>' : '') +
             '<div class="fg">' + (vPic ? '<img loading="lazy" src="' + escapeHtml(vPic) + '">' : '') +
-            '<div class="vt">' + escapeHtml(title) + '</div>' +
-            (desc ? '<div class="vd">' + escapeHtml(desc) + '</div>' : '') + '</div></div>';
+            '<div class="vt">' + markupTitle(title) + '</div>' +
+            (desc ? '<div class="vd">' + markupTitle(desc) + '</div>' : '') + '</div></div>';
         } else {
           html += '<div class="vpic" data-index="' + index + '">' +
             (vPic ? '<img loading="lazy" src="' + escapeHtml(vPic) + '">' : '') +
-            '<div class="vt">' + escapeHtml(title) + '</div>' +
-            (desc ? '<div class="vd">' + escapeHtml(desc) + '</div>' : '') + '</div>';
+            '<div class="vt">' + markupTitle(title) + '</div>' +
+            (desc ? '<div class="vd">' + markupTitle(desc) + '</div>' : '') + '</div>';
         }
         return;
       }
@@ -4654,13 +4706,13 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
         var epPic = itemPic(it);
         html += '<div class="ep' + (epPic ? '' : ' chip') + '" data-index="' + index + '">' +
           (epPic ? '<img class="pic" loading="lazy" src="' + escapeHtml(epPic) + '">' : '') +
-          '<div class="lbl">' + escapeHtml(title || '选集') + '</div></div>';
+          '<div class="lbl">' + markupTitle(title || '选集') + '</div></div>';
         return;
       }
       if (col === '' && !isPlayableUrl(url)) {
         closeEpGrid();
-        html += '<div class="d-text" data-index="' + index + '">' + escapeHtml(title) +
-          (desc ? '<br>' + escapeHtml(desc) : '') + '</div>';
+        html += '<div class="d-text" data-index="' + index + '">' + markupTitle(title) +
+          (desc ? '<br>' + markupTitle(desc) : '') + '</div>';
         return;
       }
       // 兜底：未知形态按列表卡片画一张，不丢条目。
@@ -4670,8 +4722,8 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
       html += '<div class="card" data-index="' + index + '">' +
         (fbPic ? '<img class="pic" loading="lazy" src="' + escapeHtml(fbPic) + '">'
           : '<div class="pic placeholder">' + escapeHtml(fbPh) + '</div>') +
-        '<div class="meta"><div class="title">' + escapeHtml(title) + '</div>' +
-        (desc ? '<div class="desc">' + escapeHtml(desc) + '</div>' : '') + '</div></div>';
+        '<div class="meta"><div class="title">' + markupTitle(title) + '</div>' +
+        (desc ? '<div class="desc">' + markupTitle(desc) + '</div>' : '') + '</div></div>';
     });
     closeEpGrid();
     closeCardGrid();
@@ -5057,7 +5109,7 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
   function getRule() { return MY_RULE; }
   function setError(msg) { say(msg); }
   function getColTypes() {
-    return ['movie_3', 'movie_3_marquee', 'movie_2', 'movie_1', 'movie_1_left_pic', 'movie_1_vertical_pic', 'movie_1_vertical_pic_blur', 'text_1', 'text_center_1', 'text_2', 'text_3', 'text_4', 'text_5', 'long_text', 'rich_text', 'pic_3', 'pic_3_square', 'pic_2', 'pic_2_card', 'pic_1', 'pic_1_full', 'pic_1_center', 'icon_4', 'icon_4_card', 'icon_small_4', 'icon_small_3', 'icon_round_4', 'icon_round_small_4', 'icon_2', 'icon_2_round', 'line', 'line_blank', 'avatar', 'text_icon', 'blank_block', 'big_blank_block', 'flex_button', 'scroll_button', 'card_pic_2', 'card_pic_1', 'card_pic_2_2', 'card_pic_2_2_left', 'card_pic_3', 'input', 'icon_1_search', 'x5_webview_single'];
+    return ['movie_3', 'movie_3_marquee', 'movie_2', 'movie_1', 'movie_1_left_pic', 'movie_1_vertical_pic', 'movie_1_vertical_pic_blur', 'text_1', 'text_center_1', 'text_2', 'text_3', 'text_4', 'text_5', 'long_text', 'rich_text', 'pic_3', 'pic_3_square', 'pic_2', 'pic_2_card', 'pic_1', 'pic_1_full', 'pic_1_center', 'icon_4', 'icon_4_card', 'icon_small_4', 'icon_small_3', 'icon_round_4', 'icon_round_small_4', 'icon_2', 'icon_2_round', 'line', 'line_blank', 'avatar', 'text_icon', 'blank_block', 'big_blank_block', 'flex_button', 'scroll_button', 'card_pic_2', 'card_pic_1', 'card_pic_2_2', 'card_pic_2_2_left', 'card_pic_3', 'input', 'icon_1_search', 'x5_webview_single', 'icon_3_round_fill', 'icon_3_fill', 'icon_5', 'icon_5_no_crop', 'icon_1_left_pic', 'card_pic_3_center', 'big_big_blank_block'];
   }
   function back(refresh) {
     if (navStack.length) goBack();

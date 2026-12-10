@@ -271,6 +271,11 @@ class HomeMediaCard extends StatelessWidget {
   final CoverPreviewResolver? previewResolver;
   final String previewId;
 
+  /// INV-17 标题着色段（海阔混排网格用）：有则标题画 Text.rich，
+  /// 否则画原 Text。占位字形与 semanticLabel 仍用 [MediaItem.title]
+  /// （调用方已传去标记后的纯文本）。
+  final InlineSpan? titleSpans;
+
   const HomeMediaCard({
     super.key,
     required this.item,
@@ -279,6 +284,7 @@ class HomeMediaCard extends StatelessWidget {
     this.showLength = false,
     this.previewResolver,
     this.previewId = '',
+    this.titleSpans,
   });
 
   @override
@@ -364,17 +370,29 @@ class HomeMediaCard extends StatelessWidget {
             const SizedBox(height: 8),
             SizedBox(
               height: scaler.scale(15) * 1.35 * 2,
-              child: Text(
-                item.title,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 15,
-                  height: 1.35,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white,
-                ),
-              ),
+              child: titleSpans != null
+                  ? Text.rich(
+                      titleSpans!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        height: 1.35,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                    )
+                  : Text(
+                      item.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        height: 1.35,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                    ),
             ),
             if (meta.isNotEmpty) ...[
               const SizedBox(height: 4),

@@ -76,6 +76,16 @@ RuleSkeletonSpec ruleSkeletonSpec(String? colType) {
       rawColType: '',
     );
   }
+  // icon_N：尾部数字就是列数（icon_5_no_crop 的尾段是 crop，
+  // 从尾部取数字会读成默认 3 列，必须按 icon_ 前缀先认）。
+  final iconMatch = RegExp(r'^icon_(\d+)').firstMatch(raw);
+  if (iconMatch != null) {
+    return RuleSkeletonSpec(
+      family: RuleCardFamily.unknown,
+      columns: int.parse(iconMatch.group(1)!).clamp(1, 5),
+      rawColType: raw,
+    );
+  }
   // 拆 `<族>_<n>`：族名里可能还有下划线（如 `movie_h_3`），所以从尾部
   // 取纯数字段，剩下的整段都算族名。
   final parts = raw.split('_');
