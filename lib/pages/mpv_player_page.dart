@@ -79,6 +79,7 @@ class MpvPlayerPage extends StatefulWidget {
     this.onSwitchToMdk,
     this.onSourceFailed,
     this.danmakuFetcher,
+    this.sourceScopeId,
   });
 
   final String bookId;
@@ -113,6 +114,10 @@ class MpvPlayerPage extends StatefulWidget {
   final Future<PlayletCommentPage> Function(DanmakuFetchRequest request)?
   danmakuFetcher;
 
+  /// 字幕偏移按站记忆的站点 key（A-B2）：引擎/海阔站由门面透传，
+  /// 不传按平台剧走 'platform' 桶（与 PlayerPage 同口径）。
+  final String? sourceScopeId;
+
   @override
   State<MpvPlayerPage> createState() => _MpvPlayerPageState();
 }
@@ -146,6 +151,11 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
   /// 在线挂载字幕是否已在本页生效（G1）：生效时默认外挂轨不抢，
   /// 卸载／关掉时恢复默认外挂轨选择。
   bool _onlineSubApplied = false;
+
+  /// A-B1 变化分类的上次已应用挂载：源标识与偏移；换集时与
+  /// _onlineSubApplied 一起复位。
+  String? _lastMountedSourceKey;
+  int _lastAppliedDelayMs = 0;
   String _subtitleLabel = '关闭';
 
   /// 红果弹幕（运维三件批件二）：时间轴／调度／开关／设置与
@@ -178,6 +188,21 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
   bool _skipEnabled = true;
   final Set<String> _outroSkipFired = <String>{};
 
+  /// 字幕偏移按站记忆的站点 key：引擎/海阔站用 sourceScopeId，
+  /// 平台剧统一 'platform' 桶（与 PlayerPage 同口径）。
+  String get _subtitleSiteKey => widget.sourceScopeId ?? 'platform';
+
+  /// 进集/换集恢复该站字幕快照（偏移套已挂字幕；无挂载且同片
+  /// 按缓存/本地凭据重挂选中源），失败静默不打扰播放。
+  void _restoreSubtitleSnapshot() {
+    unawaited(
+      SubtitleSiteMemory.restoreForSite(
+        _subtitleSiteKey,
+        keyword: AutoSubtitle.keywordForTitle(widget.title),
+      ),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
@@ -206,6 +231,15 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
     });
     _setupDanmaku();
     unawaited(_loadSkipSettings());
+    // A-B2：直进 MPV 内核时也恢复字幕快照＋自动挂载（与 EXO 页
+    // initState 同口径；挂载变化由 mountedSubtitle 监听补挂）。
+    _restoreSubtitleSnapshot();
+    unawaited(
+      AutoSubtitle.autoMountForTitle(
+        widget.title,
+        siteKey: _subtitleSiteKey,
+      ),
+    );
     unawaited(_bootstrap());
   }
 
@@ -480,11 +514,16 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
       _externalSubs = const [];
       _defaultSubApplied = false;
       _onlineSubApplied = false;
+      _lastMountedSourceKey = null;
+      _lastAppliedDelayMs = 0;
       _subtitleLabel = '关闭';
     });
     // 弹幕切集：整池作废后按本集 vid 与续播起点重灌（与 EXO 页
     // 的 _startDanmakuForEpisode 同口径）。
     _danmaku.reset();
+    // 换集恢复字幕快照：偏移重套、同片选中源重挂（与 PlayerPage
+    // 切集同口径；监听会在挂载变化时补挂）。
+    _restoreSubtitleSnapshot();
     _danmakuPosition.value = Duration.zero;
     final episode = widget.eps[index];
     _danmakuLoader?.reset(
@@ -527,6 +566,11 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
       });
       // 在线挂载已在入页前挂好时（详情预取／自动挂载），本集取到
       // 外挂轨后立即挂上，不等默认轨；无挂载时本调用是空操作。
+      // 开新媒体会重置字幕轨：换集前监听触发的旧应用可能已把
+      // 占位标成已应用，先复位再挂，保证本集一定重选（A-B1）。
+      _onlineSubApplied = false;
+      _lastMountedSourceKey = null;
+      _lastAppliedDelayMs = 0;
       unawaited(_applyMountedSubtitle());
       _pokeControls();
     } catch (error, stack) {
@@ -730,7 +774,10 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
   /// `_selectExternalSubtitle`（MPV/libass 原生吃 ASS）；变
   /// null／关掉／无 cue 时恢复默认外挂轨选择。缓存文件尚在
   /// 落盘（下载刚返回）时不标记已应用，默认轨先顶上，下一次
-  /// 挂载变化再挂。
+  /// 挂载变化再挂。A-B1：变化分类见
+  /// [classifyMountedSubtitleChange]——仅偏移变时只重烤时移
+  /// 文件再选轨，不重走文件凭据解析与默认轨占位；无变化时
+  /// 不重复挂。
   void _onMountedSubtitleChanged() {
     unawaited(_applyMountedSubtitle());
   }
@@ -742,22 +789,53 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
     if (!PlayerMenuPreferences.subtitleVisible.value) return;
     final generation = _loadGeneration;
     final mounted = mountedSubtitle.value;
-    if (mounted == null || !mounted.enabled || mounted.cues.isEmpty) {
+    final kind = classifyMountedSubtitleChange(
+      lastSourceKey: _lastMountedSourceKey,
+      lastDelayMs: _lastAppliedDelayMs,
+      wasApplied: _onlineSubApplied,
+      current: mounted,
+    );
+    if (kind == MountedSubtitleChangeKind.unchanged) return;
+    if (kind == MountedSubtitleChangeKind.cleared) {
       if (_onlineSubApplied) _restoreDefaultSubtitle();
+      _lastMountedSourceKey = null;
+      _lastAppliedDelayMs = 0;
       return;
     }
-    // 同步占位：在线字幕优先，默认轨不再抢；文件凭据无效时
-    // 下面再放开回落默认轨。
-    _onlineSubApplied = true;
-    _defaultSubApplied = true;
+    // 源变时同步占位：在线字幕优先，默认轨不再抢；文件凭据无效时
+    // 下面再放开回落默认轨。仅偏移变不重占位（本就挂着），直接
+    // 重烤再选轨。
+    switch (kind) {
+      case MountedSubtitleChangeKind.sourceChanged:
+        _onlineSubApplied = true;
+        _defaultSubApplied = true;
+      case MountedSubtitleChangeKind.delayOnly:
+        break;
+      case MountedSubtitleChangeKind.unchanged:
+      case MountedSubtitleChangeKind.cleared:
+        break; // 上面已 return，不会到这里。
+    }
     final ext = await mpvExternalSubtitleForMounted(mounted);
-    if (_disposed || generation != _loadGeneration) return;
-    if (ext == null) {
-      _onlineSubApplied = false;
-      _defaultSubApplied = false;
-      _applyDefaultSubtitleOnce();
+    if (_disposed || generation != _loadGeneration) {
+      // 切集后来迟的解析结果不挂：源变时占位标志复位，否则残留
+      // true 会让下一集误判在线字幕已应用（_loadEpisode 起始复
+      // 位是兜底，本处先清，窗口期内不误导 _restoreDefaultSubtitle；
+      // 仅偏移变时本集本就挂着，不清占位，A-B4 同口径）。
+      if (kind == MountedSubtitleChangeKind.sourceChanged) {
+        _onlineSubApplied = false;
+      }
       return;
     }
+    if (ext == null) {
+      if (kind == MountedSubtitleChangeKind.sourceChanged) {
+        _onlineSubApplied = false;
+        _defaultSubApplied = false;
+        _applyDefaultSubtitleOnce();
+      }
+      return;
+    }
+    _lastMountedSourceKey = mountedSourceKey(mounted!);
+    _lastAppliedDelayMs = mounted.delayMs;
     await _selectExternalSubtitle(ext);
   }
 

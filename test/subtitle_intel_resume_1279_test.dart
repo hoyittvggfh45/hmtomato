@@ -154,6 +154,209 @@ void main() {
     });
   });
 
+  group('A-B1 偏移烤制与变化分类', () {
+    const delayed = MountedSubtitle(
+      name: '在线字幕',
+      cues: _cues,
+      delayMs: 500,
+      sourceId: 'online:assrt:715932',
+      cacheFile: 'assrt_715932_a.srt',
+    );
+
+    test('shiftedSubtitleSrt：delay 0 回 null；+500ms 平移时间戳', () {
+      expect(shiftedSubtitleSrt(delayed.copyWith(delayMs: 0)), isNull);
+      final srt = shiftedSubtitleSrt(delayed)!;
+      expect(srt, contains('00:00:01,500 --> 00:00:03,500'));
+      expect(srt, contains('00:00:05,500 --> 00:00:07,500'));
+      expect(srt, contains('第一句'));
+      expect(srt, contains('第二句'));
+    });
+
+    test('shiftedSubtitleSrt：负偏移压到 0 的起 clamp，全过去的丢弃', () {
+      const negative = MountedSubtitle(
+        name: '在线',
+        cues: <SubtitleCue>[
+          SubtitleCue(Duration(seconds: 1), Duration(seconds: 3), '留'),
+          SubtitleCue(Duration(seconds: 1), Duration(seconds: 2), '丢'),
+        ],
+        delayMs: -2500,
+      );
+      final srt = shiftedSubtitleSrt(negative)!;
+      expect(srt, contains('00:00:00,000 --> 00:00:00,500'));
+      expect(srt, contains('留'));
+      expect(srt, isNot(contains('丢')));
+      const allGone = MountedSubtitle(
+        name: '在线',
+        cues: _cues,
+        delayMs: -100000,
+      );
+      expect(shiftedSubtitleSrt(allGone), isNull);
+    });
+
+    test('shiftedSubtitleFileName：同源同偏移稳定，不同偏移不同名', () {
+      expect(
+        shiftedSubtitleFileName(delayed),
+        shiftedSubtitleFileName(delayed.copyWith(delayMs: 500)),
+      );
+      expect(
+        shiftedSubtitleFileName(delayed),
+        isNot(shiftedSubtitleFileName(delayed.copyWith(delayMs: 600))),
+      );
+      const otherSource = MountedSubtitle(
+        name: '在线字幕',
+        cues: _cues,
+        delayMs: 500,
+        sourceId: 'online:assrt:715932',
+        cacheFile: 'other.srt',
+      );
+      expect(
+        shiftedSubtitleFileName(delayed),
+        isNot(shiftedSubtitleFileName(otherSource)),
+      );
+    });
+
+    test('classifyMountedSubtitleChange：源变／仅偏移变／无变化／清空', () {
+      const current = delayed;
+      // 未应用过 → 源变。
+      expect(
+        classifyMountedSubtitleChange(
+          lastSourceKey: null,
+          lastDelayMs: 0,
+          wasApplied: false,
+          current: current,
+        ),
+        MountedSubtitleChangeKind.sourceChanged,
+      );
+      // 已应用同源同偏移 → 无变化。
+      expect(
+        classifyMountedSubtitleChange(
+          lastSourceKey: mountedSourceKey(current),
+          lastDelayMs: 500,
+          wasApplied: true,
+          current: current,
+        ),
+        MountedSubtitleChangeKind.unchanged,
+      );
+      // 已应用同源、只改偏移 → 仅偏移变。
+      expect(
+        classifyMountedSubtitleChange(
+          lastSourceKey: mountedSourceKey(current),
+          lastDelayMs: 500,
+          wasApplied: true,
+          current: current.copyWith(delayMs: 800),
+        ),
+        MountedSubtitleChangeKind.delayOnly,
+      );
+      // 已应用但源换了 → 源变。
+      const otherSource = MountedSubtitle(
+        name: '在线字幕',
+        cues: _cues,
+        delayMs: 500,
+        sourceId: 'online:assrt:715932',
+        cacheFile: 'other.srt',
+      );
+      expect(
+        classifyMountedSubtitleChange(
+          lastSourceKey: mountedSourceKey(current),
+          lastDelayMs: 500,
+          wasApplied: true,
+          current: otherSource,
+        ),
+        MountedSubtitleChangeKind.sourceChanged,
+      );
+      // 清空／关掉／无 cue → 清空。
+      expect(
+        classifyMountedSubtitleChange(
+          lastSourceKey: mountedSourceKey(current),
+          lastDelayMs: 500,
+          wasApplied: true,
+          current: null,
+        ),
+        MountedSubtitleChangeKind.cleared,
+      );
+      expect(
+        classifyMountedSubtitleChange(
+          lastSourceKey: mountedSourceKey(current),
+          lastDelayMs: 500,
+          wasApplied: true,
+          current: current.copyWith(enabled: false),
+        ),
+        MountedSubtitleChangeKind.cleared,
+      );
+    });
+
+    test('mpvExternalSubtitleForMounted：delay 0 挂原文件，delay!=0 烤时移 SRT', () async {
+      final support = Directory.systemTemp.createTempSync('mpv_sup_');
+      final temp = Directory.systemTemp.createTempSync('mpv_tmp_');
+      try {
+        final cacheDir = Directory('${support.path}/online_subtitles')
+          ..createSync();
+        File('${cacheDir.path}/assrt_715932_a.srt').writeAsStringSync(
+          '1\n00:00:01,000 --> 00:00:03,000\n你好\n',
+        );
+        final plain = await mpvExternalSubtitleForMounted(
+          delayed.copyWith(delayMs: 0),
+          supportDirPath: support.path,
+          tempDirPath: temp.path,
+        );
+        expect(plain, isNotNull);
+        expect(plain!.format, 'srt');
+        expect(
+          plain.url,
+          Uri.file('${cacheDir.path}/assrt_715932_a.srt').toString(),
+        );
+        final baked = await mpvExternalSubtitleForMounted(
+          delayed,
+          supportDirPath: support.path,
+          tempDirPath: temp.path,
+        );
+        expect(baked, isNotNull);
+        expect(baked!.format, 'srt');
+        expect(baked.url, contains('online_subtitles_shifted'));
+        expect(baked.url, endsWith('_500.srt'));
+        final bakedFile = File(Uri.parse(baked.url).toFilePath());
+        expect(bakedFile.existsSync(), isTrue);
+        final content = bakedFile.readAsStringSync();
+        expect(content, contains('00:00:01,500 --> 00:00:03,500'));
+        // 同源同偏移复用同一文件。
+        final bakedAgain = await mpvExternalSubtitleForMounted(
+          delayed,
+          supportDirPath: support.path,
+          tempDirPath: temp.path,
+        );
+        expect(bakedAgain!.url, baked.url);
+      } finally {
+        support.deleteSync(recursive: true);
+        temp.deleteSync(recursive: true);
+      }
+    });
+
+    test('mpvExternalSubtitleForMounted：全压过去的偏移回落原文件', () async {
+      final support = Directory.systemTemp.createTempSync('mpv_sup2_');
+      final temp = Directory.systemTemp.createTempSync('mpv_tmp2_');
+      try {
+        final cacheDir = Directory('${support.path}/online_subtitles')
+          ..createSync();
+        File('${cacheDir.path}/assrt_715932_a.srt').writeAsStringSync(
+          '1\n00:00:01,000 --> 00:00:03,000\n你好\n',
+        );
+        final ext = await mpvExternalSubtitleForMounted(
+          delayed.copyWith(delayMs: -100000),
+          supportDirPath: support.path,
+          tempDirPath: temp.path,
+        );
+        expect(ext, isNotNull);
+        expect(
+          ext!.url,
+          Uri.file('${cacheDir.path}/assrt_715932_a.srt').toString(),
+        );
+      } finally {
+        support.deleteSync(recursive: true);
+        temp.deleteSync(recursive: true);
+      }
+    });
+  });
+
   group('MDK 面（G2）', () {
     test('cue 直转：文本/起止原样，delay 正向后移', () {
       const mounted = MountedSubtitle(
@@ -237,6 +440,32 @@ void main() {
       expect(src, contains('mpvExternalSubtitleForMounted'));
       expect(src, contains('_restoreDefaultSubtitle'));
       expect(src, contains('_onlineSubApplied'));
+    });
+
+    test('A-B1：MPV 页区分仅偏移变与源变，偏移烤进临时文件', () {
+      final src = _readLib('pages/mpv_player_page.dart');
+      expect(src, contains('classifyMountedSubtitleChange'));
+      expect(src, contains('MountedSubtitleChangeKind.delayOnly'));
+      expect(src, contains('_lastMountedSourceKey'));
+      expect(src, contains('_lastAppliedDelayMs'));
+      final kernel = _readLib('services/mounted_subtitle_kernel.dart');
+      expect(kernel, contains('shiftedSubtitleSrt'));
+      expect(kernel, contains('online_subtitles_shifted'));
+    });
+
+    test('A-B2：MPV/MDK 页进集恢复字幕快照，门面透传站点 key', () {
+      final mpv = _readLib('pages/mpv_player_page.dart');
+      expect(mpv, contains('_restoreSubtitleSnapshot'));
+      expect(mpv, contains('SubtitleSiteMemory.restoreForSite'));
+      expect(mpv, contains('AutoSubtitle.autoMountForTitle'));
+      expect(mpv, contains('sourceScopeId'));
+      final mdk = _readLib('pages/mdk_player_page.dart');
+      expect(mdk, contains('_restoreSubtitleSnapshot'));
+      expect(mdk, contains('SubtitleSiteMemory.restoreForSite'));
+      expect(mdk, contains('AutoSubtitle.autoMountForTitle'));
+      expect(mdk, contains('sourceScopeId'));
+      final kernel = _readLib('pages/kernel_player_page.dart');
+      expect(kernel, contains('sourceScopeId: sourceScopeId'));
     });
 
     test('MDK 页监听 mountedSubtitle，直转 cue 填叠加，卸载清叠加', () {

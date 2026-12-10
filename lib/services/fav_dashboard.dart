@@ -28,6 +28,7 @@ library;
 
 import '../models/media_item.dart';
 import '../models/reading_stats.dart' show readingDayKey;
+import 'follow_stats.dart' show WatchStatsSummary, isCompleted;
 
 // ---------------------------------------------------------------------------
 // 收藏大屏：筛选 / 排序 / 搜索
@@ -444,17 +445,42 @@ bool _isVideoHistory(Map<String, dynamic> entry) =>
 String _historyId(Map<String, dynamic> entry) =>
     (entry['contentId'] ?? entry['bookId'] ?? entry['id'])?.toString() ?? '';
 
-/// 完播判定（现口径）：位置比 ≥92%，或剩 ≤5 秒（与记忆播放的
-/// finished 同口径）。duration 未知时退回 progress 字段。
-bool isCompletedHistory(Map<String, dynamic> entry) {
+/// 完播判定（与 [isCompleted] 同一口径：位置比 ≥92%，或剩 ≤5 秒，
+/// 或有效观看比 ≥95%）。duration 未知时退回 progress 字段。
+/// [effectiveSeconds] 为该条目的实测有效观看秒数（readTime 日桶
+/// 求和，见 [aggregateWatchDashboard] 的 `secondsOf`）。
+bool isCompletedHistory(
+  Map<String, dynamic> entry, {
+  double effectiveSeconds = 0,
+}) {
   final position = (entry['position'] as num?)?.toDouble() ?? 0;
   final duration = (entry['duration'] as num?)?.toDouble() ?? 0;
   if (duration > 0 && position > 0) {
-    return position / duration >= 0.92 || duration - position <= 5;
+    return isCompleted(
+      positionSeconds: position,
+      durationSeconds: duration,
+      effectiveSeconds: effectiveSeconds,
+    );
   }
   final progress = (entry['progress'] as num?)?.toDouble() ?? 0;
   return progress >= 0.92;
 }
+
+/// 统计聚合结果喂进大屏输入（B-B2）：总时长/日桶/完播集经
+/// override 字段注入，历史/收藏等其余输入原样保留。纯函数。
+WatchDashboardInput applyWatchStatsSummary(
+  WatchDashboardInput input,
+  WatchStatsSummary summary,
+) => WatchDashboardInput(
+  history: input.history,
+  readTime: input.readTime,
+  readTimeKinds: input.readTimeKinds,
+  favorites: input.favorites,
+  now: input.now,
+  totalSecondsOverride: summary.totalSeconds,
+  daySecondsOverride: summary.daySeconds,
+  completedIdsOverride: summary.completedIds,
+);
 
 /// 观影聚合：纯函数，输入快照 + 时钟。
 WatchDashboard aggregateWatchDashboard(
@@ -478,12 +504,14 @@ WatchDashboard aggregateWatchDashboard(
   final deduped = byId.values.toList();
 
   // 每条历史的实测秒数：readTime 按身份对位（视频身份即历史 id，
-  // 另兼容 kind:id 作用域键）。
+  // 另兼容 kind:id 作用域键）。三键去重：无 contentId 时 id 与
+  // entry['id'] 是同一个键，重复加会把秒数算成两倍（完播的有效
+  // 观看比与排行秒数都跟着错）。
   double secondsOf(Map<String, dynamic> entry) {
     final id = _historyId(entry);
     final kind = entry['kind']?.toString() ?? '';
     var sum = 0.0;
-    for (final key in [id, '$kind:$id', entry['id']?.toString() ?? '']) {
+    for (final key in {id, '$kind:$id', entry['id']?.toString() ?? ''}) {
       final days = input.readTime[key];
       if (days != null) sum += days.values.fold(0.0, (a, b) => a + b);
     }
@@ -523,7 +551,9 @@ WatchDashboard aggregateWatchDashboard(
       ? deduped
             .where((e) => input.completedIdsOverride!.contains(_historyId(e)))
             .length
-      : deduped.where(isCompletedHistory).length;
+      : deduped
+            .where((e) => isCompletedHistory(e, effectiveSeconds: secondsOf(e)))
+            .length;
 
   // 常看女优 / 标签：历史字段优先，收藏记录按 id/标题补位。
   final favByKey = <String, FavEntry>{};

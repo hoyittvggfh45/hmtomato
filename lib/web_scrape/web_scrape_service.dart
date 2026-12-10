@@ -168,8 +168,12 @@ class WebScrapeService {
 
   /// 抓取 [url] 并按 [mode] 抽取内容。
   ///
-  /// 相对地址会自动基于 [url] 解析为绝对地址。命中验证特征时抛出
-  /// [VerificationRequiredException]（由调用方决定报错指引或跳转验证）。
+  /// C-B1 净化接线：抽取走 [HtmlUtils.clean] 净化后的 HTML（总开关
+  /// 关时 clean 只去 script/style 等噪声、不跑启发式）。标题仍从
+  /// 原文取（clean 会去 head），[ScrapeResult.html] 仍存原文
+  /// （一键生成 py 的探测依据）；video 模式走原文——clean 会去
+  /// iframe，而 iframe 是视频源载体，且 video 模式只出 URL 不
+  /// 渲染页面，净化对其无意义。
   Future<ScrapeResult> scrape(String url, ScrapeMode mode) async {
     final fetch = _fetchHtml;
     final response = fetch != null
@@ -186,10 +190,13 @@ class WebScrapeService {
     }
 
     final pageTitle = HtmlUtils.query(html, 'title');
+    // 抽取用净化后 HTML；video 模式例外（见方法注释）。
+    final extractHtml =
+        mode == ScrapeMode.video ? html : HtmlUtils.clean(html);
 
     switch (mode) {
       case ScrapeMode.general:
-        final links = HtmlUtils.elements(html, 'a')
+        final links = HtmlUtils.elements(extractHtml, 'a')
             .map(
               (e) => ScrapeLink(
                 text: e.text.trim(),
@@ -208,11 +215,11 @@ class WebScrapeService {
       case ScrapeMode.novel:
       case ScrapeMode.article:
         final paragraphs = HtmlUtils.queryAll(
-          html,
+          extractHtml,
           'p',
         ).where((s) => s.trim().length > 1).toList();
         final imageUrls = mode == ScrapeMode.article
-            ? _extractImages(html)
+            ? _extractImages(extractHtml)
                   .map((s) => absolutize(s))
                   .where((s) => s != null)
                   .cast<String>()
@@ -227,7 +234,7 @@ class WebScrapeService {
         );
 
       case ScrapeMode.comic:
-        final imageUrls = _extractImages(html)
+        final imageUrls = _extractImages(extractHtml)
             .map((s) => absolutize(s))
             .where((s) => s != null)
             .cast<String>()
@@ -240,7 +247,7 @@ class WebScrapeService {
         );
 
       case ScrapeMode.video:
-        final videoUrls = _extractVideos(html)
+        final videoUrls = _extractVideos(extractHtml)
             .map((s) => absolutize(s))
             .where((s) => s != null)
             .cast<String>()

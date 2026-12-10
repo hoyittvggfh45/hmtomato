@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/services/maccms_play_page.dart';
@@ -181,4 +182,57 @@ void main() {
       expect(fetched, isFalse);
     });
   });
+
+  // C-B9：默认探测器复用单例 client，不再每次新建不关闭。
+  group('默认探测器共用 client', () {
+    test('本地站：默认探测器连续两次都探到可播地址，且共用同一 client', () async {
+      // flutter_test 绑定把 HttpClient 全局 mock 成 400：本测试在
+      // 真实现 override 的 zone 里跑（基类 createHttpClient 直
+      // 建真 client），跑完 zone 即失效，不影响其它测试。
+      await HttpOverrides.runWithHttpOverrides(() async {
+        await _probeTwiceAgainstLocalServer();
+      }, _RealHttpOverrides());
+    });
+  });
+}
+
+/// 真 HttpClient 直通（绕过 flutter_test 的 400 mock），仅上面
+/// 的本地站测试用：基类 createHttpClient 直建真 client。
+class _RealHttpOverrides extends HttpOverrides {}
+
+Future<void> _probeTwiceAgainstLocalServer() async {
+  var probeHits = 0;
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  addTearDown(() => server.close(force: true));
+  server.listen((request) async {
+    probeHits++;
+    if (request.uri.path.endsWith('.m3u8')) {
+      request.response
+        ..statusCode = HttpStatus.ok
+        ..headers.contentType = ContentType('application', 'x-mpegURL')
+        ..write('#EXTM3U\n#EXT-X-VERSION:3\n');
+    } else {
+      request.response.statusCode = HttpStatus.notFound;
+    }
+    await request.response.close();
+  });
+  final port = server.port;
+  final pageUrl =
+      'http://127.0.0.1:$port/index.php/vod/play/id/1/sid/1/nid/1.html';
+  final coverUrl = 'http://127.0.0.1:$port/v/abc/cover.jpg';
+  final html = '<meta property="og:image" content="$coverUrl">VIP';
+  final first = await resolveMacCmsPlayPage(
+    pageUrl,
+    pageFetcher: (_) async => html,
+  );
+  final second = await resolveMacCmsPlayPage(
+    pageUrl,
+    pageFetcher: (_) async => html,
+  );
+  expect(first, 'http://127.0.0.1:$port/v/abc/index.m3u8');
+  // 第二次仍走同一个 client 且能复用连接：若探测器在第一次
+  // 后被关掉/丢弃，第二次会探不到而回空串。
+  expect(second, 'http://127.0.0.1:$port/v/abc/index.m3u8');
+  expect(probeHits, greaterThan(0));
+  expect(identical(probeClientForTest, probeClientForTest), isTrue);
 }

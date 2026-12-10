@@ -331,6 +331,22 @@ void main() {
       expect(summary.daySeconds, {'2026-12-09': 3600, '2026-12-10': 60});
       expect(summary.completedIds, {'v1'});
     });
+
+    test('完播判定喂有效秒数：位置不足但有效观看比 ≥95% 算完播（B-B3）', () {
+      final now = DateTime(2026, 12, 10);
+      final summary = summarizeForDashboard(
+        history: [
+          {'contentId': 'v3', 'kind': 'film', 'position': 10, 'duration': 100},
+          {'contentId': 'v4', 'kind': 'film', 'position': 10, 'duration': 100},
+        ],
+        daySeconds: {
+          '2026-12-10': {'v3': 96, 'v4': 90},
+        },
+        kindById: {'v3': 'film', 'v4': 'film'},
+        now: now,
+      );
+      expect(summary.completedIds, {'v3'});
+    });
   });
 
   group('FollowStore（Hive）', () {

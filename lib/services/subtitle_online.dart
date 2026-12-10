@@ -26,6 +26,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'gbk_codec.dart' show gbkDecode;
+import 'player_menu_preferences.dart';
 
 enum SubtitleSite { assrt, subhd, zimuku, avsub, javsub, xunlei, cat }
 
@@ -1482,6 +1483,9 @@ class AutoSubtitle {
   }) async {
     await load();
     if (!enabled.value) return;
+    // 字幕显示总开关（默认开）关着时不自动搜挂：后台三站搜索下载
+    // 费流量，开关再打开后由播放页 restore 流程补挂。
+    if (!PlayerMenuPreferences.subtitleVisible.value) return;
     final keyword = keywordForTitle(title);
     if (keyword.isEmpty) return;
     final key = siteKey;

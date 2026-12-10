@@ -196,6 +196,8 @@ class KernelPlayerPage extends StatelessWidget {
         historyStore: historyStore,
         store: store,
         shortSeries: shortSeries,
+        // A-B2：字幕偏移按站记忆的站点 key 透传 MPV 页。
+        sourceScopeId: sourceScopeId,
         onFallbackToExo: (episodeIndex, position) => _replaceWith(
           context,
           episodeIndex,
@@ -227,6 +229,8 @@ class KernelPlayerPage extends StatelessWidget {
         historyStore: historyStore,
         store: store,
         shortSeries: shortSeries,
+        // A-B2：字幕偏移按站记忆的站点 key 透传 MDK 页。
+        sourceScopeId: sourceScopeId,
         onFallbackToExo: (episodeIndex, position) => _replaceWith(
           context,
           episodeIndex,

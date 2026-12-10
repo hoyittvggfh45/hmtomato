@@ -70,6 +70,7 @@ class MdkPlayerPage extends StatefulWidget {
     required this.onFallbackToExo,
     required this.onSwitchKernel,
     this.onSourceFailed,
+    this.sourceScopeId,
   });
 
   final String bookId;
@@ -96,6 +97,10 @@ class MdkPlayerPage extends StatefulWidget {
   /// 本页在失败点先逐出自己的 [_sources] 条目，再经此逐出页外
   /// 解析缓存，保证手动重试重新取址。
   final void Function(Chapter episode)? onSourceFailed;
+
+  /// 字幕偏移按站记忆的站点 key（A-B2）：引擎/海阔站由门面透传，
+  /// 不传按平台剧走 'platform' 桶（与 PlayerPage 同口径）。
+  final String? sourceScopeId;
 
   @override
   State<MdkPlayerPage> createState() => _MdkPlayerPageState();
@@ -157,6 +162,22 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
   final Set<String> _outroSkipFired = <String>{};
 
   @override
+  /// 字幕偏移按站记忆的站点 key：引擎/海阔站用 sourceScopeId，
+  /// 平台剧统一 'platform' 桶（与 PlayerPage 同口径）。
+  String get _subtitleSiteKey => widget.sourceScopeId ?? 'platform';
+
+  /// 进集/换集恢复该站字幕快照（偏移套已挂字幕；无挂载且同片
+  /// 按缓存/本地凭据重挂选中源），失败静默不打扰播放。
+  void _restoreSubtitleSnapshot() {
+    unawaited(
+      SubtitleSiteMemory.restoreForSite(
+        _subtitleSiteKey,
+        keyword: AutoSubtitle.keywordForTitle(widget.title),
+      ),
+    );
+  }
+
+  @override
   void initState() {
     super.initState();
     _index = widget.eps.isEmpty
@@ -183,6 +204,15 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
       _onProgressTick();
     });
     unawaited(_loadSkipSettings());
+    // A-B2：直进 MDK 内核时也恢复字幕快照＋自动挂载（与 EXO 页
+    // initState 同口径；挂载变化由 mountedSubtitle 监听补挂）。
+    _restoreSubtitleSnapshot();
+    unawaited(
+      AutoSubtitle.autoMountForTitle(
+        widget.title,
+        siteKey: _subtitleSiteKey,
+      ),
+    );
     unawaited(_bootstrap());
   }
 
@@ -387,6 +417,9 @@ class _MdkPlayerPageState extends State<MdkPlayerPage>
     _disposeController();
     _completedFired = false;
     _errorFired = false;
+    // 换集恢复字幕快照：偏移重套、同片选中源重挂（与 PlayerPage
+    // 切集同口径；监听会在挂载变化时补挂）。
+    _restoreSubtitleSnapshot();
     setState(() {
       _index = index;
       _loading = true;

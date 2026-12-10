@@ -643,6 +643,11 @@ class LibraryStore implements ReaderStore {
       if (keys.isEmpty) return false;
       await _histBox.deleteAll(keys);
       _localHistoryCount = null;
+      // 同步清 readTime（B-B3）：只删历史时，已删视频的秒数仍留在
+      // readTime 日桶里，总时长/周趋势会继续把它算进去。按记录 id
+      // 与 kind:id 作用域键清；仍有其它历史记录引用同一 id 时保留
+      // （同一 bookId 可能多 kind 各一条）。
+      await _deleteReadTimeForHistoryKeys(keys, kind);
       // 删历史记观影墓碑：同步/重导不再把这条复活（180 天/1200 条）。
       // 墓碑写失败不影响删除本身。
       try {
@@ -650,6 +655,31 @@ class LibraryStore implements ReaderStore {
       } catch (_) {}
       return true;
     });
+  }
+
+  /// 删掉与指定历史记录键关联的 readTime 日桶（B-B3，单条/批量共用）。
+  ///
+  /// 键形：记录 id 本身 + `kind:id` 作用域键（老版听书/漫画遗留）；
+  /// 仍有存活历史记录引用同一键时保留，不误删别 kind 的秒数。
+  Future<void> _deleteReadTimeForHistoryKeys(
+    Iterable<dynamic> historyKeys,
+    String kind,
+  ) async {
+    final doomed = <String>{
+      for (final key in historyKeys) key.toString(),
+      for (final key in historyKeys) '$kind:${key.toString()}',
+    };
+    if (doomed.isEmpty) return;
+    final surviving = <String>{};
+    for (final key in _histBox.keys) {
+      final record = _historyRecord(_histBox.get(key), id: key.toString());
+      if (record == null) continue;
+      surviving.add(key.toString());
+      surviving.add('${record['kind']}:$key');
+    }
+    doomed.removeAll(surviving);
+    if (doomed.isEmpty) return;
+    await _readTimeBox.deleteAll(doomed.where(_readTimeBox.containsKey));
   }
 
   /// 批量删除（编辑模式的「删除」）。返回删除条数。
@@ -663,14 +693,27 @@ class LibraryStore implements ReaderStore {
     if (wanted.isEmpty) return 0;
     return _serializeResult(() async {
       final keys = <dynamic>[];
+      final kindByKey = <String, String>{};
       for (final key in _histBox.keys) {
         final record = _historyRecord(_histBox.get(key), id: key.toString());
         if (record == null) continue;
-        if (wanted.contains(_historyIdentity(record))) keys.add(key);
+        if (wanted.contains(_historyIdentity(record))) {
+          keys.add(key);
+          kindByKey[key.toString()] =
+              record['kind']?.toString() ?? 'book';
+        }
       }
       if (keys.isEmpty) return 0;
       await _histBox.deleteAll(keys);
       _localHistoryCount = null;
+      // 同步清 readTime（B-B3，与单条同口径；多 kind 混删时按每条
+      // 删除前记下的自身 kind 清作用域键）。
+      for (final kind in kindByKey.values.toSet()) {
+        await _deleteReadTimeForHistoryKeys(
+          keys.where((key) => kindByKey[key.toString()] == kind),
+          kind,
+        );
+      }
       try {
         await WatchStatsStore.instance.recordDeletedAll(
           wanted.map((entry) => entry.$2),

@@ -171,30 +171,78 @@ void main() {
     });
   });
 
-  group('短评聚合缓存', () {
-    test('空结果不写缓存、非空写缓存', () async {
-      var javdbCalls = 0;
+  group('短评聚合缓存（C-B2/C-B3）', () {
+    test('C-B2：聚合不再拉 JavDB 源（评论只留页签内）', () async {
+      var javlibraryCalls = 0;
+      final aggregator = ShortReviewAggregator(
+        javlibraryFetch: (url) async {
+          javlibraryCalls++;
+          return _javlibraryDetailHtml;
+        },
+      );
+      final reviews = await aggregator.reviewsForCode('SSIS-123');
+      expect(reviews.length, 2);
+      expect(javlibraryCalls, 1);
+      // 全是 JavLibrary 源：没有 JavDB 网页源可供重复。
+      expect(
+        reviews.every((r) => r.source != ShortReviewSource.javdbWeb),
+        isTrue,
+      );
+    });
+
+    test('C-B3：空结果短时缓存 5 分钟，到期再试；非空写缓存', () async {
+      var now = DateTime(2026);
+      var calls = 0;
       var serveReviews = false;
       final aggregator = ShortReviewAggregator(
-        javdbFetch: (url) async {
-          javdbCalls++;
-          return serveReviews ? _javdbDetailHtml : '<html></html>';
+        javlibraryFetch: (url) async {
+          calls++;
+          return serveReviews ? _javlibraryDetailHtml : '<html></html>';
         },
-        javlibraryFetch: (url) async => '<html></html>',
+        clock: () => now,
       );
       final empty = await aggregator.reviewsForCode('SSIS-123');
       expect(empty, isEmpty);
       expect(aggregator.cacheHas('SSIS-123'), isFalse);
-      final callsAfterEmpty = javdbCalls;
+      expect(aggregator.emptyCached('SSIS-123'), isTrue);
+      final callsAfterEmpty = calls;
+      expect(callsAfterEmpty, greaterThan(0));
+      // 5 分钟内重进不重发请求。
+      final emptyAgain = await aggregator.reviewsForCode('SSIS-123');
+      expect(emptyAgain, isEmpty);
+      expect(calls, callsAfterEmpty);
+      // 到期后重发，拿到结果写缓存。
+      now = now.add(const Duration(minutes: 6));
+      expect(aggregator.emptyCached('SSIS-123'), isFalse);
       serveReviews = true;
       final filled = await aggregator.reviewsForCode('SSIS-123');
       expect(filled.length, 2);
-      expect(javdbCalls, greaterThan(callsAfterEmpty));
+      expect(calls, greaterThan(callsAfterEmpty));
       expect(aggregator.cacheHas('SSIS-123'), isTrue);
-      final callsAfterFill = javdbCalls;
+      final callsAfterFill = calls;
       final cached = await aggregator.reviewsForCode('SSIS-123');
       expect(cached.length, 2);
-      expect(javdbCalls, callsAfterFill);
+      expect(calls, callsAfterFill);
+    });
+
+    test('C-B3：同番号并发进页只发一份请求', () async {
+      var calls = 0;
+      final aggregator = ShortReviewAggregator(
+        javlibraryFetch: (url) async {
+          calls++;
+          await Future.delayed(const Duration(milliseconds: 50));
+          return _javlibraryDetailHtml;
+        },
+      );
+      final results = await Future.wait([
+        aggregator.reviewsForCode('SSIS-123'),
+        aggregator.reviewsForCode('SSIS-123'),
+        aggregator.reviewsForCode('ssis 123'),
+      ]);
+      expect(calls, 1);
+      expect(results[0].length, 2);
+      expect(results[1].length, 2);
+      expect(results[2].length, 2);
     });
   });
 
@@ -356,6 +404,96 @@ void main() {
       );
       expect(fill.title, '已有');
       expect(calls, 0);
+    });
+  });
+
+  group('C-B4 收藏补全会话级已查结缓存', () {
+    FavoriteEnricher enricher(List<String> requested) => FavoriteEnricher(
+      javbusFetch: (url) async {
+        requested.add(url);
+        return _javbusHtml;
+      },
+      webFetch: (url) async {
+        requested.add(url);
+        return '<html></html>';
+      },
+      javdbFill: (code) async {
+        requested.add('javdb');
+        return const FavoriteFill();
+      },
+    );
+
+    test('同番号第二次 enrich 不重发请求，来源轨迹保留', () async {
+      final requested = <String>[];
+      final e = enricher(requested);
+      final first = await e.enrich('SSIS-123');
+      expect(first.cardComplete, isTrue);
+      expect(first.sourceTrail, ['JavBus']);
+      expect(requested.length, 1);
+      final second = await e.enrich('SSIS-123');
+      expect(second.cardComplete, isTrue);
+      expect(second.sourceTrail, ['JavBus']);
+      expect(requested.length, 1);
+    });
+
+    test('空结果也缓存：四源全空时第二次不重发请求', () async {
+      var calls = 0;
+      final e = FavoriteEnricher(
+        javbusFetch: (url) async {
+          calls++;
+          return '<html></html>';
+        },
+        webFetch: (url) async {
+          calls++;
+          return '<html></html>';
+        },
+        javdbFill: (code) async {
+          calls++;
+          return const FavoriteFill();
+        },
+      );
+      final first = await e.enrich('SSIS-123');
+      expect(first.isEmpty, isTrue);
+      expect(calls, greaterThan(0));
+      final callsAfterFirst = calls;
+      final second = await e.enrich('SSIS-123');
+      expect(second.isEmpty, isTrue);
+      expect(calls, callsAfterFirst);
+    });
+
+    test('缓存只含源头字段：不同 seed 不互相污染已有字段', () async {
+      final requested = <String>[];
+      final e = enricher(requested);
+      // 第一次 seed 带自家标题（条目已有字段），源头只补封面/演员。
+      final first = await e.enrich(
+        'SSIS-123',
+        seed: const FavoriteFill(title: '自家标题'),
+      );
+      expect(first.title, '自家标题');
+      // 第二次 seed 为空：标题应是源头取回的真标题，不是第一次的 seed。
+      final second = await e.enrich('SSIS-123');
+      expect(second.title, '示例标题');
+      expect(requested.length, 1);
+    });
+
+    test('同番号并发 enrich 只取一次', () async {
+      var calls = 0;
+      final e = FavoriteEnricher(
+        javbusFetch: (url) async {
+          calls++;
+          await Future.delayed(const Duration(milliseconds: 50));
+          return _javbusHtml;
+        },
+        webFetch: (url) async => '<html></html>',
+        javdbFill: (code) async => const FavoriteFill(),
+      );
+      final results = await Future.wait([
+        e.enrich('SSIS-123'),
+        e.enrich('SSIS-123'),
+      ]);
+      expect(calls, 1);
+      expect(results[0].cardComplete, isTrue);
+      expect(results[1].cardComplete, isTrue);
     });
   });
 

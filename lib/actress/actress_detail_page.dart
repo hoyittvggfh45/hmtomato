@@ -21,6 +21,7 @@ import 'actress_work_detail_page.dart';
 import 'actress_adapter_store.dart';
 import '../services/actress_fav_store.dart';
 import '../services/fav_dashboard.dart' show ActressFav;
+import '../services/follow_store.dart';
 
 /// 人物详情页：头像、名、标签、作品数 + 作品卡片网格。
 ///
@@ -916,18 +917,26 @@ class _ActressDetailPageState extends State<ActressDetailPage> {
       }
     }
     final now = DateTime.now();
-    final added = await ActressFavStore.instance.toggle(
-      ActressFav(
-        name: person.displayName,
-        avatarUrl: person.avatarUrl,
-        localId: person.localId,
-        worksCount: _headerTotal > 0 ? _headerTotal : person.displayWorks,
-        latestWorkTitle: latestTitle,
-        latestWorkDate: latestDate,
-        addedAt: now,
-        updatedAt: now,
-      ),
+    final fav = ActressFav(
+      name: person.displayName,
+      avatarUrl: person.avatarUrl,
+      localId: person.localId,
+      worksCount: _headerTotal > 0 ? _headerTotal : person.displayWorks,
+      latestWorkTitle: latestTitle,
+      latestWorkDate: latestDate,
+      addedAt: now,
+      updatedAt: now,
     );
+    final added = await ActressFavStore.instance.toggle(fav);
+    if (added) {
+      // 收藏女优同时进追番关注（B-B1）：女优收藏记录自带
+      // followKind/targetKey，合并时已有关注的跳过；合并失败
+      // 不影响收藏本身（提示不变）。
+      try {
+        await FollowStore.instance.init();
+        await FollowStore.instance.mergeExternalFollows([fav.toJson()]);
+      } catch (_) {}
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(

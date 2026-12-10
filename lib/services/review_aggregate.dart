@@ -1,25 +1,31 @@
+import 'package:flutter/foundation.dart';
+
 import '../actress/actress_javlibrary_web.dart'
     show javlibraryBases, javlibraryChallengePage;
 import '../actress/actress_models.dart' show avCodeKeysOverlap;
 import '../actress/actress_onewk_web.dart' show OnewkFetch, onewkDefaultFetch;
-import '../actress/javdb_api.dart'
-    show javdbHtmlUnescape, javdbParseActorWorksHtml, javdbWebMirrors;
+import '../actress/javdb_api.dart' show javdbHtmlUnescape;
 import 'request_budget.dart';
 
-/// 详情页短评三源聚合（2026-12-09 Momomo79 新学批3，只取
-/// 行为逻辑自写、不搬成品）：JavDB 网页短评 + JavLibrary
-/// 评论 + 站内评论（站详情原字段里的评论/短评文本），去重
-/// 合并后给详情页短评区。拿不到整区隐藏、绝不编造。
+/// 详情页短评聚合（2026-12-09 Momomo79 新学批3，只取
+/// 行为逻辑自写、不搬成品）：JavLibrary 评论 + 站内评论
+/// （站详情原字段里的评论/短评文本），去重合并后给详情页
+/// 短评区。拿不到整区隐藏、绝不编造。
 ///
 /// 口径：
-/// - 三源并行取数，整轮走 [RequestBudget]（总 6s / 单次
+/// - C-B2：JavDB 评论不在此聚合——同页 JavDB 详情页签已
+///   有一份（API 路），聚合再拉网页版会让同一条评论出现
+///   两次；`javdbWebReviewsOf` 纯解析器保留（单测覆盖），
+///   联网取数函数已删。
+/// - 两源并行取数，整轮走 [RequestBudget]（总 6s / 单次
 ///   4.5s）；单源失败/超时只让该源缺席。
 /// - 每源先认亲：页面番号与目标番号等价键无交集 = 串片，
 ///   整源回空（与既有补全链同一口径）。
 /// - 去重按正文归一键（去空白/标点、全半角折叠）：跨源同
 ///   一条短评只留一份，评分/点赞取各源最大值补齐。
-/// - 缓存只写非空结果：空结果不写缓存，下次进页重试（站
-///   方临时抽风不许把「无短评」钉死一会话）。
+/// - C-B3：非空结果会话缓存；空结果短时缓存 5 分钟（同番
+///   号重进不重发请求，到期再试）；同番号在途请求去重，
+///   并发进页只发一份。
 /// - 沙箱出口不通，两站网页版式未真网核对：解析取保守口
 ///   径（认区块标记才收行），样本单测交付，真网待验。
 
@@ -266,39 +272,6 @@ bool _pageMentionsCode(String html, String code) {
   return false;
 }
 
-/// JavDB 网页短评全程：逐镜像搜索认亲（复用既有卡片解析）
-/// → 详情页解析短评。撞墙/认不到回空，不抛错。
-Future<List<ShortReview>> javdbWebReviewsForCode(
-  OnewkFetch fetch,
-  String code, {
-  List<String> mirrors = javdbWebMirrors,
-}) async {
-  for (final mirror in mirrors) {
-    try {
-      final searchHtml = await fetch(
-        '$mirror/search?q=${Uri.encodeQueryComponent(code)}&f=all',
-      );
-      String? detailId;
-      for (final card in javdbParseActorWorksHtml(searchHtml)) {
-        if (card.number.isNotEmpty && avCodeKeysOverlap(card.number, code)) {
-          detailId = card.id;
-          break;
-        }
-      }
-      // 搜索直达详情页时，搜索页本身就是详情页。
-      final direct = javdbWebReviewsOf(searchHtml, code: code);
-      if (direct.isNotEmpty) return direct;
-      if (detailId == null) continue;
-      final detailHtml = await fetch('$mirror/v/$detailId');
-      final reviews = javdbWebReviewsOf(detailHtml, code: code);
-      if (reviews.isNotEmpty) return reviews;
-    } catch (_) {
-      // 本镜像落空试下一镜像。
-    }
-  }
-  return const [];
-}
-
 /// JavLibrary 评论全程：逐镜像搜索，详情页解析评论区。
 /// 与既有补全路同搜索形态，撞挑战回空。
 Future<List<ShortReview>> javlibraryReviewsForCode(
@@ -344,32 +317,48 @@ Future<List<ShortReview>> javlibraryReviewsForCode(
   return const [];
 }
 
-/// 短评聚合服务：三源并行 + 预算 + 去重 + 非空才缓存。
+/// 短评聚合服务：双源并行 + 预算 + 去重 + 会话缓存。
 /// 取数函数可注入（单测样本/假时钟），生产走桌面 UA 直连。
 class ShortReviewAggregator {
   ShortReviewAggregator({
-    OnewkFetch? javdbFetch,
     OnewkFetch? javlibraryFetch,
     RequestBudget Function()? budgetFactory,
-  }) : _javdbFetch = javdbFetch ?? onewkDefaultFetch,
-       _javlibraryFetch = javlibraryFetch ?? onewkDefaultFetch,
-       _budgetFactory = budgetFactory ?? RequestBudget.new;
+    DateTime Function()? clock,
+  }) : _javlibraryFetch = javlibraryFetch ?? onewkDefaultFetch,
+       _budgetFactory = budgetFactory ?? RequestBudget.new,
+       _clock = clock ?? DateTime.now;
 
-  final OnewkFetch _javdbFetch;
   final OnewkFetch _javlibraryFetch;
   final RequestBudget Function() _budgetFactory;
+  final DateTime Function() _clock;
 
-  /// 会话内缓存（番号归一键 → 非空结果）。空结果不写入。
+  /// 会话内缓存（番号归一键 → 非空结果）。
   final Map<String, List<ShortReview>> _cache = {};
 
+  /// 空结果短时缓存（番号归一键 → 空结果记时，C-B3）：
+  /// 5 分钟内重进不重发请求，到期再试。
+  static const Duration emptyCacheTtl = Duration(minutes: 5);
+  final Map<String, DateTime> _emptyAt = {};
+
+  /// 在途请求去重（番号归一键 → 进行中的聚合，C-B3）。
+  final Map<String, Future<List<ShortReview>>> _inFlight = {};
+
   bool cacheHas(String code) => _cache.containsKey(_cacheKey(code));
+
+  /// 空结果是否还在短时缓存内（单测用）。
+  @visibleForTesting
+  bool emptyCached(String code) {
+    final at = _emptyAt[_cacheKey(code)];
+    if (at == null) return false;
+    return _clock().difference(at) < emptyCacheTtl;
+  }
 
   String _cacheKey(String code) =>
       code.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
 
   /// 按番号聚合短评。[siteExtra] 是站详情原字段（站内评论
-  /// 来源），无站内数据传空表。结果为空 = 三源都没拿到，
-  /// 调用方整区隐藏；空结果不写缓存。
+  /// 来源），无站内数据传空表。结果为空 = 两源都没拿到，
+  /// 调用方整区隐藏；空结果只短时缓存 5 分钟。
   Future<List<ShortReview>> reviewsForCode(
     String code, {
     Map<String, String> siteExtra = const {},
@@ -379,20 +368,42 @@ class ShortReviewAggregator {
     final key = _cacheKey(trimmed);
     final cached = _cache[key];
     if (cached != null) return cached;
+    final emptyAt = _emptyAt[key];
+    if (emptyAt != null) {
+      if (_clock().difference(emptyAt) < emptyCacheTtl) return const [];
+      _emptyAt.remove(key);
+    }
+    final inFlight = _inFlight[key];
+    if (inFlight != null) return inFlight;
+    final future = _fetchReviews(trimmed, key, siteExtra);
+    _inFlight[key] = future;
+    try {
+      return await future;
+    } finally {
+      if (_inFlight[key] == future) _inFlight.remove(key);
+    }
+  }
+
+  Future<List<ShortReview>> _fetchReviews(
+    String trimmed,
+    String key,
+    Map<String, String> siteExtra,
+  ) async {
     final budget = _budgetFactory();
     final site = siteReviewsOf(siteExtra);
     final results = await Future.wait([
-      budget.run(
-        () => javdbWebReviewsForCode(_javdbFetch, trimmed),
-        fallback: const <ShortReview>[],
-      ),
       budget.run(
         () => javlibraryReviewsForCode(_javlibraryFetch, trimmed),
         fallback: const <ShortReview>[],
       ),
     ]);
-    final merged = mergeShortReviews([...results[0], ...results[1], ...site]);
-    if (merged.isNotEmpty) _cache[key] = merged;
+    final merged = mergeShortReviews([...results[0], ...site]);
+    if (merged.isNotEmpty) {
+      _cache[key] = merged;
+      _emptyAt.remove(key);
+    } else {
+      _emptyAt[key] = _clock();
+    }
     return merged;
   }
 }

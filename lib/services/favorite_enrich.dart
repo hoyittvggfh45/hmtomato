@@ -435,6 +435,14 @@ class FavoriteEnricher {
   final Future<FavoriteFill> Function(String code)? _javdbFill;
   final RequestBudget Function()? _budgetFactory;
 
+  /// 会话级已查结缓存（番号大写键 → 源头取回的字段，C-B4）：
+  /// 含空结果——同番号跨页重进不再重走四源。只缓存源头取回
+  /// 的字段，不含调用方 seed，避免一家的已有字段污染另一家。
+  final Map<String, FavoriteFill> _resolvedByCode = {};
+
+  /// 在途请求去重（番号大写键 → 进行中的取数）。
+  final Map<String, Future<FavoriteFill>> _inFlightByCode = {};
+
   /// 按番号补全。[seed] 为条目已有字段（只补空位，齐了
   /// 直接回、不发任何请求）。
   Future<FavoriteFill> enrich(
@@ -443,7 +451,7 @@ class FavoriteEnricher {
   }) async {
     final trimmed = code.trim();
     if (trimmed.isEmpty) return seed;
-    var result = seed.code.isEmpty
+    final seeded = seed.code.isEmpty
         ? FavoriteFill(
             code: trimmed,
             title: seed.title,
@@ -458,7 +466,56 @@ class FavoriteEnricher {
             synopsis: seed.synopsis,
           )
         : seed;
-    if (result.cardComplete) return result;
+    if (seeded.cardComplete) return seeded;
+    final key = trimmed.toUpperCase();
+    final cached = _resolvedByCode[key];
+    if (cached != null) return _retrail(seeded.fillEmptyFrom(cached, 'cache'), cached);
+    final inFlight = _inFlightByCode[key];
+    if (inFlight != null) {
+      final fetched = await inFlight;
+      return _retrail(seeded.fillEmptyFrom(fetched, 'cache'), fetched);
+    }
+    final future = _enrichFetched(trimmed, seeded);
+    _inFlightByCode[key] = future;
+    try {
+      final fetched = await future;
+      _resolvedByCode[key] = fetched;
+      return _retrail(seeded.fillEmptyFrom(fetched, 'cache'), fetched);
+    } finally {
+      if (_inFlightByCode[key] == future) _inFlightByCode.remove(key);
+    }
+  }
+
+  /// 合并结果沿用取数来源轨迹（诊断用）：fillEmptyFrom 只会
+  /// 追加 'cache'，这里把源头轨迹换回来。
+  static FavoriteFill _retrail(FavoriteFill merged, FavoriteFill fetched) {
+    if (fetched.sourceTrail.isEmpty) return merged;
+    return FavoriteFill(
+      code: merged.code,
+      title: merged.title,
+      cover: merged.cover,
+      cast: merged.cast,
+      tags: merged.tags,
+      maker: merged.maker,
+      series: merged.series,
+      releaseDate: merged.releaseDate,
+      durationText: merged.durationText,
+      score: merged.score,
+      synopsis: merged.synopsis,
+      sourceTrail: fetched.sourceTrail,
+    );
+  }
+
+  /// 四源顺序取数，只返回源头取回的字段（不含 seed），供
+  /// 会话缓存；调用方用 seed.fillEmptyFrom 取回值合并。
+  /// [seed] 已由 enrich 拼好 code 且确认卡面未齐。
+  Future<FavoriteFill> _enrichFetched(
+    String trimmed,
+    FavoriteFill seed,
+  ) async {
+    var result = seed;
+    var fetched = FavoriteFill(code: trimmed);
+    if (result.cardComplete) return fetched;
     // 顺序四源：总预算放宽到 30s（6s 总预算是短评并行轮
     // 的口径），单次上限不变（JavBus 8s / 其余 4.5s）。
     final budget =
@@ -478,7 +535,8 @@ class FavoriteEnricher {
         javbus: true,
       );
       result = result.fillEmptyFrom(fill, 'JavBus');
-      if (result.cardComplete) return result;
+      fetched = fetched.fillEmptyFrom(fill, 'JavBus');
+      if (result.cardComplete) return fetched;
     }
 
     // 2) DTI 官方四站（仅日期码形态才查，非 DTI 番号不白发）。
@@ -492,7 +550,8 @@ class FavoriteEnricher {
           fallback: const FavoriteFill(),
         );
         result = result.fillEmptyFrom(fill, 'DTI/$name');
-        if (result.cardComplete) return result;
+        fetched = fetched.fillEmptyFrom(fill, 'DTI/$name');
+        if (result.cardComplete) return fetched;
         if (!fill.isEmpty) break; // 本站认亲成功，不再试其余 DTI 站。
       }
     }
@@ -503,7 +562,8 @@ class FavoriteEnricher {
       fallback: const FavoriteFill(),
     );
     result = result.fillEmptyFrom(javdb, 'JavDB');
-    if (result.cardComplete) return result;
+    fetched = fetched.fillEmptyFrom(javdb, 'JavDB');
+    if (result.cardComplete) return fetched;
 
     // 4) JAV Database 兜底。
     final slug = trimmed.toLowerCase().replaceAll('_', '-');
@@ -514,7 +574,8 @@ class FavoriteEnricher {
       return javdatabaseDetailOf(html, code: trimmed);
     }, fallback: const FavoriteFill());
     result = result.fillEmptyFrom(database, 'JAV Database');
-    return result;
+    fetched = fetched.fillEmptyFrom(database, 'JAV Database');
+    return fetched;
   }
 
   Future<FavoriteFill> _javdbFillViaSupplement(String code) async {

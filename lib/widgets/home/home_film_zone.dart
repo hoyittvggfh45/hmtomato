@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import '../../models/media_item.dart';
 import '../../pages/video_page.dart';
 import '../../services/api_client.dart';
-import '../../services/content_filter.dart';
 import '../../services/cultivation.dart';
 import '../../services/drama_site_content.dart';
 import '../../services/drama_site_play.dart';
@@ -110,8 +109,6 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
         _onCultivationChanged,
       );
     }
-    ContentFilterPreferences.instance.config.addListener(_onFilterChanged);
-    unawaited(ContentFilterPreferences.instance.load());
     // 打开推荐页即取第一窗推荐，不等用户点站。
     unawaited(_loadWindow());
   }
@@ -124,13 +121,8 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
     unawaited(_loadWindow());
   }
 
-  void _onFilterChanged() {
-    if (mounted) setState(() {});
-  }
-
   @override
   void dispose() {
-    ContentFilterPreferences.instance.config.removeListener(_onFilterChanged);
     if (widget.sites == null) {
       CultivationService.instance.snapshotNotifier.removeListener(
         _onCultivationChanged,
@@ -287,11 +279,7 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
           )
         else ...[
           for (final section in _sections)
-            if (ContentFilter.visibleSiteItems(
-              ContentFilterPreferences.instance.config.value,
-              section.items,
-              watchedIds: ContentFilterPreferences.instance.watchedIds,
-            ) case final visibleItems when visibleItems.isNotEmpty)
+            if (section.items.isNotEmpty)
             SliverPadding(
               padding: const EdgeInsets.symmetric(horizontal: homeGutter),
               sliver: SliverGrid(
@@ -302,7 +290,7 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
                   mainAxisExtent: homeCardExtent(context, cardWidth, scaler),
                 ),
                 delegate: SliverChildBuilderDelegate((context, index) {
-                  final item = visibleItems[index];
+                  final item = section.items[index];
                   return HomeMediaCard(
                     item: MediaItem(
                       id: item.id,
@@ -332,7 +320,7 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
                     onTap: () =>
                         openDramaSiteItem(context, section.siteId, item),
                   );
-                }, childCount: visibleItems.length),
+                }, childCount: section.items.length),
               ),
             ),
           SliverToBoxAdapter(

@@ -26,6 +26,7 @@ import '../services/library_store.dart';
 import '../services/live_settings.dart';
 import '../services/midnight_gate.dart';
 import '../services/player_menu_preferences.dart';
+import '../services/page_purify.dart';
 import '../services/subtitle_online.dart';
 import '../services/site_health.dart';
 import '../widgets/settings/settings_widgets.dart';
@@ -36,7 +37,6 @@ import 'app_update_page.dart';
 import 'bytevc2_verify_page.dart';
 import 'cached_books_page.dart';
 import 'cached_dramas_page.dart';
-import 'content_filter_page.dart';
 import 'cultivation_titles_page.dart';
 import 'hongguo_device_page.dart';
 import 'hongguo_login_page.dart';
@@ -124,8 +124,8 @@ class SettingsPage extends StatelessWidget {
       SettingsCategory(
         icon: LucideIcons.shield_alert,
         title: '内容',
-        subtitle: '成人内容开关、内容过滤',
-        items: [_adultContentItem(), _contentFilterItem()],
+        subtitle: '成人内容开关、页面净化',
+        items: [_adultContentItem(), _pagePurifyItem()],
       ),
       SettingsCategory(
         icon: LucideIcons.book_open,
@@ -929,6 +929,27 @@ class SettingsPage extends StatelessWidget {
     ),
   );
 
+  /// 页面净化总开关（默认开，B-B5）：网页爬取抽取前去广告/弹窗/
+  /// 悬浮层，详情工具行同款开关；关=只去 script/style 等噪声。
+  SettingsItem _pagePurifyItem() => SettingsItem(
+    icon: LucideIcons.sparkles,
+    title: '页面净化',
+    subtitle: '网页爬取时去掉广告、弹窗与悬浮层',
+    trailingBuilder: (context) => ValueListenableBuilder<bool>(
+      valueListenable: PagePurifyPreferences.enabled,
+      builder: (context, value, _) => SettingsSwitch(
+        value: value,
+        semanticLabel: '页面净化',
+        onChanged: (v) => unawaited(PagePurifyPreferences.setEnabled(v)),
+      ),
+    ),
+    onTap: (context, setState) => unawaited(
+      PagePurifyPreferences.setEnabled(
+        !PagePurifyPreferences.enabled.value,
+      ),
+    ),
+  );
+
   /// 18 成人内容开关：默认关闭，关=成人站点/短剧成人档/演员库/
   /// 搜索推荐成人条目全部隐藏；开=恢复显示。切换即时生效。
   SettingsItem _adultContentItem() => SettingsItem(
@@ -945,18 +966,6 @@ class SettingsPage extends StatelessWidget {
     ),
     onTap: (context, setState) =>
         unawaited(MidnightGate.setEnabled(!MidnightGate.activated.value)),
-  );
-
-  /// 内容过滤（2026-12-09 用户令）：关键词/番号前缀/女优黑名单、
-  /// 最短时长、已看隐藏、弱化模式，进管理页编辑名单。
-  SettingsItem _contentFilterItem() => SettingsItem(
-    icon: LucideIcons.ban,
-    title: '内容过滤',
-    subtitle: '关键词/番号前缀/女优黑名单、最短时长、已看隐藏',
-    onTap: (context, _) => Navigator.push(
-      context,
-      MaterialPageRoute(builder: (_) => const ContentFilterPage()),
-    ),
   );
 
   /// OLED 纯黑：画布纯黑省电，卡片 / 弹层保持近黑，靠描边撑住层次。
