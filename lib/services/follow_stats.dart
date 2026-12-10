@@ -444,12 +444,16 @@ WatchStatsSummary summarizeForDashboard({
   const videoKinds = {'film', 'video', 'drama'};
   final videoDaySeconds = <String, double>{};
   var total = 0.0;
+  // 每身份累计有效秒数（供完播「有效观看比 ≥95%」那条判据用；
+  // 与总时长同一口径：墓碑内身份不计）。
+  final effectiveById = <String, double>{};
   for (final dayEntry in daySeconds.entries) {
     var dayTotal = 0.0;
     for (final idEntry in dayEntry.value.entries) {
       final id = idEntry.key;
       if (tombstones?.contains(id, at) ?? false) continue;
       if (videoKinds.contains(kindById[id])) dayTotal += idEntry.value;
+      effectiveById[id] = (effectiveById[id] ?? 0) + idEntry.value;
     }
     if (dayTotal > 0) {
       videoDaySeconds[dayEntry.key] = dayTotal;
@@ -467,7 +471,11 @@ WatchStatsSummary summarizeForDashboard({
     if (!videoKinds.contains(kind)) continue;
     final position = (entry['position'] as num?)?.toDouble() ?? 0;
     final duration = (entry['duration'] as num?)?.toDouble() ?? 0;
-    if (isCompleted(positionSeconds: position, durationSeconds: duration)) {
+    if (isCompleted(
+      positionSeconds: position,
+      durationSeconds: duration,
+      effectiveSeconds: effectiveById[id] ?? 0,
+    )) {
       completed.add(id);
     }
   }

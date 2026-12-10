@@ -9,6 +9,8 @@ import 'package:fqapp/pages/fav_dashboard_page.dart';
 import 'package:fqapp/services/actress_fav_store.dart';
 import 'package:fqapp/services/fav_dashboard.dart';
 import 'package:fqapp/services/film_strip_preview_preferences.dart';
+import 'package:fqapp/services/follow_stats.dart'
+    show summarizeForDashboard;
 
 MediaItem _item(
   String id,
@@ -271,7 +273,9 @@ void main() {
         ),
       );
       expect(dash.watchedTitles, 3);
-      expect(dash.completedTitles, 2);
+      // a 位置 95%、c 剩 5 秒完播；b 位置只有 10%，但实测看了
+      // 2700 秒 ≥ 1000 秒片长的 95%，按统一口径（B-B3）也算完播。
+      expect(dash.completedTitles, 3);
       expect(dash.totalSeconds, 3600 + 600 + 1800 + 900);
       expect(dash.thisWeekSeconds, 3600 + 600 + 1800);
       expect(dash.lastWeekSeconds, 900);
@@ -333,6 +337,67 @@ void main() {
       expect(overridden.totalSeconds, 12345);
       expect(overridden.completedTitles, 1);
       expect(overridden.last7Days.last.seconds, 600);
+    });
+
+    test('完播判定统一：有效观看比 ≥95% 也算完播（B-B3，与 follow_stats 同口径）', () {
+      // 位置只有一半，但实测有效秒数 ≥ 片长 95%。
+      expect(
+        isCompletedHistory(
+          hist('x', position: 500, duration: 1000),
+          effectiveSeconds: 960,
+        ),
+        isTrue,
+      );
+      expect(
+        isCompletedHistory(
+          hist('x', position: 500, duration: 1000),
+          effectiveSeconds: 900,
+        ),
+        isFalse,
+      );
+      // 聚合层：readTime 日桶求和即有效秒数。
+      final dash = aggregateWatchDashboard(
+        WatchDashboardInput(
+          history: [hist('y', position: 500, duration: 1000, time: 1)],
+          readTime: {'y': {'2026-12-9': 960}},
+          readTimeKinds: {'y': 'video'},
+          now: now,
+        ),
+      );
+      expect(dash.completedTitles, 1);
+      final dash2 = aggregateWatchDashboard(
+        WatchDashboardInput(
+          history: [hist('y', position: 500, duration: 1000, time: 1)],
+          readTime: {'y': {'2026-12-9': 900}},
+          readTimeKinds: {'y': 'video'},
+          now: now,
+        ),
+      );
+      expect(dash2.completedTitles, 0);
+    });
+
+    test('applyWatchStatsSummary：总时长/日桶/完播集经 override 喂进大屏（B-B2）', () {
+      final input = WatchDashboardInput(
+        history: [hist('a', position: 10, duration: 100)],
+        readTime: const {},
+        now: now,
+      );
+      final summary = summarizeForDashboard(
+        history: [
+          {'contentId': 'a', 'kind': 'film', 'position': 10, 'duration': 100},
+        ],
+        daySeconds: {'2026-12-9': {'a': 960}},
+        kindById: {'a': 'film'},
+        now: now,
+      );
+      expect(summary.totalSeconds, 960);
+      expect(summary.completedIds, {'a'});
+      final dash = aggregateWatchDashboard(
+        applyWatchStatsSummary(input, summary),
+      );
+      expect(dash.totalSeconds, 960);
+      expect(dash.completedTitles, 1);
+      expect(dash.last7Days.last.seconds, 960);
     });
 
     test('时长文案', () {

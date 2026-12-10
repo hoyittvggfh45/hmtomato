@@ -654,4 +654,29 @@ void main() {
       expect(history.length, 99);
     },
   );
+
+  test('删历史同步清 readTime：已删视频的秒数不再进总时长（B-B3）', () async {
+    final history = await Hive.openBox('history');
+    await history.putAll({
+      'v1': {'id': 'v1', 'contentId': 'v1', 'kind': 'video', 'time': 2},
+      'v2': {'id': 'v2', 'contentId': 'v2', 'kind': 'video', 'time': 1},
+    });
+    final readTime = await Hive.openBox('read_time');
+    await readTime.putAll({
+      'v1': {'2026-12-9': 3600.0},
+      'v2': {'2026-12-9': 60.0},
+    });
+    await store.init();
+    expect(await store.removeHistoryEntry('v1', 'video'), isTrue);
+    expect(store.historySnapshot().map((e) => e['id']), ['v2']);
+    expect(store.readTimeSnapshot(), {
+      'v2': {'2026-12-9': 60.0},
+    });
+    // 批量删：剩余的也一并清掉。
+    expect(
+      await store.removeHistoryEntries([(contentId: 'v2', kind: 'video')]),
+      1,
+    );
+    expect(store.readTimeSnapshot(), isEmpty);
+  });
 }

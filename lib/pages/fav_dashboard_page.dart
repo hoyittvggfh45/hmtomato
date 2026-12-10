@@ -18,9 +18,12 @@ import '../services/book_open_preferences.dart';
 import '../services/drama_site_play.dart';
 import '../services/fav_dashboard.dart';
 import '../services/film_strip_preview_preferences.dart';
+import '../services/follow_stats.dart' show summarizeForDashboard;
+import '../services/follow_store.dart';
 import '../services/library_store.dart';
 import '../services/poster_cache.dart';
 import '../services/shelf_store.dart';
+import '../services/watch_stats_store.dart';
 import '../widgets/cover_preview.dart';
 import '../widgets/film_strip/film_strip_preview.dart' show FilmStripSource;
 import '../widgets/series_detail/moyi_detail_theme.dart';
@@ -91,6 +94,22 @@ class _FavDashboardPageState extends State<FavDashboardPage>
     if (widget.refreshActressSnapshots && widget.actressFavsLoader == null) {
       unawaited(_refreshActressSnapshots());
     }
+    // 大屏打开时把女优收藏并进追番关注（B-B1）：已有关注的跳过，
+    // 只补此前收藏时还没合并进去的旧记录；失败不挡页面打开。
+    if (widget.actressFavsLoader == null) {
+      unawaited(_mergeActressFollows());
+    }
+  }
+
+  Future<void> _mergeActressFollows() async {
+    try {
+      final favs = ActressFavStore.instance.records();
+      if (favs.isEmpty) return;
+      await FollowStore.instance.init();
+      await FollowStore.instance.mergeExternalFollows(
+        [for (final fav in favs) fav.toJson()],
+      );
+    } catch (_) {}
   }
 
   @override
@@ -114,6 +133,7 @@ class _FavDashboardPageState extends State<FavDashboardPage>
       widget.actressFavsLoader?.call() ?? ActressFavStore.instance.records();
 
   WatchDashboard _watch() {
+    final now = DateTime.now();
     final source =
         widget.watchSource ??
         ExistingHistoryWatchStatsSource(
@@ -128,7 +148,36 @@ class _FavDashboardPageState extends State<FavDashboardPage>
               : const {},
           favoritesOf: _entries,
         );
-    return aggregateWatchDashboard(source.snapshot(DateTime.now()));
+    final input = source.snapshot(now);
+    // 统计聚合喂进大屏（B-B2）：历史 + readTime 日桶 + 墓碑算出总时长/
+    // 日桶/完播集，经 override 字段注入；测试注入的 watchSource 原样
+    // 走，不覆盖。聚合失败时退回输入本身的 readTime 口径。
+    if (widget.watchSource != null || !LibraryStore.instance.isInitialized) {
+      return aggregateWatchDashboard(input);
+    }
+    try {
+      final history = LibraryStore.instance.historySnapshot();
+      final kindById = LibraryStore.instance.readTimeKindSnapshot();
+      for (final entry in history) {
+        final id =
+            (entry['contentId'] ?? entry['id'])?.toString() ?? '';
+        if (id.isEmpty) continue;
+        kindById.putIfAbsent(
+          id,
+          () => entry['kind']?.toString() ?? '',
+        );
+      }
+      final summary = summarizeForDashboard(
+        history: history,
+        daySeconds: LibraryStore.instance.readTimeSnapshot(),
+        kindById: kindById,
+        tombstones: WatchStatsStore.instance.tombstones(),
+        now: now,
+      );
+      return aggregateWatchDashboard(applyWatchStatsSummary(input, summary));
+    } catch (_) {
+      return aggregateWatchDashboard(input);
+    }
   }
 
   /// 用女优库现数刷新收藏快照：作品数/头像/localId 取人物行，

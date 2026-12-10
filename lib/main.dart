@@ -84,6 +84,7 @@ import 'services/playlet_share.dart';
 import 'services/poster_cache.dart';
 import 'services/actress_fav_store.dart';
 import 'services/shelf_store.dart';
+import 'services/follow_checker.dart';
 import 'services/follow_store.dart';
 import 'services/watch_stats_store.dart';
 import 'services/swipe_guide_store.dart';
@@ -267,6 +268,9 @@ Future<void> _initializeLocalData() async {
     optional(() async {
       await FollowStore.instance.init();
       await WatchStatsStore.instance.init();
+      // 追番查新器接站源（B-B4）：女优类关注走 JavDB 网页搜索，
+      // 其余类暂无绑定站源走降级（不更新基线、不误报）。
+      FollowStore.instance.checker ??= buildSiteFollowChecker();
     }),
     // 「上滑查看更多视频」的一次性标记同样是可选数据：读不到就当没弹过，
     // 弹一次的语义退化成「本次启动弹一次」也不能拖住启动。
