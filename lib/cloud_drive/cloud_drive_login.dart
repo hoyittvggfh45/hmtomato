@@ -4,9 +4,10 @@
 ///
 /// 包含：扫码登录弹窗、移动云盘短信登录弹窗、滑块验证内嵌页，
 /// 115 五种登录弹窗（账号密码 / 手机号验证码 / 开放平台 OAuth /
-/// 电视端登录码，扫码仍走 [CloudQrLoginDialog]），
-/// 以及三个共享动作——[startCloudDriveLogin]（按 provider 能力
-/// 分发：移动云盘走短信、其余走扫码）、[startCloudDriveManualLogin]
+/// 电视端登录码，扫码仍走 [CloudQrLoginDialog]）、光鸭 OAuth 授权
+/// 登录弹窗，以及三个共享动作——[startCloudDriveLogin]（按 provider
+/// 能力分发：移动云盘走短信、光鸭云盘走 OAuth、其余走扫码）、
+/// [startCloudDriveManualLogin]
 /// （手动粘贴凭证）、[refreshCloudDriveCredentials]（移动云盘刷新）。
 /// 115 另有四个专用入口：[startPan115PasswordLogin]、
 /// [startPan115SmsLogin]、[startPan115OpenLogin]、
@@ -33,8 +34,8 @@ import 'cloud_providers.dart';
 import 'qr_code_widget.dart';
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
-/// 对某一家网盘发起登录：移动云盘走短信登录，其余走扫码登录。
-/// 成功落盘并刷新站表后返回 true。
+/// 对某一家网盘发起登录：移动云盘走短信、光鸭云盘走 OAuth 授权、
+/// 其余走扫码登录。成功落盘并刷新站表后返回 true。
 Future<bool> startCloudDriveLogin(
   BuildContext context, {
   required CloudDriveProvider provider,
@@ -49,6 +50,13 @@ Future<bool> startCloudDriveLogin(
       barrierDismissible: false,
       builder: (context) =>
           CloudSmsLoginDialog(provider: provider, client: client),
+    );
+  } else if (provider is GuangyaProvider) {
+    credentials = await showDialog<CloudCredentials>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) =>
+          GuangyaOAuthLoginDialog(provider: provider, client: client),
     );
   } else {
     QrLoginSession session;
@@ -75,6 +83,351 @@ Future<bool> startCloudDriveLogin(
   return true;
 }
 
+/// 光鸭 OAuth 授权登录弹窗（Web OAuth 2.0 + PKCE，文档第 5 章）。
+///
+/// 申请口径：用户先在光鸭开放平台（app.guangyapan.com/pan/docs/open-api）
+/// 申请开发者应用，拿到 Client ID 并登记 redirect_uri，再到这里填入；
+/// 壳内不内置 Client ID、不编造默认值，空着点授权会直接提示先填。
+/// 流程：填 Client ID + redirect_uri →「打开授权页」在内嵌 WebView 里
+/// 打开 www.guangyapan.com/oauth/，用户登录并确认授权后，WebView 拦截
+/// 跳回 redirect_uri 的请求、校验 state、取 code 换 Token；换到 Token
+/// 后再调一次 get_user_info 拿昵称当凭证 label。code_verifier 只存在
+/// 弹窗这次流程的内存里，换成功后立即丢弃（文档 5.1/5.3 要求）。
+/// 兜底两条：① 授权页在外部浏览器完成时，从浏览器地址栏复制 code 粘贴
+/// 到「授权码」栏再点换取（粘贴的 code 不校验 state，地址栏里的 state
+/// 可自行核对）；② 已有 refresh_token 时直接粘贴登录（先刷新再验活）。
+/// Device Code 路不走：取码要接入方应用服务器用 sign_secret 签名，
+/// App 内没有服务器、没有密钥，弹窗里如实写明、不提供假入口。
+class GuangyaOAuthLoginDialog extends StatefulWidget {
+  const GuangyaOAuthLoginDialog({
+    super.key,
+    required this.provider,
+    required this.client,
+  });
+
+  final GuangyaProvider provider;
+  final http.Client client;
+
+  @override
+  State<GuangyaOAuthLoginDialog> createState() =>
+      GuangyaOAuthLoginDialogState();
+}
+
+class GuangyaOAuthLoginDialogState extends State<GuangyaOAuthLoginDialog> {
+  final _clientIdController = TextEditingController();
+  final _redirectUriController = TextEditingController();
+  final _codeController = TextEditingController();
+  final _refreshTokenController = TextEditingController();
+  String _status =
+      '先在光鸭开放平台申请开发者应用（app.guangyapan.com/pan/docs/open-api），拿到 Client ID 并登记回调地址，再到这里登录。sign_secret 只放你自己的服务器，绝不要填进 App。';
+  String _codeVerifier = '';
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _clientIdController.dispose();
+    _redirectUriController.dispose();
+    _codeController.dispose();
+    _refreshTokenController.dispose();
+    super.dispose();
+  }
+
+  String get _clientId => _clientIdController.text.trim();
+  String get _redirectUri => _redirectUriController.text.trim();
+
+  /// 换到 Token 后补一次账号信息拿昵称当凭证 label；昵称拿不到
+  /// 也不挡登录（label 为空时登入中心只显示“已登录”）。
+  Future<CloudCredentials> _withLabel(CloudCredentials credentials) async {
+    try {
+      final info = await widget.provider.accountInfo(
+        widget.client,
+        credentials,
+      );
+      if (info.nickname.isEmpty) return credentials;
+      return CloudCredentials(
+        fields: credentials.fields,
+        savedAtMs: credentials.savedAtMs,
+        label: info.nickname,
+      );
+    } catch (_) {
+      return credentials;
+    }
+  }
+
+  Future<void> _exchangeCode(String code) async {
+    if (_clientId.isEmpty || _redirectUri.isEmpty) {
+      setState(() => _status = '请先填 Client ID 和回调地址（须与平台登记一致）');
+      return;
+    }
+    if (_codeVerifier.isEmpty) {
+      setState(() => _status = '本次授权的 PKCE 校验串已失效，请重新点“打开授权页”');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _status = '正在换取令牌…';
+    });
+    try {
+      final credentials = await widget.provider.exchangeCode(
+        widget.client,
+        clientId: _clientId,
+        code: code.trim(),
+        codeVerifier: _codeVerifier,
+        redirectUri: _redirectUri,
+      );
+      // 换成功立即丢弃 code_verifier（文档 5.3 要求）。
+      _codeVerifier = '';
+      if (!mounted) return;
+      Navigator.of(context).pop(await _withLabel(credentials));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _status = cloudDriveErrorMessage(e, '换取令牌失败，请检查网络后重试');
+      });
+    }
+  }
+
+  Future<void> _openAuthPage() async {
+    if (_clientId.isEmpty || _redirectUri.isEmpty) {
+      setState(() => _status = '请先填 Client ID 和回调地址（须与平台登记一致）');
+      return;
+    }
+    final verifier = guangyaPkceVerifier();
+    final state = guangyaPkceVerifier();
+    final url = guangyaAuthorizeUrl(
+      clientId: _clientId,
+      codeChallenge: guangyaCodeChallenge(verifier),
+      redirectUri: _redirectUri,
+      state: state,
+    );
+    _codeVerifier = verifier;
+    if (!mounted) return;
+    final code = await Navigator.of(context).push<String>(
+      MaterialPageRoute<String>(
+        builder: (_) => GuangyaAuthWebViewPage(
+          url: url.toString(),
+          redirectUri: _redirectUri,
+          expectedState: state,
+        ),
+      ),
+    );
+    if (code == null || code.isEmpty || !mounted) return;
+    await _exchangeCode(code);
+  }
+
+  Future<void> _loginWithRefreshToken() async {
+    final refreshToken = _refreshTokenController.text.trim();
+    if (_clientId.isEmpty) {
+      setState(() => _status = '粘贴 refresh_token 登录也要先填 Client ID');
+      return;
+    }
+    if (refreshToken.isEmpty) {
+      setState(() => _status = '请先粘贴 refresh_token');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _status = '正在刷新并验证令牌…';
+    });
+    try {
+      final credentials = await widget.provider.credentialsFromRefreshToken(
+        widget.client,
+        clientId: _clientId,
+        refreshToken: refreshToken,
+        redirectUri: _redirectUri,
+      );
+      if (credentials == null) {
+        throw CloudDriveException('refresh_token 无效或已过期，换取凭证失败');
+      }
+      if (!mounted) return;
+      Navigator.of(context).pop(await _withLabel(credentials));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _status = cloudDriveErrorMessage(e, '登录失败，请检查网络后重试');
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return XpAlertDialog(
+      title: const Text('登录光鸭云盘（OAuth 授权）'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(_status),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _clientIdController,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                labelText: 'Client ID（开发者应用 ID）',
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _redirectUriController,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                labelText: '回调地址 redirect_uri（须与平台登记一致）',
+              ),
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: _busy ? null : _openAuthPage,
+                child: const Text('打开授权页'),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _codeController,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                labelText: '授权码 code（外部浏览器完成授权后粘贴）',
+              ),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                onPressed: _busy
+                    ? null
+                    : () => _exchangeCode(_codeController.text),
+                child: const Text('用授权码换取令牌'),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _refreshTokenController,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                labelText: 'refresh_token（已有令牌时粘贴登录）',
+              ),
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                onPressed: _busy ? null : _loginWithRefreshToken,
+                child: const Text('用 refresh_token 登录'),
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              '说明：Device 设备码授权要你自己的服务器用 sign_secret 签名才能取码，App 里没有这一步，本版不走该路；写能力（建夹/移动）需平台为应用开通，未开通会如实报错。',
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+      ],
+    );
+  }
+}
+
+/// 光鸭 OAuth 授权内嵌页：打开授权页，用户在页内登录并确认授权；
+/// 平台回调 redirect_uri 时拦截该次导航、校验 state、取 code 返回。
+/// 拦截不到（redirect_uri 不可达）时用户也可以自己从地址栏复制
+/// code 回弹窗粘贴，不卡死。
+class GuangyaAuthWebViewPage extends StatefulWidget {
+  const GuangyaAuthWebViewPage({
+    super.key,
+    required this.url,
+    required this.redirectUri,
+    required this.expectedState,
+  });
+
+  final String url;
+  final String redirectUri;
+  final String expectedState;
+
+  @override
+  State<GuangyaAuthWebViewPage> createState() => GuangyaAuthWebViewPageState();
+}
+
+class GuangyaAuthWebViewPageState extends State<GuangyaAuthWebViewPage> {
+  late final WebViewController _controller;
+  String _status = '请在页内登录光鸭账号并确认授权。';
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onNavigationRequest: (request) {
+            if (request.url.startsWith(widget.redirectUri)) {
+              try {
+                final code = guangyaParseCallbackQuery(
+                  Uri.parse(request.url).queryParameters,
+                  widget.expectedState,
+                );
+                Navigator.of(context).pop(code);
+              } on CloudDriveException catch (e) {
+                setState(() => _status = e.message);
+              }
+              return NavigationDecision.prevent;
+            }
+            return NavigationDecision.navigate;
+          },
+          onWebResourceError: (error) {
+            // 回调地址本身可能不可达（登记的是占位地址时）：只要
+            // 导航请求已拦截到 code 就走通了；这里只提示，不自动关页。
+            if (mounted) {
+              setState(
+                () => _status =
+                    '页面加载失败（${error.errorCode}）：若已完成授权，请从浏览器地址栏复制 code 回弹窗粘贴。',
+              );
+            }
+          },
+        ),
+      );
+    unawaited(_controller.loadRequest(Uri.parse(widget.url)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('光鸭授权')),
+      body: Column(
+        children: [
+          Expanded(child: WebViewWidget(controller: _controller)),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(_status),
+                  const SizedBox(height: 8),
+                  OutlinedButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('取消授权'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// 手动粘贴凭证登录（扫码之外的兜底）：阿里粘 refresh_token
 /// 换凭证，其余粘整串 Cookie。成功返回 true；失败经 [onError]
 /// 报原因，空输入/取消返回 false 不报错。
@@ -85,6 +438,13 @@ Future<bool> startCloudDriveManualLogin(
   required CloudCredentialStore store,
   void Function(String message)? onError,
 }) async {
+  // 光鸭手动入口不在这里：refresh_token 必须配 Client ID 才能换
+  // Token，单字段粘贴框装不下，OAuth 弹窗里已有带 Client ID 的
+  // 粘贴入口；这里如实指路，不静默存一条换不出来的凭证。
+  if (provider is GuangyaProvider) {
+    onError?.call('光鸭请用 OAuth 授权登录页里的“用 refresh_token 登录”（需填 Client ID）');
+    return false;
+  }
   final controller = TextEditingController();
   final isAliyun = provider.id == 'aliyun';
   final pasted = await showDialog<String>(
@@ -1678,7 +2038,7 @@ class CloudCaptchaWebViewPageState extends State<CloudCaptchaWebViewPage> {
   }
 }
 
-/// 登入中心的网盘账号区：五家各一行（显示名 + 状态 + 登录/退出钮）。
+/// 登入中心的网盘账号区：六家各一行（显示名 + 状态 + 登录/退出钮）。
 ///
 /// 状态现读凭证存储：未登录 / 已登录（凭证带 label 昵称时显示
 /// 昵称）。登录走 [startCloudDriveLogin] 共享入口，退出走
@@ -1697,7 +2057,7 @@ class CloudDriveAccountSection extends StatefulWidget {
   /// 注入凭证存储（单测用）；为空时走 [CloudDriveFactory] 单例。
   final CloudCredentialStore? store;
 
-  /// 注入网盘列表（单测用）；为空时用五家真实 provider。
+  /// 注入网盘列表（单测用）；为空时用六家真实 provider。
   final List<CloudDriveProvider>? providers;
 
   final TextStyle? titleStyle;

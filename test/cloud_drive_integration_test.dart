@@ -163,10 +163,7 @@ void main() {
         providerId: 'pan115',
         gateway: _FakeGateway(),
       );
-      expect(
-        () => client.detail('folder:folderA'),
-        throwsA(isA<StateError>()),
-      );
+      expect(() => client.detail('folder:folderA'), throwsA(isA<StateError>()));
     });
 
     test('playSource：PlaybackPlan 映射 url+headers；图片 pics:// 原样透传', () async {
@@ -177,14 +174,22 @@ void main() {
       );
       await client.catalog('all', 1);
       final source = await client.playSource(
-        const DramaSiteEpisode(videoId: 'file1', title: 'movie.mp4', seriesId: 'pan115:file1'),
+        const DramaSiteEpisode(
+          videoId: 'file1',
+          title: 'movie.mp4',
+          seriesId: 'pan115:file1',
+        ),
       );
       expect(source.url, 'https://cdn.example/movie.mp4');
       expect(source.headers, {'User-Agent': 'ua'});
       expect(gateway.lastResolveDrama?.id, 'pan115:file1');
 
       final pics = await client.playSource(
-        const DramaSiteEpisode(videoId: 'img1', title: 'a.jpg', seriesId: 'pan115:img1'),
+        const DramaSiteEpisode(
+          videoId: 'img1',
+          title: 'a.jpg',
+          seriesId: 'pan115:img1',
+        ),
       );
       expect(pics.url, startsWith('pics://'));
     });
@@ -203,7 +208,8 @@ void main() {
       expect(categories.single.name, '电影');
     });
 
-    test('rooted：catalog 的 ''/all 归一到根文件夹，其余 categoryId 归一逻辑不变', () async {
+    test('rooted：catalog 的 '
+        '/all 归一到根文件夹，其余 categoryId 归一逻辑不变', () async {
       final gateway = _FakeGateway();
       final client = CloudDriveContentClient(
         providerId: 'pan115',
@@ -257,7 +263,11 @@ void main() {
       expect(
         isCloudFolderDrillDown(
           'cloud:pan115',
-          const DramaSiteItem(id: 'pan115:file1', title: 'movie.mp4', cover: ''),
+          const DramaSiteItem(
+            id: 'pan115:file1',
+            title: 'movie.mp4',
+            cover: '',
+          ),
         ),
         isFalse,
       );
@@ -303,15 +313,11 @@ void main() {
       expect(entries.single.extra['contentType'], 'video');
 
       await CloudDriveStations.refresh(store);
-      expect(
-        SourceRegistry.instance.cloudDriveEntries.map((e) => e.id),
-        ['cloud:pan115'],
-      );
+      expect(SourceRegistry.instance.cloudDriveEntries.map((e) => e.id), [
+        'cloud:pan115',
+      ]);
       // customById 也认内存网盘站（网格卡片种类/详情站名走这个口）。
-      expect(
-        SourceRegistry.instance.customById('cloud:pan115')?.name,
-        '115网盘',
-      );
+      expect(SourceRegistry.instance.customById('cloud:pan115')?.name, '115网盘');
 
       await store.clear('pan115');
       await CloudDriveStations.refresh(store);
@@ -332,10 +338,7 @@ void main() {
       );
       final unified = unifiedVideoZoneSites(entries);
       expect(unified.map((e) => e.id), contains('cloud:pan115'));
-      expect(
-        unified.singleWhere((e) => e.id == 'cloud:pan115').name,
-        '115网盘',
-      );
+      expect(unified.singleWhere((e) => e.id == 'cloud:pan115').name, '115网盘');
       // 汇合点：登记表为空时并入内存网盘站。
       await CloudDriveStations.refresh(store);
       expect(
@@ -360,10 +363,11 @@ void main() {
       final notifier = container.read(provider.notifier);
       final panIndex = notifier.panTabIndex;
       expect(panIndex, homeCategories.length - 1);
-      expect(
-        notifier.identityOf(panIndex),
-        (name: '网盘', kind: 'pan', tabType: null),
-      );
+      expect(notifier.identityOf(panIndex), (
+        name: '网盘',
+        kind: 'pan',
+        tabType: null,
+      ));
       // 既有下标不移位：短剧仍是短剧。
       expect(notifier.identityOf(2).name, '短剧');
 
@@ -382,10 +386,11 @@ void main() {
         () => HomeNotifier(
           usesLocalTabs: true,
           panTabEnabled: true,
-          homepageLoader: ({int tabType = 0, int offset = 0, String? sessionId}) async {
-            loaderCalls++;
-            throw StateError('网盘档不该拉书城流');
-          },
+          homepageLoader:
+              ({int tabType = 0, int offset = 0, String? sessionId}) async {
+                loaderCalls++;
+                throw StateError('网盘档不该拉书城流');
+              },
         ),
       );
       final container = ProviderContainer();
@@ -430,7 +435,7 @@ void main() {
   });
 
   group('登入中心网盘区', () {
-    testWidgets('五家行渲染：未登录态显示名 + 未登录 + 登录钮', (tester) async {
+    testWidgets('六家行渲染：未登录态显示名 + 未登录 + 登录钮', (tester) async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
       final store = CloudCredentialStore(prefs);
@@ -444,11 +449,11 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      for (final name in ['115网盘', '夸克网盘', '阿里云盘', '百度网盘', '移动云盘']) {
+      for (final name in ['115网盘', '夸克网盘', '阿里云盘', '百度网盘', '移动云盘', '光鸭云盘']) {
         expect(find.text(name), findsOneWidget);
       }
-      expect(find.text('未登录'), findsNWidgets(5));
-      expect(find.widgetWithText(FilledButton, '登录'), findsNWidgets(5));
+      expect(find.text('未登录'), findsNWidgets(6));
+      expect(find.widgetWithText(FilledButton, '登录'), findsNWidgets(6));
     });
 
     testWidgets('已登录行显示昵称与退出钮', (tester) async {
@@ -475,7 +480,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已登录 · 夸克昵称'), findsOneWidget);
       expect(find.widgetWithText(OutlinedButton, '退出'), findsOneWidget);
-      expect(find.text('未登录'), findsNWidgets(4));
+      expect(find.text('未登录'), findsNWidgets(5));
     });
   });
 }

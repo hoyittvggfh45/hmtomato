@@ -1,4 +1,4 @@
-/// 网盘页（修仙版）：五家网盘登录 + 凭证管理。
+/// 网盘页（修仙版）：六家网盘登录 + 凭证管理。
 /// 115 登录后另有账号信息位（昵称/ID/会员/容量，接口真返回才显示）
 /// 与上传入口（选本地文件流式上传到根目录，进度弹窗如实反馈）。
 ///
@@ -44,6 +44,7 @@ const _verifyNotes = <String, String>{
   'aliyun': '扫码接口已实测；文件浏览与播放需真账号验证',
   'baidu': '扫码接口已实测；文件浏览与播放需真账号验证',
   'yun139': '短信登录；文件浏览与播放需真账号验证',
+  'guangya': 'OAuth 授权登录（需自备开发者应用 Client ID）；文件浏览与播放需真账号验证',
 };
 
 /// 115 上传的选文件结果：本地路径 + 显示名（路径拿不到时为空串）。
@@ -56,7 +57,7 @@ class CloudDriveScreen extends StatelessWidget {
   /// 注入设置（单测用）；为空时主体自己按 [CloudDriveSettings.load] 取。
   final CloudDriveSettings? settings;
 
-  /// 注入网盘列表（单测用）；为空时用五家真实 provider。
+  /// 注入网盘列表（单测用）；为空时用六家真实 provider。
   final List<CloudDriveProvider>? providers;
 
   @override
@@ -85,7 +86,7 @@ class CloudDriveBody extends StatefulWidget {
   /// 注入设置（单测用）；为空时按 [CloudDriveSettings.load] 取单例。
   final CloudDriveSettings? settings;
 
-  /// 注入网盘列表（单测用假 provider；不传则用五家真实 provider）。
+  /// 注入网盘列表（单测用假 provider；不传则用六家真实 provider）。
   final List<CloudDriveProvider>? providers;
 
   /// 注入 115 上传的选文件动作（单测/预览用；不传走系统文件选择器）。
@@ -110,6 +111,12 @@ class _CloudDriveBodyState extends State<CloudDriveBody>
   Pan115SpaceInfo? _pan115Space;
   String? _pan115InfoError;
   bool _pan115InfoLoading = false;
+
+  /// 光鸭账号信息位的状态（与 115 位同款口径：拉不到就显示原因，
+  /// 不编数据）。
+  GuangyaAccountInfo? _guangyaAccount;
+  String? _guangyaInfoError;
+  bool _guangyaInfoLoading = false;
 
   @override
   void initState() {
@@ -163,6 +170,7 @@ class _CloudDriveBodyState extends State<CloudDriveBody>
     if (_loggedIn.contains('pan115')) {
       unawaited(_checkClipboardAutoOffline());
     }
+    unawaited(_loadGuangyaInfo());
   }
 
   Future<void> _refreshStations() async {
@@ -176,6 +184,47 @@ class _CloudDriveBodyState extends State<CloudDriveBody>
           .toSet();
     });
     unawaited(_loadPan115Info());
+    unawaited(_loadGuangyaInfo());
+  }
+
+  /// 拉光鸭账号信息（账号信息位用）：未登录就清空；失败原因如实
+  /// 落字，不编数据。
+  Future<void> _loadGuangyaInfo() async {
+    final store = _credentialStore;
+    if (store == null || _guangyaInfoLoading) return;
+    GuangyaProvider? guangya;
+    for (final provider in _providers) {
+      if (provider is GuangyaProvider) {
+        guangya = provider;
+        break;
+      }
+    }
+    if (guangya == null) return;
+    if (!_loggedIn.contains(guangya.id)) {
+      if (_guangyaAccount != null || _guangyaInfoError != null) {
+        setState(() {
+          _guangyaAccount = null;
+          _guangyaInfoError = null;
+        });
+      }
+      return;
+    }
+    final credentials = store.load(guangya.id);
+    if (credentials == null) return;
+    setState(() => _guangyaInfoLoading = true);
+    GuangyaAccountInfo? account;
+    String? error;
+    try {
+      account = await guangya.accountInfo(_client, credentials);
+    } catch (e) {
+      error = cloudDriveErrorMessage(e, '账号信息获取失败，请检查网络后重试');
+    }
+    if (!mounted) return;
+    setState(() {
+      _guangyaInfoLoading = false;
+      if (account != null) _guangyaAccount = account;
+      _guangyaInfoError = account == null ? error : null;
+    });
   }
 
   /// 拉 115 账号/容量信息（账号信息位用）：未登录就清空；账号与
@@ -471,6 +520,10 @@ class _CloudDriveBodyState extends State<CloudDriveBody>
               const SizedBox(height: 8),
               _pan115InfoBlock(),
             ],
+            if (provider is GuangyaProvider && loggedIn) ...[
+              const SizedBox(height: 8),
+              _guangyaInfoBlock(),
+            ],
             const SizedBox(height: 12),
             Wrap(
               spacing: 8,
@@ -480,7 +533,12 @@ class _CloudDriveBodyState extends State<CloudDriveBody>
                     onPressed: () => _startLogin(provider),
                     child: const Text('短信登录'),
                   ),
-                if (!loggedIn && !yun139)
+                if (!loggedIn && provider is GuangyaProvider)
+                  FilledButton(
+                    onPressed: () => _startLogin(provider),
+                    child: const Text('OAuth 授权登录'),
+                  ),
+                if (!loggedIn && !yun139 && provider is! GuangyaProvider)
                   FilledButton(
                     onPressed: () => _startLogin(provider),
                     child: const Text('扫码登录'),
@@ -563,7 +621,7 @@ class _CloudDriveBodyState extends State<CloudDriveBody>
                     child: const Text('登录码登录'),
                   ),
                 ],
-                if (!loggedIn && !yun139)
+                if (!loggedIn && !yun139 && provider is! GuangyaProvider)
                   OutlinedButton(
                     onPressed: () => _manualLogin(provider),
                     child: const Text('手动粘贴凭证'),
@@ -698,6 +756,53 @@ class _CloudDriveBodyState extends State<CloudDriveBody>
                     '（剩余 ${_formatBytes(space.remainBytes)}）',
         ),
         if (_pan115InfoLoading) const Text('正在刷新账号信息…'),
+      ],
+    );
+  }
+
+  Widget _guangyaInfoBlock() {
+    final account = _guangyaAccount;
+    if (account == null) {
+      if (_guangyaInfoError != null) {
+        return Row(
+          children: [
+            Expanded(child: Text('账号信息获取失败：$_guangyaInfoError')),
+            TextButton(
+              onPressed: () => unawaited(_loadGuangyaInfo()),
+              child: const Text('重试'),
+            ),
+          ],
+        );
+      }
+      return const Text('正在读取账号信息…');
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            if (account.avatarUrl.isNotEmpty) ...[
+              CircleAvatar(
+                radius: 14,
+                backgroundImage: NetworkImage(account.avatarUrl),
+                onBackgroundImageError: (_, _) {},
+              ),
+              const SizedBox(width: 8),
+            ],
+            Expanded(
+              child: Text(
+                '昵称：${account.nickname.isEmpty ? '未返回' : account.nickname}',
+              ),
+            ),
+          ],
+        ),
+        Text('账号 ID：${account.userId.isEmpty ? '未返回' : account.userId}'),
+        Text('会员：${account.isVip ? 'VIP' : '非 VIP'}'),
+        Text(
+          '容量：已用 ${_formatBytes(account.usedBytes)} / '
+          '共 ${_formatBytes(account.totalBytes)}',
+        ),
+        if (_guangyaInfoLoading) const Text('正在刷新账号信息…'),
       ],
     );
   }
