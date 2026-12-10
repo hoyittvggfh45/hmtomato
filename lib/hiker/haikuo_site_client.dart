@@ -14,6 +14,7 @@ import 'haikuo_js_prelude.dart';
 import 'haikuo_program.dart';
 import 'haikuo_store.dart';
 import 'haikuo_text_clean.dart';
+import 'haikuo_ticket.dart';
 import 'hghubx_site_client.dart';
 
 export 'haikuo_entities.dart' show decodeHaikuoEntities;
@@ -1048,6 +1049,13 @@ class HaikuoVarsStore {
   Map<String, dynamic> _cache = {};
   bool _loaded = false;
 
+  /// 旧版文件里 myVar 与 var 混写在同一张表里且已持久化：
+  /// 按官方内存语义，myVar 重启即失——无标记的旧文件一次丢弃
+  /// 全部内容（myVar 与 var 本就分不清，官方口径下两者都是进程
+  /// 内变量，丢一次即与官方对齐；此后写文件一律带 `__hk_myvar_split`
+  /// 标记，标记本身不进内存表）。
+  static const String _splitMarker = '__hk_myvar_split';
+
   Future<Map<String, dynamic>> read() async {
     if (_loaded) return Map.of(_cache);
     _loaded = true;
@@ -1057,7 +1065,16 @@ class HaikuoVarsStore {
         if (await f.exists()) {
           final decoded = jsonDecode(await f.readAsString());
           if (decoded is Map) {
-            _cache = {for (final e in decoded.entries) '${e.key}': e.value};
+            final map = {
+              for (final e in decoded.entries) '${e.key}': e.value,
+            };
+            if (map.containsKey(_splitMarker)) {
+              map.remove(_splitMarker);
+              _cache = map;
+            } else {
+              // 无标记 = 旧版持久化文件：内容一次丢弃，不复活。
+              _cache = {};
+            }
           }
         }
       } catch (_) {
@@ -1075,12 +1092,15 @@ class HaikuoVarsStore {
     if (f == null) return;
     try {
       await f.parent.create(recursive: true);
-      await f.writeAsString(jsonEncode(_cache));
+      await f.writeAsString(jsonEncode({..._cache, _splitMarker: 1}));
     } catch (_) {
       // 写不进只丢本次持久化，不拦规则。
     }
   }
 }
+
+/// 进程共享的 myVar 表见 `haikuo_ticket.dart` 的 [haikuoMyVarStore]
+///（官方进程级 `varMap` 的 myVar 一半）。
 
 // ---------------------------------------------------------------------------
 // 客户端
@@ -1097,9 +1117,11 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
     required this.rule,
     HaikuoEvalFn? evalFn,
     HaikuoVarsStore? varsStore,
+    HaikuoMyVarStore? myVarsStore,
     String? cryptoFactorySource,
   }) : _evalFn = evalFn ?? _defaultHaikuoEval,
        _varsStore = varsStore ?? HaikuoVarsStore(),
+       _myVarsStore = myVarsStore ?? haikuoMyVarStore,
        _cryptoFactorySource =
            cryptoFactorySource ?? haikuoCryptoFactorySource();
 
@@ -1107,7 +1129,12 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
   final HaikuoRuleData rule;
   final HaikuoEvalFn _evalFn;
   final HaikuoVarsStore _varsStore;
+  final HaikuoMyVarStore _myVarsStore;
   final String _cryptoFactorySource;
+
+  /// 本规则的 MY_TICKET：进程内按 program 稳定，同名不同体票据不同。
+  String get _ticket =>
+      HaikuoTicketRegistry.instance.ticketForProgram(program.id, rule.title);
 
   /// 详情缓存：同一客户端实例内 detail 只跑一次（详情页的目录与
   /// 简介加载器共用，与 openDramaSiteItem 的缓存口径一致）。
@@ -1135,9 +1162,12 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
     int timeoutMs = 30000,
   }) async {
     final vars = await _varsStore.read();
+    final ticket = _ticket;
     final assembled = buildHaikuoEvalScript(
       cryptoFactorySource: _cryptoFactorySource,
       vars: vars,
+      myVars: _myVarsStore.snapshot(ticket),
+      ticket: ticket,
       myUrl: myUrl,
       page: page,
       cls: cls,
@@ -1158,9 +1188,15 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
       result = await _evalFn(assembled, timeoutMs: timeoutMs);
     } catch (e) {
       debugPrint('海阔规则执行失败（${program.name}）：$e');
+      // 报错行号换算（MY_PRE_LINE 口径）：组装脚本里的行号先换算回
+      // 用户规则行号，再进下面的中文口径。
+      final adjusted = haikuoAdjustErrorLine(
+        '$e',
+        _preLineOf(assembled),
+      );
       // 云盾是站点侧的限制，不是壳缺能力、也不是规则写错：原样给中文
       // 原因，别让用户拿「规则执行失败」去反复改一条本来对的规则。
-      if ('$e'.contains('Cloudflare')) {
+      if (adjusted.contains('Cloudflare')) {
         throw StateError('这个站被 Cloudflare 盾挡住了（不是规则本身的问题），需要过盾中转才能取到内容');
       }
       // 放宽口径：缺哪项宿主能力就中文点名，不给一句没头没尾的
@@ -1168,7 +1204,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
       // 本身的问题。认不出具体能力的仍走通用说法。
       final missing = RegExp(
         r'(\$?\w+) is not defined|(\$?\w+) is not a function',
-      ).firstMatch('$e');
+      ).firstMatch(adjusted);
       if (missing != null) {
         final name = missing.group(1) ?? missing.group(2) ?? '';
         if (name.isNotEmpty) {
@@ -1190,7 +1226,25 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         for (final e in newVars.entries) '${e.key}': e.value,
       });
     }
+    // myVars 只回进程内表，永不落盘（putMyVar 内存语义）。
+    final newMyVars = envelope['myVars'];
+    if (newMyVars is Map) {
+      _myVarsStore.replace(ticket, {
+        for (final e in newMyVars.entries) '${e.key}': e.value,
+      });
+    }
+    // 规则调 setError 记的账：按错误处理，不当正常结果回。
+    final reportedError = envelope['error'];
+    if (reportedError is String && reportedError.isNotEmpty) {
+      throw StateError(reportedError);
+    }
     return envelope;
+  }
+
+  /// 组装脚本首行的 `const MY_PRE_LINE = N;`（无则 0）。
+  static int _preLineOf(String assembled) {
+    final m = RegExp(r'^const MY_PRE_LINE = (\d+);').firstMatch(assembled);
+    return int.tryParse(m?.group(1) ?? '') ?? 0;
   }
 
   List<dynamic> _itemsOf(Map<String, dynamic> envelope) {
@@ -1919,9 +1973,12 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         throw StateError('该集是选择器解析，壳内暂不支持');
       }
       final vars = await _varsStore.read();
+      final ticket = _ticket;
       final assembled = buildHaikuoEvalScript(
         cryptoFactorySource: _cryptoFactorySource,
         vars: vars,
+        myVars: _myVarsStore.snapshot(ticket),
+        ticket: ticket,
         myUrl: base,
         page: 1,
         cls: '',
@@ -1936,7 +1993,10 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
       try {
         result = await _evalFn(assembled, timeoutMs: 45000);
       } catch (e) {
-        debugPrint('海阔 lazy 解析失败（${program.name}）：$e');
+        debugPrint(
+          '海阔 lazy 解析失败（${program.name}）：'
+          '${haikuoAdjustErrorLine('$e', _preLineOf(assembled))}',
+        );
         throw StateError('播放解析失败，请稍后重试');
       }
       if (result is! Map) throw StateError('播放解析没有返回结果');
@@ -1945,6 +2005,13 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
       if (newVars is Map) {
         await _varsStore.write({
           for (final e in newVars.entries) '${e.key}': e.value,
+        });
+      }
+      // myVars 只回进程内表，永不落盘（putMyVar 内存语义）。
+      final newMyVars = envelope['myVars'];
+      if (newMyVars is Map) {
+        _myVarsStore.replace(ticket, {
+          for (final e in newMyVars.entries) '${e.key}': e.value,
         });
       }
       final lazy = envelope['lazy'];

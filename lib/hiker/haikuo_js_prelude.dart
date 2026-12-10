@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'haikuo_runtime_html.dart';
+import 'haikuo_ticket.dart';
 
 /// 海阔二期（壳内一体化）的 QuickJS 垫片与驱动组装。
 ///
@@ -389,8 +390,19 @@ post = function (url, body, options) {
   return __hkGuardBlocked(__hkRequest(url, { method: 'POST', headers: headers, body: body }));
 };
 
-// ---------- 变量存储（会话级，信封回传 Dart 持久化） ----------
+// ---------- 变量存储 ----------
+// putVar/getVar：进程内 varMap（`__HK_VARS`），Dart 侧按老口径经信封
+// 回传持久化（与本次改动无关的行为，保持不动）。
+// putMyVar/getMyVar：官方是同一 varMap 里 `<标题>@<键>` 的另一把钥匙，
+// 进程内有效、重启即失；咱们按票据隔离：每条规则（program）一把
+// MY_TICKET，myVar 表由 Dart 侧按票据在进程内存里保管（`__HK_MY_VARS`），
+// 随每次求值注入、随信封 `myVars` 字段回传，永不落盘。旧实现把 myVar
+// 与 var 混在同一张表里（`putMyVar = putVar`），同名规则串仓、重启
+// 幽灵复活，本批拆开：putVar 的键不再进 listMyVarKeys，clearMyVar
+// 只清 myVar 表，不动 putVar 与 storage0。
 if (typeof __HK_VARS !== 'object' || __HK_VARS === null) var __HK_VARS = {};
+if (typeof __HK_MY_VARS !== 'object' || __HK_MY_VARS === null) var __HK_MY_VARS = {};
+var __HK_ERROR = '';
 getVar = function (key, fallback) {
   var k = String(key);
   if (Object.prototype.hasOwnProperty.call(__HK_VARS, k)) return __HK_VARS[k];
@@ -407,28 +419,60 @@ clearVar = function (key) {
   if (key === undefined || key === null || key === '') __HK_VARS = {};
   else delete __HK_VARS[String(key)];
 };
-getMyVar = getVar;
-putMyVar = putVar;
-// 官方 8.83 的 myVar 族（指南 3.17）：清 / 列键。原生路的 __HK_VARS 本来就
-// 按 program 隔离，myVar 与 var 共用同一仓（与 putMyVar 同口径），所以
-// clearMyVar 等价于清本规则的仓；列键时把内部旁路键（`__hk_` 前缀）滤掉，
-// 免得规则把壳自己的记账当成自己的变量。
-clearMyVar = function (key) {
-  if (key === undefined || key === null || key === '') {
-    __HK_VARS = {};
-    storage0 = {};
+getMyVar = function (key, fallback) {
+  var k = String(key);
+  if (Object.prototype.hasOwnProperty.call(__HK_MY_VARS, k)) return __HK_MY_VARS[k];
+  return fallback === undefined ? '' : fallback;
+};
+putMyVar = function (key, value) {
+  if (key !== null && typeof key === 'object') {
+    if (typeof key.key === 'string') putMyVar(key.key, key.value);
     return;
   }
-  delete __HK_VARS[String(key)];
+  __HK_MY_VARS[String(key)] = value == null ? '' : String(value);
+};
+clearMyVar = function (key) {
+  if (key === undefined || key === null || key === '') {
+    __HK_MY_VARS = {};
+    return;
+  }
+  delete __HK_MY_VARS[String(key)];
 };
 listMyVarKeys = function () {
   var out = [];
-  for (var k in __HK_VARS) {
-    if (!Object.prototype.hasOwnProperty.call(__HK_VARS, k)) continue;
-    if (k.indexOf('__hk_') === 0) continue;
+  for (var k in __HK_MY_VARS) {
+    if (!Object.prototype.hasOwnProperty.call(__HK_MY_VARS, k)) continue;
     out.push(k);
   }
   return out;
+};
+// setError（官方口径）：文案 = 标题 + '解析失败！'，行号用 MY_PRE_LINE
+// 换算回用户规则真实行号（仅 sourceName 不含 eval 且差值为正时），
+// 超 2000 字符截断。只记账不抛错：规则调完继续跑，脚本尾把
+// `__HK_ERROR` 经信封回传，Dart 侧再按错误处理。
+setError = function (e) {
+  var title = (typeof MY_RULE !== 'undefined' && MY_RULE && MY_RULE.title) ? String(MY_RULE.title) : '';
+  var raw = '';
+  var line = 0;
+  if (e != null && typeof e === 'object') {
+    raw = String(e.message || e);
+    if (typeof e.lineNumber === 'number') line = e.lineNumber;
+    else if (typeof e.stack === 'string') {
+      var sm = /:(\d+):\d+\)?\s*$/.exec(e.stack.split('\n')[0] || '');
+      if (sm) line = parseInt(sm[1], 10) || 0;
+      if (!line) {
+        var lm = /line (\d+)/.exec(e.stack);
+        if (lm) line = parseInt(lm[1], 10) || 0;
+      }
+    }
+  } else raw = String(e == null ? '' : e);
+  if (line > 0 && typeof MY_PRE_LINE === 'number' && MY_PRE_LINE > 0) {
+    var real = line - MY_PRE_LINE - 1;
+    if (real > 0) line = real;
+  }
+  var msg = title + '解析失败！' + (line > 0 ? '（第 ' + line + ' 行）' : '') + raw;
+  if (msg.length > 2000) msg = msg.slice(0, 2000);
+  __HK_ERROR = msg;
 };
 var storage0 = {};
 try {
@@ -1328,6 +1372,15 @@ var Packages = { java: java, javax: javax };
 /// [op] 只用于失败归因，不进脚本。普通形态跑 [mainScript]
 /// （已剥 `js:` 前缀的规则脚本）；[lazyCode] 非空时进 lazy 形态：
 /// 以 [lazyInput] 为全局 `input` 求值该段代码、结果走信封 `lazy` 字段。
+///
+/// MY_TICKET / MY_PRE_LINE（官方口径）：
+/// - `MY_TICKET`：[ticket] 未传时按 [programId] + 规则标题向票据登记
+///   取一把进程内稳定的票据（同名不同体票据不同）；无 programId 时
+///   发一把一次性票据。票据注入在 `MY_RULE` 之后、用户脚本之前。
+/// - `MY_PRE_LINE`：用户脚本之前的前导行数，前置在整支脚本第 1 行；
+///   报错行号按 `N - MY_PRE_LINE - 1` 换算回用户行号（见
+///   `haikuoRealLineNumber`）。信封另回 `myVars`（进程内 myVar 表，
+///   永不落盘）与 `error`（`setError` 记账）。
 String buildHaikuoEvalScript({
   required String cryptoFactorySource,
   required Map<String, dynamic> vars,
@@ -1350,11 +1403,26 @@ String buildHaikuoEvalScript({
   // 逆向 LeeHikeView 那套运行时里的 DOM 层（DOM.js + HTMLParser.js）：
   // 只有规则自己 new DOMParser() 时才由调用方传进来，没用到就是空串。
   String runtimeSource = '',
+  // MY_TICKET：调用方不传时按 programId + 规则标题取票据。
+  String programId = '',
+  String? ticket,
+  // 本次求值注入的 myVar 快照（调用方按票据从进程内表取）。
+  Map<String, dynamic> myVars = const {},
 }) {
-  final buffer = StringBuffer()
+  final ruleTitle = '${rule['title'] ?? ''}';
+  final resolvedTicket =
+      ticket ??
+      (programId.isNotEmpty
+          ? HaikuoTicketRegistry.instance.ticketForProgram(
+              programId,
+              ruleTitle,
+            )
+          : HaikuoTicketRegistry.instance.issueTicket(ruleTitle));
+  final head = StringBuffer()
     ..writeln('var __HK_NATIVE = { setResult: setResult, fetch: fetch, '
         'request: request, pdfa: pdfa, pdfh: pdfh, pd: pd };')
     ..writeln('var __HK_VARS = ${jsonEncode(vars)};')
+    ..writeln('var __HK_MY_VARS = ${jsonEncode(myVars)};')
     ..writeln('var __HK_UA = ${jsonEncode(ua)};')
     ..writeln('var __HK_CTX = { cls: ${jsonEncode(cls)}, '
         'page: $page, keyword: ${jsonEncode(keyword)}, '
@@ -1362,25 +1430,27 @@ String buildHaikuoEvalScript({
         'sort: ${jsonEncode(sort)} };')
     ..writeln('var __HK_PAGES = ${jsonEncode(pages)};');
   if (cryptoFactorySource.isNotEmpty) {
-    buffer.writeln(cryptoFactorySource);
+    head.writeln(cryptoFactorySource);
   }
   if (runtimeSource.isNotEmpty) {
-    buffer.writeln(runtimeSource);
+    head.writeln(runtimeSource);
   }
-  buffer
+  head
     ..writeln(haikuoJsPrelude)
     ..writeln('var MY_URL = ${jsonEncode(myUrl)};')
     ..writeln('var MY_PAGE = $page;')
     ..writeln('var MY_KEYWORD = ${jsonEncode(keyword)};')
     ..writeln('var MY_RULE = ${jsonEncode(rule)};')
+    ..writeln('const MY_TICKET = ${jsonEncode(resolvedTicket)};')
     ..writeln('var fyclass = ${jsonEncode(cls)};')
     ..writeln('var fyarea = ${jsonEncode(area)};')
     ..writeln('var fyyear = ${jsonEncode(year)};')
     ..writeln('var fysort = ${jsonEncode(sort)};');
   final pre = stripHaikuoJsPrefix(preRule);
-  if (pre.isNotEmpty) buffer.writeln(pre);
+  if (pre.isNotEmpty) head.writeln(pre);
+  final userPart = StringBuffer();
   if (lazyCode.isNotEmpty) {
-    buffer
+    userPart
       ..writeln('var input = ${jsonEncode(lazyInput)};')
       ..writeln('var __HK_LAZY_SET = false;')
       ..writeln('var __HK_LAZY_VALUE = undefined;')
@@ -1388,17 +1458,22 @@ String buildHaikuoEvalScript({
           '__HK_LAZY_SET = true; } catch (e) { '
           'throw new Error("lazy 解析失败：" + e); }');
   } else {
-    buffer.writeln(stripHaikuoJsPrefix(mainScript));
+    userPart.writeln(stripHaikuoJsPrefix(mainScript));
   }
-  buffer.writeln(r'''
+  const tail = r'''
 ;(function () {
   try { __HK_VARS['__hk_storage0__'] = JSON.stringify(storage0); } catch (e) {}
-  var env = { __hkEnvelope: 1, vars: __HK_VARS };
+  var env = { __hkEnvelope: 1, vars: __HK_VARS, myVars: __HK_MY_VARS };
+  if (typeof __HK_ERROR !== 'undefined' && __HK_ERROR) env.error = __HK_ERROR;
   if (typeof __HK_RESULT_SET !== 'undefined' && __HK_RESULT_SET) env.items = __HK_RESULT;
   if (typeof __HK_LAZY_SET !== 'undefined' && __HK_LAZY_SET) env.lazy = __HK_LAZY_VALUE;
   __HK_NATIVE.setResult(env);
-})();''');
-  return buffer.toString();
+})();''';
+  // MY_PRE_LINE = 用户脚本之前的前导行数（不含本行自身）：
+  // 前置本行后，用户脚本首行在第 MY_PRE_LINE + 2 行，报错行 N
+  // 换算回用户行号正好是 N - MY_PRE_LINE - 1（官方公式）。
+  final preLine = '\n'.allMatches(head.toString()).length;
+  return 'const MY_PRE_LINE = $preLine;\n$head$userPart$tail';
 }
 
 /// 剥规则脚本的 `js:` 前缀（脚本字段以 `js:` 开头是海阔的
