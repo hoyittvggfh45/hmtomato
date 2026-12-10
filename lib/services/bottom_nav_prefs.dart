@@ -2,11 +2,13 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 底部导航页签偏好（顺序 + 隐藏集）：与修仙体系的键互不相关，
-/// 只管移动壳底栏 7 个页签的排列与显隐。页索引语义在 main.dart
+/// 只管移动壳底栏 8 个页签的排列与显隐。页索引语义在 main.dart
 /// 里由「页签 id ↔ 页索引」映射承担，本服务只认 id。
 
 /// 页签 id 全集与默认顺序，下标与 LazyIndexedStack 子页一一对应：
-/// 0 游戏、1 首页、2 短剧、3 演员库、4 直播、5 书架、6 我的。
+/// 0 游戏、1 首页、2 短剧、3 演员库、4 直播、5 书架、6 服务、7 我的。
+/// 「服务」（fanqie-leekos-1280）默认放在“我的”之前；存量顺序缺
+/// 「服务」时由规整逻辑按默认相对顺序补到末尾，不打乱存量顺序。
 const List<String> kBottomNavDefaultOrder = <String>[
   'game',
   'home',
@@ -14,6 +16,7 @@ const List<String> kBottomNavDefaultOrder = <String>[
   'actress',
   'live',
   'library',
+  'service',
   'mine',
 ];
 

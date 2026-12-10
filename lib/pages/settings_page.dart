@@ -41,6 +41,7 @@ import 'cultivation_titles_page.dart';
 import 'hongguo_device_page.dart';
 import 'hongguo_login_page.dart';
 import 'hongguo_route_status_page.dart';
+import 'leekos_player_settings_page.dart';
 import 'library_backup_page.dart';
 import 'ai_source_page.dart';
 import 'onekey_py_page.dart';
@@ -112,6 +113,20 @@ class SettingsPage extends StatelessWidget {
         subtitle: '播放预览、音频输出设备',
         items: [
           _filmStripPreviewItem(),
+          // LeekOS 播放设置页（内核/悬浮窗/分类开关/字幕）：原分支在设置页
+          // 新建「播放」分类入口；重排批已建同名「播放」类，入口并入本类，
+          // 不重复建类（2026-12-10 集成解）。
+          SettingsItem(
+            icon: LucideIcons.play,
+            title: '播放设置',
+            subtitle: '内核 / 悬浮窗形态大小 / 分类开关 / 字幕',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => const LeekosPlayerSettingsPage(),
+              ),
+            ),
+          ),
           if (!isWindowsDesktop) _audioOutputItem(),
         ],
       ),
