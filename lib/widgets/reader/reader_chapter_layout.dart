@@ -638,19 +638,27 @@ class ReaderChapterLayout {
   }
 
   /// The first visible line is the anchor, even when its top is partly clipped.
+  ///
+  /// sync18: upstream 4fe7031d — 坐标一律按「顶栏 + 块顶」累加再与 scroll 比较，
+  /// 避免大块顶相减把精确行边界四舍五入到前一行。
   int textOffsetAtScroll(double scroll) {
-    final y = scroll - spec.verticalPadding;
-    if (y <= 0) return 0;
-    var index = _floorIndex(blocks.length, (index) => blocks[index].top <= y);
+    if (scroll <= spec.verticalPadding) return 0;
+    var index = _floorIndex(
+      blocks.length,
+      (index) => spec.verticalPadding + blocks[index].top <= scroll,
+    );
     var block = blocks[index];
-    if (y >= block.top + block.height) {
+    final top = spec.verticalPadding + block.top;
+    if (scroll >= top + block.height) {
       if (++index >= blocks.length) return textLength;
       block = blocks[index];
       return block.start;
     }
     final line = _floorIndex(
       block.lines.length,
-      (index) => block.lines[index].top <= y - block.top,
+      // Use the same additions as scrollForTextOffset: subtracting a large
+      // block top can round an exact line boundary into the preceding line.
+      (index) => top + block.lines[index].top <= scroll,
     );
     return block.start + block.lines[line].start;
   }
