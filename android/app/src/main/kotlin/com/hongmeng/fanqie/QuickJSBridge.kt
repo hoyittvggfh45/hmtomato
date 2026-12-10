@@ -605,6 +605,409 @@ class QuickJSBridge {
                 ""
             }
         }
+
+        /// ---------- _pdfh 系（HtmlParser 语义） ----------
+        /// 官方规格《06-解析器规范》§9（HtmlParser.java 204 行；
+        /// 本仓 hikerView 检出里没有该文件，语义按规格的逐行核对
+        /// 版自写，不搬官方代码）：
+        ///   - 选择器用 `&&` 分段，段内空格是子级；
+        ///   - 每段可带 `:eq(n)`，没带的段自动补 `:eq(0)`（列表求值
+        ///     的最后一段除外）；`:eq(-k)` 从尾部数；
+        ///   - `--` 后跟选择器：select 后 remove，同一段里可写多个；
+        ///   - 静态缓存上一次解析的 Document（按 html 字符串判等）；
+        ///   - 入参不是字符串 → 返回 ''；命中 0 个 → _pdfa/_pdfl 回 '[]'。
+        /// 末段取值词（Text/Html/OuterHtml/Attr*/裸属性名）与
+        /// CommonParser 的 getTrueElement 短路集同口径；`!` 后缀从
+        /// 结果里删子串。
+        private val HP_INDEX_PSEUDOS = setOf(
+            "eq", "lt", "gt", "first", "last", "not", "even", "odd",
+            "has", "contains", "matches", "empty",
+        )
+
+        /// 静态 Document 缓存：只留最近一份，按 html 字符串判等。
+        /// 排除操作只在克隆元素上做，缓存的文档本身永不改动。
+        @Volatile
+        private var hpCachedHtml: String? = null
+        private var hpCachedDoc: org.jsoup.nodes.Document? = null
+        private val hpCacheLock = Any()
+
+        private fun hpDocument(html: String): org.jsoup.nodes.Document {
+            synchronized(hpCacheLock) {
+                val cached = hpCachedDoc
+                if (cached != null && html == hpCachedHtml) return cached
+                val doc = Jsoup.parse(html)
+                hpCachedHtml = html
+                hpCachedDoc = doc
+                return doc
+            }
+        }
+
+        /// 顶层切分：括号/方括号/引号内的分隔符不切。
+        private fun hpSplitTopLevel(text: String, sep: String): List<String> {
+            val out = ArrayList<String>()
+            val buf = StringBuilder()
+            var depthParen = 0
+            var depthBracket = 0
+            var quote: Char? = null
+            var i = 0
+            while (i < text.length) {
+                val ch = text[i]
+                if (ch == '\\' && i + 1 < text.length) {
+                    buf.append(ch).append(text[i + 1])
+                    i += 2
+                    continue
+                }
+                if (quote != null) {
+                    buf.append(ch)
+                    if (ch == quote) quote = null
+                    i++
+                    continue
+                }
+                if (ch == '"' || ch == '\'') {
+                    quote = ch
+                    buf.append(ch)
+                    i++
+                    continue
+                }
+                if (ch == '(') depthParen++
+                else if (ch == ')') {
+                    if (depthParen > 0) depthParen--
+                } else if (ch == '[') depthBracket++
+                else if (ch == ']') {
+                    if (depthBracket > 0) depthBracket--
+                }
+                if (depthParen == 0 && depthBracket == 0 &&
+                    text.startsWith(sep, i)
+                ) {
+                    out.add(buf.toString())
+                    buf.clear()
+                    i += sep.length
+                    continue
+                }
+                buf.append(ch)
+                i++
+            }
+            out.add(buf.toString())
+            return out
+        }
+
+        /// 顶层空格切分（括号/方括号/引号内的空格不切）。
+        private fun hpSplitWords(text: String): List<String> {
+            val out = ArrayList<String>()
+            val buf = StringBuilder()
+            var depthParen = 0
+            var depthBracket = 0
+            var quote: Char? = null
+            for (ch in text) {
+                if (quote != null) {
+                    buf.append(ch)
+                    if (ch == quote) quote = null
+                    continue
+                }
+                if (ch == '"' || ch == '\'') {
+                    quote = ch
+                    buf.append(ch)
+                    continue
+                }
+                if (ch == '(') depthParen++
+                else if (ch == ')') {
+                    if (depthParen > 0) depthParen--
+                } else if (ch == '[') depthBracket++
+                else if (ch == ']') {
+                    if (depthBracket > 0) depthBracket--
+                }
+                if (depthParen == 0 && depthBracket == 0 &&
+                    (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r')
+                ) {
+                    if (buf.isNotEmpty()) {
+                        out.add(buf.toString())
+                        buf.clear()
+                    }
+                    continue
+                }
+                buf.append(ch)
+            }
+            if (buf.isNotEmpty()) out.add(buf.toString())
+            return out
+        }
+
+        /// 这个词是否“带索引伪类”（parseHikerToJq 的判断）。
+        private fun hpHasIndexWord(word: String): Boolean {
+            val w = word.trim()
+            if (w == "body" || w.startsWith("#")) return true
+            val idx = w.indexOf(':')
+            if (idx < 0) return false
+            val name = w.substring(idx + 1)
+                .takeWhile { it.isLetter() }
+                .lowercase()
+            return name in HP_INDEX_PSEUDOS
+        }
+
+        /// parseHikerToJq：把海阔写法转成空格分隔的选择器词序列。
+        /// `:eq(0)` 补在每段主选择器之后、`--` 排除之前（官方形状是
+        /// `主选择器:eq(n)--排除1--排除2`，补在词尾会错挂到排除部）。
+        private fun hpToWords(rule: String, listMode: Boolean): List<String> {
+            val segments = hpSplitTopLevel(rule, "&&")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            val words = ArrayList<String>()
+            for ((si, seg) in segments.withIndex()) {
+                val segWords = hpSplitWords(seg).toMutableList()
+                if (segWords.isEmpty()) continue
+                val last = segWords.last()
+                val isLastSeg = si == segments.size - 1
+                if (!hpHasIndexWord(last) && !(listMode && isLastSeg)) {
+                    segWords[segWords.size - 1] = hpAppendEq0(last)
+                }
+                words.addAll(segWords)
+            }
+            return words
+        }
+
+        /// 在主选择器后补 `:eq(0)`（`--` 排除部之前）。
+        private fun hpAppendEq0(word: String): String {
+            val parts = hpSplitTopLevel(word, "--").toMutableList()
+            if (parts.isEmpty()) return "$word:eq(0)"
+            parts[0] = parts[0] + ":eq(0)"
+            return parts.joinToString("--")
+        }
+
+        /// 拆末段取值词：返回（去掉取值词后的规则，取值词）。
+        /// 取值词为空表示默认取 Text。
+        private fun hpSplitTail(rule: String): Pair<String, String> {
+            val segments = hpSplitTopLevel(rule, "&&")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toMutableList()
+            if (segments.isEmpty()) return rule to ""
+            val words = hpSplitWords(segments.last())
+            if (words.isEmpty()) return rule to ""
+            var tail = ""
+            var dropWords = 0
+            val first = words[0]
+            if (first == "Attr" || first == "AttrNo" || first == "AttrYes") {
+                // `Attr data-src` / `AttrNo href`：属性名在下一个词。
+                if (words.size >= 2) {
+                    tail = words[1]
+                    dropWords = 2
+                }
+            } else {
+                val lastWord = words.last()
+                val bang = lastWord.indexOf('!')
+                val base = if (bang >= 0) lastWord.substring(0, bang) else lastWord
+                if (base == "Text" || base == "Html" || base == "OuterHtml") {
+                    tail = lastWord
+                    dropWords = 1
+                } else if (base.startsWith("Attr") && base.length > 4) {
+                    tail = base.substring(4)
+                    dropWords = 1
+                } else if (isAttrTail(base)) {
+                    tail = lastWord
+                    dropWords = 1
+                }
+            }
+            if (tail.isEmpty()) return rule to ""
+            val kept = words.dropLast(dropWords)
+            if (kept.isEmpty()) segments.removeAt(segments.size - 1)
+            else segments[segments.size - 1] = kept.joinToString(" ")
+            return segments.joinToString("&&") to tail
+        }
+
+        /// parseOneRule：一个词（主选择器[:eq(n)][--排除…]）在当前
+        /// 集合的每个元素内求值；`:eq` 按每个元素的命中集单独算。
+        private fun hpOneWord(contexts: List<Element>, word: String): List<Element> {
+            val parts = hpSplitTopLevel(word, "--")
+            var main = parts[0].trim()
+            var index: Int? = null
+            // 末尾 :eq(n)：解析失败按 0。
+            val eq = Regex(":eq\\((-?\\d*)\\)\\s*$").find(main)
+            if (eq != null) {
+                index = eq.groupValues[1].toIntOrNull() ?: 0
+                main = main.substring(0, eq.range.first).trim()
+            }
+            val selected = ArrayList<Element>()
+            for (element in contexts) {
+                val hits: List<Element> = try {
+                    if (main.isEmpty()) listOf(element) else element.select(main)
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                if (index != null) {
+                    val i = if (index < 0) hits.size + index else index
+                    if (i in hits.indices) selected.add(hits[i])
+                } else {
+                    selected.addAll(hits)
+                }
+            }
+            if (parts.size == 1) return selected
+            // 排除：在克隆上 select 后 remove，可写多个。
+            val out = ArrayList<Element>()
+            for (element in selected) {
+                val clone = element.clone()
+                for (e in 1 until parts.size) {
+                    val excl = parts[e].trim()
+                    if (excl.isEmpty()) continue
+                    try {
+                        clone.select(excl).remove()
+                    } catch (_: Throwable) {
+                        // 单个排除选择器写坏不影响其它排除。
+                    }
+                }
+                out.add(clone)
+            }
+            return out
+        }
+
+        private fun hpEval(doc: Element, words: List<String>): List<Element> {
+            var current: List<Element> = listOf(doc)
+            for (word in words) {
+                current = hpOneWord(current, word)
+                if (current.isEmpty()) return emptyList()
+            }
+            return current
+        }
+
+        /// URL 类属性（忽略大小写）：取值后按 base 补全。
+        private val HP_URLJOIN_SUFFIX = listOf(
+            "url", "src", "href", "-original", "-src", "-play", "-url", "style",
+        )
+        private val HP_URLJOIN_PREFIX = listOf("data-", "url-", "src-")
+        private val HP_SPECIAL_URL = listOf("ftp:", "magnet:", "thunder:", "ws:")
+
+        private fun hpIsUrlJoinAttr(attr: String): Boolean {
+            val lower = attr.lowercase()
+            if (HP_URLJOIN_PREFIX.any { lower.startsWith(it) }) return true
+            return HP_URLJOIN_SUFFIX.any { lower.endsWith(it) }
+        }
+
+        private fun hpResolveUrl(base: String, value: String): String {
+            val v = value.trim()
+            if (v.isEmpty()) return v
+            val lower = v.lowercase()
+            if (HP_SPECIAL_URL.any { lower.startsWith(it) }) return v
+            if (v.startsWith("http://") || v.startsWith("https://") ||
+                v.startsWith("//") || v.startsWith("data:") ||
+                v.startsWith("javascript:") || v.startsWith("#")
+            ) return v
+            if (base.isEmpty()) return v
+            return try {
+                java.net.URI(base).resolve(v).toString()
+            } catch (_: Throwable) {
+                v
+            }
+        }
+
+        private fun hpValue(element: Element, tail: String, base: String): String {
+            var t = tail
+            var remove = ""
+            val bang = t.indexOf('!')
+            if (bang >= 0) {
+                remove = t.substring(bang + 1)
+                t = t.substring(0, bang)
+            }
+            var attrName = ""
+            if (t.startsWith("Attr") && t.length > 4) attrName = t.substring(4).trim()
+            val attr = when {
+                attrName.isNotEmpty() -> attrName
+                t == "Text" || t == "Html" || t == "OuterHtml" || t.isEmpty() -> ""
+                else -> t
+            }
+            var value = when {
+                t == "Html" -> element.html()
+                t == "OuterHtml" -> element.outerHtml()
+                attr.isEmpty() -> element.text()
+                else -> element.attr(attr)
+            }
+            // _pd 的地址补全：只对 URL 类属性、且 base 显式给出时。
+            if (base.isNotEmpty() && attr.isNotEmpty() && hpIsUrlJoinAttr(attr)) {
+                value = if (attr.equals("style", ignoreCase = true)) {
+                    // style 里的 url(...) 改写。
+                    Regex("url\\(([^)]*)\\)").replace(value) { m ->
+                        val inner = m.groupValues[1].trim().trim('"', '\'')
+                        "url(" + hpResolveUrl(base, inner) + ")"
+                    }
+                } else {
+                    hpResolveUrl(base, value)
+                }
+            }
+            if (remove.isNotEmpty()) value = value.replace(remove, "")
+            return value
+        }
+
+        /// HtmlParser.parseDomForUrl 的单值求值（_pdfh/_pd 共用）。
+        private fun hpParseDomForUrl(html: String, rule: String, base: String): String {
+            val (baseRule, tail) = hpSplitTail(rule)
+            val words = hpToWords(baseRule, listMode = false)
+            val doc = hpDocument(html)
+            val elements = hpEval(doc, words)
+            val first = elements.firstOrNull() ?: return ""
+            return hpValue(first, tail, base)
+        }
+
+        @JvmStatic
+        fun underscorePdfhJson(arg: String): String {
+            return try {
+                val (html, selector, _) = parseHtmlArgs(arg)
+                hpParseDomForUrl(html, selector, "")
+            } catch (error: Throwable) {
+                ""
+            }
+        }
+
+        @JvmStatic
+        fun underscorePdJson(arg: String): String {
+            return try {
+                val json = JSONObject(arg)
+                val html = json.optString("html")
+                val selector = json.optString("selector")
+                val base = json.optString("base")
+                hpParseDomForUrl(html, selector, base)
+            } catch (error: Throwable) {
+                ""
+            }
+        }
+
+        @JvmStatic
+        fun underscorePdfaJson(arg: String): String {
+            return try {
+                val (html, selector, _) = parseHtmlArgs(arg)
+                val (baseRule, _) = hpSplitTail(selector)
+                val words = hpToWords(baseRule, listMode = true)
+                val doc = hpDocument(html)
+                val elements = hpEval(doc, words)
+                val array = JSONArray()
+                for (element in elements) array.put(element.outerHtml())
+                array.toString()
+            } catch (error: Throwable) {
+                "[]"
+            }
+        }
+
+        @JvmStatic
+        fun underscorePdflJson(arg: String): String {
+            return try {
+                val json = JSONObject(arg)
+                val html = json.optString("html")
+                val selector = json.optString("selector")
+                val titleRule = json.optString("titleRule")
+                val urlRule = json.optString("urlRule")
+                val base = json.optString("base")
+                val (baseRule, _) = hpSplitTail(selector)
+                val words = hpToWords(baseRule, listMode = true)
+                val doc = hpDocument(html)
+                val elements = hpEval(doc, words)
+                val array = JSONArray()
+                for (element in elements) {
+                    val outer = element.outerHtml()
+                    val title = hpParseDomForUrl(outer, titleRule, "").trim()
+                    val url = hpParseDomForUrl(outer, urlRule, base)
+                    array.put("$title\$$url")
+                }
+                array.toString()
+            } catch (error: Throwable) {
+                "[]"
+            }
+        }
     }
 
     fun register(messenger: io.flutter.plugin.common.BinaryMessenger): MethodChannel {

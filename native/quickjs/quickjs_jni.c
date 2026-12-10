@@ -12,6 +12,10 @@ static jmethodID g_request_method = NULL;
 static jmethodID g_pdfa_method = NULL;
 static jmethodID g_pdfh_method = NULL;
 static jmethodID g_pd_method = NULL;
+static jmethodID g_updfh_method = NULL;
+static jmethodID g_upd_method = NULL;
+static jmethodID g_updfa_method = NULL;
+static jmethodID g_updfl_method = NULL;
 
 /* ---- 标准 UTF-8 -> Modified UTF-8 转换（本次闪退的根因修复） ----
    病因：QuickJS 的 JS_ToCString 输出的是标准 UTF-8，非 BMP 字符
@@ -183,6 +187,22 @@ static char *jni_pd(const char *arg) {
     return call_static_string(g_pd_method, arg);
 }
 
+static char *jni_updfh(const char *arg) {
+    return call_static_string(g_updfh_method, arg);
+}
+
+static char *jni_upd(const char *arg) {
+    return call_static_string(g_upd_method, arg);
+}
+
+static char *jni_updfa(const char *arg) {
+    return call_static_string(g_updfa_method, arg);
+}
+
+static char *jni_updfl(const char *arg) {
+    return call_static_string(g_updfl_method, arg);
+}
+
 /* ---- 宿主桥类解析（2026-12-29 修：包名耦合导致 eval 全灭）----
    病因：桥类已随包名迁移到 com.hongmeng.fanqie.QuickJSBridge，而
    这里导出的符号与 FindClass 还停在 com.fanrenxiuxianguanyingchuan。
@@ -251,6 +271,14 @@ static jstring qjs_native_eval_impl(JNIEnv *env, jobject thiz, jstring script,
             if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); g_pdfh_method = NULL; }
             g_pd_method = (*env)->GetStaticMethodID(env, g_bridge_class, "pdJson", "(Ljava/lang/String;)Ljava/lang/String;");
             if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); g_pd_method = NULL; }
+            g_updfh_method = (*env)->GetStaticMethodID(env, g_bridge_class, "underscorePdfhJson", "(Ljava/lang/String;)Ljava/lang/String;");
+            if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); g_updfh_method = NULL; }
+            g_upd_method = (*env)->GetStaticMethodID(env, g_bridge_class, "underscorePdJson", "(Ljava/lang/String;)Ljava/lang/String;");
+            if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); g_upd_method = NULL; }
+            g_updfa_method = (*env)->GetStaticMethodID(env, g_bridge_class, "underscorePdfaJson", "(Ljava/lang/String;)Ljava/lang/String;");
+            if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); g_updfa_method = NULL; }
+            g_updfl_method = (*env)->GetStaticMethodID(env, g_bridge_class, "underscorePdflJson", "(Ljava/lang/String;)Ljava/lang/String;");
+            if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); g_updfl_method = NULL; }
         } else if ((*env)->ExceptionCheck(env)) {
             (*env)->ExceptionClear(env);
         }
@@ -259,6 +287,10 @@ static jstring qjs_native_eval_impl(JNIEnv *env, jobject thiz, jstring script,
         huoyi_qjs_set_pdfa(jni_pdfa);
         huoyi_qjs_set_pdfh(jni_pdfh);
         huoyi_qjs_set_pd(jni_pd);
+        huoyi_qjs_set_updfh(jni_updfh);
+        huoyi_qjs_set_upd(jni_upd);
+        huoyi_qjs_set_updfa(jni_updfa);
+        huoyi_qjs_set_updfl(jni_updfl);
     }
     pthread_mutex_unlock(&init_mutex);
     const char *text = script ? (*env)->GetStringUTFChars(env, script, NULL) : NULL;

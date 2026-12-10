@@ -1901,6 +1901,186 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
   }
   function parseDomForHtml(html, rule) { return pdfh(html, rule); }
   function parseDomForArray(html, rule) { return pdfa(html, rule); }
+  // ---------- _pdfh 系（HtmlParser 语义，06 §9；一期 WebView 路） ----------
+  // 与上面 pdfh 系（CommonParser：`&&` 逐级、尾巴取值）不是同一套
+  // 语法：`&&` 分段、段内空格是子级、每段自动补 `:eq(0)`（列表
+  // 求值的最后一段除外）、`:eq(-k)` 倒数、`--` 跟选择器（在克隆
+  // 上 select 后 remove，可写多个）。段内求值复用本文件已有的
+  // querySegment（`--` 排除 + `:eq/:lt/:gt/:first/:last` 等下标
+  // 与 :contains/:matches 过滤），parseDoc 的字符串缓存就是
+  // 官方的静态 Document 缓存（最近 4 份）。
+  var __HP_INDEX_WORD = /:(eq|lt|gt|first|last|not|even|odd|has|contains|matches|empty)\b/;
+  function __hpHasIndexWord(word) {
+    var w = String(word || '').trim();
+    if (w === 'body' || w.charAt(0) === '#') return true;
+    return __HP_INDEX_WORD.test(w);
+  }
+  // 顶层空格切分（括号/方括号/引号内的空格不切，如 :contains(a b)）。
+  function __hpSplitWords(text) {
+    var s = String(text == null ? '' : text);
+    var out = [];
+    var buf = '';
+    var depthParen = 0, depthBracket = 0, quote = null;
+    for (var i = 0; i < s.length; i++) {
+      var ch = s.charAt(i);
+      if (quote) { buf += ch; if (ch === quote) quote = null; continue; }
+      if (ch === '"' || ch === "'") { quote = ch; buf += ch; continue; }
+      if (ch === '(') depthParen++;
+      else if (ch === ')') { if (depthParen > 0) depthParen--; }
+      else if (ch === '[') depthBracket++;
+      else if (ch === ']') { if (depthBracket > 0) depthBracket--; }
+      if (depthParen === 0 && depthBracket === 0 &&
+          (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r')) {
+        if (buf) { out.push(buf); buf = ''; }
+        continue;
+      }
+      buf += ch;
+    }
+    if (buf) out.push(buf);
+    return out;
+  }
+  // parseHikerToJq：海阔写法 → 空格分隔的选择器词序列。
+  // `:eq(0)` 补在每段主选择器之后、`--` 排除之前（官方形状是
+  // `主选择器:eq(n)--排除1--排除2`，补在词尾会错挂到排除部）。
+  function __hpAppendEq0(word) {
+    var parts = splitTopLevel(String(word || ''), '--');
+    parts[0] = parts[0] + ':eq(0)';
+    return parts.join('--');
+  }
+  function __hpToWords(rule, listMode) {
+    var segments = splitTopLevel(String(rule == null ? '' : rule), '&&')
+        .map(function (p) { return p.trim(); })
+        .filter(function (p) { return p !== ''; });
+    var words = [];
+    for (var si = 0; si < segments.length; si++) {
+      var segWords = __hpSplitWords(segments[si]);
+      if (!segWords.length) continue;
+      var last = segWords[segWords.length - 1];
+      var isLastSeg = si === segments.length - 1;
+      if (!__hpHasIndexWord(last) && !(listMode && isLastSeg)) {
+        segWords[segWords.length - 1] = __hpAppendEq0(last);
+      }
+      words = words.concat(segWords);
+    }
+    return words;
+  }
+  // 拆末段取值词：返回 { rule, tail }，tail 为空表示默认取 Text。
+  function __hpSplitTail(rule) {
+    var segments = splitTopLevel(String(rule == null ? '' : rule), '&&')
+        .map(function (p) { return p.trim(); })
+        .filter(function (p) { return p !== ''; });
+    if (!segments.length) return { rule: String(rule || ''), tail: '' };
+    var words = __hpSplitWords(segments[segments.length - 1]);
+    if (!words.length) return { rule: String(rule || ''), tail: '' };
+    var tail = '';
+    var dropWords = 0;
+    var first = words[0];
+    if (first === 'Attr' || first === 'AttrNo' || first === 'AttrYes') {
+      if (words.length >= 2) { tail = words[1]; dropWords = 2; }
+    } else {
+      var lastWord = words[words.length - 1];
+      var bang = lastWord.indexOf('!');
+      var base = bang >= 0 ? lastWord.substring(0, bang) : lastWord;
+      if (base === 'Text' || base === 'Html' || base === 'OuterHtml') {
+        tail = lastWord; dropWords = 1;
+      } else if (base.indexOf('Attr') === 0 && base.length > 4) {
+        tail = base.substring(4); dropWords = 1;
+      } else if (isTailSegment(base, false)) {
+        tail = lastWord; dropWords = 1;
+      }
+    }
+    if (!tail) return { rule: String(rule || ''), tail: '' };
+    var kept = words.slice(0, words.length - dropWords);
+    if (!kept.length) segments.pop();
+    else segments[segments.length - 1] = kept.join(' ');
+    return { rule: segments.join('&&'), tail: tail };
+  }
+  // URL 类属性（忽略大小写）：_pd 取值后按 base 补全。
+  function __hpIsUrlJoinAttr(attr) {
+    var lower = String(attr || '').toLowerCase();
+    if (lower.indexOf('data-') === 0 || lower.indexOf('url-') === 0 ||
+        lower.indexOf('src-') === 0) return true;
+    var suffixes = ['url', 'src', 'href', '-original', '-src', '-play', '-url', 'style'];
+    for (var i = 0; i < suffixes.length; i++) {
+      var sfx = suffixes[i];
+      if (lower.length >= sfx.length &&
+          lower.substring(lower.length - sfx.length) === sfx) return true;
+    }
+    return false;
+  }
+  function __hpValue(node, tail, base) {
+    var t = String(tail == null ? '' : tail);
+    var remove = '';
+    var bang = t.indexOf('!');
+    if (bang >= 0) { remove = t.substring(bang + 1); t = t.substring(0, bang); }
+    var attrName = '';
+    if (t.indexOf('Attr') === 0 && t.length > 4) attrName = t.substring(4).trim();
+    var attr = attrName || ((t === 'Text' || t === 'Html' || t === 'OuterHtml' || !t) ? '' : t);
+    var value;
+    if (t === 'Html') value = valueOf(node, 'Html');
+    else if (t === 'OuterHtml') value = valueOf(node, 'OuterHtml');
+    else if (!attr) value = valueOf(node, 'Text');
+    else value = valueOf(node, attr);
+    // _pd 的地址补全：只对 URL 类属性、且 base 显式给出时；特殊
+    // 协议（ftp:/magnet:/thunder:/ws:）不补全；style 改写 url(...)。
+    if (base && attr && __hpIsUrlJoinAttr(attr)) {
+      if (/^(ftp:|magnet:|thunder:|ws:)/i.test(value)) {
+        // 不补全。
+      } else if (attr.toLowerCase() === 'style') {
+        value = value.replace(/url\(([^)]*)\)/gi, function (m, inner) {
+          var u = String(inner || '').trim().replace(/^["']|["']$/g, '');
+          return 'url(' + resolveUrl(u, base) + ')';
+        });
+      } else {
+        value = resolveUrl(value, base);
+      }
+    }
+    if (remove) value = value.split(remove).join('');
+    return value;
+  }
+  function __hpEvalList(html, rule) {
+    var split = __hpSplitTail(rule);
+    var words = __hpToWords(split.rule, true);
+    var nodes = [docOf(html)];
+    for (var i = 0; i < words.length; i++) {
+      nodes = querySegment(nodes, words[i]);
+      if (!nodes.length) return { nodes: [], tail: split.tail };
+    }
+    return { nodes: nodes, tail: split.tail };
+  }
+  function __hpParseDomForUrl(html, rule, base) {
+    var split = __hpSplitTail(rule);
+    var words = __hpToWords(split.rule, false);
+    var nodes = [docOf(html)];
+    for (var i = 0; i < words.length; i++) {
+      nodes = querySegment(nodes, words[i]);
+      if (!nodes.length) return '';
+    }
+    return __hpValue(nodes[0], split.tail, base || '');
+  }
+  function _pdfh(html, rule) {
+    if (typeof html !== 'string' || typeof rule !== 'string') return '';
+    return __hpParseDomForUrl(html, rule, '');
+  }
+  function _pd(html, rule, base) {
+    if (typeof html !== 'string' || typeof rule !== 'string') return '';
+    return __hpParseDomForUrl(html, rule, base || '');
+  }
+  function _pdfa(html, rule) {
+    if (typeof html !== 'string' || typeof rule !== 'string') return [];
+    var found = __hpEvalList(html, rule);
+    return found.nodes.map(function (node) { return node.outerHTML || ''; });
+  }
+  function _pdfl(html, rule, titleRule, urlRule, base) {
+    if (typeof html !== 'string' || typeof rule !== 'string') return [];
+    var found = __hpEvalList(html, rule);
+    return found.nodes.map(function (node) {
+      var outer = node.outerHTML || '';
+      var title = __hpParseDomForUrl(outer, titleRule || '', '').trim();
+      var url = __hpParseDomForUrl(outer, urlRule || '', base || '');
+      return title + '$' + url;
+    });
+  }
   // ---------- 声明式规则求值 ----------
   // 形态：`列表链;字段段;字段段…`，字段段分两种写法——
   // 具名 `title&&a&&Text` / `pic&&img&&src` / `url&&a&&href`，
@@ -9736,6 +9916,7 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
     fetchCookie: fetchCookie, fetchPC: fetchPC, postPC: postPC,
     batchFetch: batchFetch, bf: batchFetch, buildUrl: buildUrl,
     pdfa: pdfa, pdfh: pdfh, pd: parseDom, parseDoc: parseDoc,
+    _pdfa: _pdfa, _pdfh: _pdfh, _pd: _pd, _pdfl: _pdfl,
     parseDom: parseDom, parseDomForHtml: parseDomForHtml, parseDomForArray: parseDomForArray,
     xpath: xpath, xpathArray: xpathArray, xpa: xpathArray,
     setResult: setResult, setHomeResult: setResult, setSearchResult: setResult,
