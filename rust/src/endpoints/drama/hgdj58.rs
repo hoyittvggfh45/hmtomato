@@ -286,8 +286,7 @@ async fn cards_with_covers(list: &[Value]) -> Vec<Value> {
     //（2026-12-10 实测）。
     let mut covers: Vec<String> = Vec::with_capacity(fields.len());
     for chunk in fields.chunks(4) {
-        let part =
-            join_all(chunk.iter().map(|(_, _, thumb, _)| resolve_cover(thumb))).await;
+        let part = join_all(chunk.iter().map(|(_, _, thumb, _)| resolve_cover(thumb))).await;
         covers.extend(part);
     }
     fields
@@ -325,10 +324,7 @@ pub(crate) async fn catalog(category_id: &str, page: i64) -> ApiResult<Value> {
     let page = if page < 1 { 1 } else { page };
     // home/all/空走 recommend：home 接口全线 >60 秒超时、列表空
     //（2026-12-10 实测）。
-    let path = if category_id == "home"
-        || category_id.is_empty()
-        || category_id == "all"
-    {
+    let path = if category_id == "home" || category_id.is_empty() || category_id == "all" {
         format!("/dramas/recommend?page={page}&page_size=30&tab=hot")
     } else {
         let enc = url::form_urlencoded::byte_serialize(category_id.as_bytes()).collect::<String>();

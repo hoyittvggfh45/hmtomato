@@ -525,7 +525,9 @@ async fn playback_url(video_id: &str) -> Option<String> {
     let vid = caps.get(1)?.as_str();
     let ep = caps.get(2).map(|m| m.as_str()).unwrap_or("1");
     let url = format!("{HOST}/api/videos/{vid}/episodes/{ep}/playback");
-    let resp = client().ok()?.post(&url)
+    let resp = client()
+        .ok()?
+        .post(&url)
         .header("User-Agent", UA)
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
