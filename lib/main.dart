@@ -38,6 +38,7 @@ import 'pages/library_page.dart';
 import 'pages/live_page.dart';
 import 'pages/mine_page.dart';
 import 'actress/actress_nvku_page.dart';
+import 'cloud_drive/tg_bot_magnet.dart';
 import 'actress/actress_adapter_repository.dart';
 import 'actress/actress_adapter_store.dart';
 import 'actress/actress_mytv_bind.dart';
@@ -128,6 +129,11 @@ Future<void> main() async {
         AppLog.e('main', '启动装配失败，继续挂载界面', error: error, stack: stack);
       }
       unawaited(ImportJobService.instance.ensureStartupChecked());
+      // TG 机器人磁力后台预拉取（2026-12-10）：启动先拉一次
+      // 机器人里的磁力进收件箱缓存，之后每 30 分钟再拉一次，
+      // 磁力入库弹层打开时直接有；没保存 key 时静默不跑，
+      // 失败只记日志、不挡启动（见 TgBotMagnetInbox）。
+      unawaited(TgBotMagnetInbox.instance.startBackgroundRefresh());
       runApp(const ProviderScope(child: FqApp()));
     }
 

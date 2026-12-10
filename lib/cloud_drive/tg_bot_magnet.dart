@@ -26,6 +26,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'cloud_115_offline.dart';
 import 'cloud_credential_store.dart';
@@ -155,6 +156,140 @@ Uri tgBotGetUpdatesUrl(
   return Uri.parse(
     'https://api.telegram.org/bot${token.trim()}/getUpdates',
   ).replace(queryParameters: query);
+}
+
+/// 只拉取、不提交：跑一轮 getUpdates，把消息里的磁力按
+/// 出现顺序去重返回。不传 offset（不确认消息），不碰 115、
+/// 不写指纹表——115 轮询器（[TgBotMagnetPoller]）的 offset
+/// 与提交流程完全不受影响。拉取失败直接抛错，由调用方报。
+Future<List<String>> fetchTgBotMagnetLinks({
+  required TgBotFetchUpdates fetchUpdates,
+  int? offset,
+}) async {
+  final body = await fetchUpdates(
+    offset: offset,
+    timeoutSeconds: 25,
+  );
+  final links = <String>[];
+  for (final update in tgBotUpdatesOf(body)) {
+    for (final link in extractMagnetLinks(update.text)) {
+      if (!links.contains(link)) links.add(link);
+    }
+  }
+  return links;
+}
+
+/// 把拉到的磁力并进已有输入文本：去重（已在输入框里的不
+/// 重复填），返回合并后文本与新填条数。只填文本、可编辑，
+/// 不入库——入库仍由用户点「入库」触发。
+({String text, int added}) mergeNewMagnetLinks(
+  String existingText,
+  List<String> fetched,
+) {
+  final existing = extractMagnetLinks(existingText).toSet();
+  final fresh = <String>[];
+  for (final link in fetched) {
+    if (!existing.contains(link) && !fresh.contains(link)) {
+      fresh.add(link);
+    }
+  }
+  if (fresh.isEmpty) return (text: existingText, added: 0);
+  final sep = existingText.trim().isEmpty ? '' : '\n';
+  return (text: '$existingText$sep${fresh.join('\n')}', added: fresh.length);
+}
+
+/// TG 机器人磁力收件箱：应用启动/后台定时拉一次
+/// getUpdates，把机器人里的磁力先缓存起来，磁力入库弹层
+/// 打开时直接有；弹层里的按钮可再手动拉一次。
+/// 只拉取、不提交 115、不确认消息（不抢 115 轮询器的
+/// offset）；重复拉到的磁力按链接去重；无 key 时静默不跑。
+class TgBotMagnetInbox {
+  TgBotMagnetInbox._();
+
+  static final TgBotMagnetInbox instance = TgBotMagnetInbox._();
+
+  /// 后台定时拉取间隔：30 分钟一轮。
+  static const refreshInterval = Duration(minutes: 30);
+
+  final _links = <String>[];
+  DateTime? _lastFetchedAt;
+  String? _lastError;
+  Timer? _timer;
+  bool _refreshing = false;
+
+  /// 已缓存的磁力（拉取顺序，新在后）。
+  List<String> get links => List.unmodifiable(_links);
+
+  DateTime? get lastFetchedAt => _lastFetchedAt;
+
+  String? get lastError => _lastError;
+
+  /// 拉一次：返回本次新进缓存的条数。无 key 时返回 0 且
+  /// 不报错（后台静默）；[fetchUpdates] 为空走生产实现
+  /// （读本机保存的 key 直调 Bot API）。
+  Future<int> refresh({TgBotFetchUpdates? fetchUpdates}) async {
+    if (_refreshing) return 0;
+    _refreshing = true;
+    try {
+      final fetch = fetchUpdates ?? await _productionFetch();
+      if (fetch == null) return 0;
+      final links = await fetchTgBotMagnetLinks(fetchUpdates: fetch);
+      var added = 0;
+      for (final link in links) {
+        if (!_links.contains(link)) {
+          _links.add(link);
+          added++;
+        }
+      }
+      _lastFetchedAt = DateTime.now();
+      _lastError = null;
+      return added;
+    } catch (e) {
+      _lastError = e.toString();
+      return 0;
+    } finally {
+      _refreshing = false;
+    }
+  }
+
+  /// 启动后台定时拉取：启动先拉一次，之后每 30 分钟拉一
+  /// 次；无 key 时不启动定时器（key 保存后下次启动才跑）。
+  /// 重复调用不重复起定时器；失败只记 lastError，不抛错。
+  Future<void> startBackgroundRefresh({
+    TgBotFetchUpdates? fetchUpdates,
+  }) async {
+    if (_timer != null) return;
+    final fetch = fetchUpdates ?? await _productionFetch();
+    if (fetch == null) return;
+    await refresh(fetchUpdates: fetch);
+    _timer = Timer.periodic(
+      refreshInterval,
+      (_) => unawaited(refresh(fetchUpdates: fetch)),
+    );
+  }
+
+  Future<TgBotFetchUpdates?> _productionFetch() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final token = TgBotTokenStore(
+        CloudCredentialStore(prefs),
+      ).loadToken();
+      if (token == null) return null;
+      return TgBotMagnetPoller.productionFetch(http.Client(), token);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 测试用：清缓存、停定时器、清错误与时间。
+  void resetForTest() {
+    _timer?.cancel();
+    _timer = null;
+    _links.clear();
+    _lastFetchedAt = null;
+    _lastError = null;
+    _refreshing = false;
+  }
 }
 
 /// 一条磁力从 TG 到 115 的全程状态。
