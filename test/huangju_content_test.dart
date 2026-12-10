@@ -10,7 +10,11 @@ http.Response _json(Object value, [int status = 200]) {
   return http.Response.bytes(utf8.encode(jsonEncode(value)), status);
 }
 
-MockClient _mockClient({bool expireFirst = false, int guestStatus = 200}) {
+MockClient _mockClient({
+  bool expireFirst = false,
+  int guestStatus = 200,
+  Object? categoriesOverride,
+}) {
   var guestCalls = 0;
   return MockClient((request) async {
     final url = request.url.toString();
@@ -19,6 +23,7 @@ MockClient _mockClient({bool expireFirst = false, int guestStatus = 200}) {
       return _json({'token': 'guest-token-1'}, guestStatus);
     }
     if (url.startsWith('https://api.huangju.net/categories')) {
+      if (categoriesOverride != null) return _json(categoriesOverride);
       return _json([
         {'slug': 'hot', 'name': '热门'},
         {'slug': 'city', 'name': '都市'},
@@ -136,5 +141,14 @@ void main() {
     );
     expect(source.url, startsWith('http://127.0.0.1:'));
     expect(source.url, contains('/r/'));
+  });
+
+  test('短剧 1281：剧果 /categories 回 {} 时回落仅 [@new 最新]，不抛错', () async {
+    final client = HuangjuContentClient(
+      client: _mockClient(categoriesOverride: <String, dynamic>{}),
+    );
+    final categories = await client.categories();
+    expect(categories.map((c) => c.id).toList(), ['@new']);
+    expect(categories.first.name, '最新');
   });
 }
