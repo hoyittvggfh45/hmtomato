@@ -1121,6 +1121,60 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
   final Map<String, ({String code, String base})> _navTaps = {};
   int _navTapSeq = 0;
 
+  /// lazy 作用域脚本（1281 fill4）：规则顶层声明的缓存抽取。
+  /// preRule 不参与——它已拼进组装脚本，重复拼会让 const/let
+  /// 报重声明；其余主脚本与 pages 全量候选，抽取器只留顶层
+  /// 函数声明与字面量初始化变量，含调用/副作用的一律跳过。
+  String? _lazyScopeCache;
+  String get _lazyScope {
+    final cached = _lazyScopeCache;
+    if (cached != null) return cached;
+    final scope = extractHaikuoTopLevelScope([
+      rule.findRule,
+      rule.searchFind,
+      rule.detailFindRule,
+      rule.sdetailFindRule,
+      ...rule.pages.values,
+    ]);
+    _lazyScopeCache = scope;
+    return scope;
+  }
+
+  /// 作用域中毒错：组装脚本解析期垮掉（SyntaxError），且不是
+  /// lazy 代码自身的求值错（后者带「lazy 解析失败」前缀，
+  /// 重跑也一样错，不必重试）。
+  bool _isScopePoisonError(Object e) {
+    final s = '$e';
+    if (!s.contains('SyntaxError') &&
+        !s.contains('has already been declared')) {
+      return false;
+    }
+    return !s.contains('lazy 解析失败');
+  }
+
+  /// _runScript 求值失败的既有归因（云盾/缺能力/通用）：恒抛。
+  Never _handleRunScriptError(Object e) {
+    debugPrint('海阔规则执行失败（${program.name}）：$e');
+    // 云盾是站点侧的限制，不是壳缺能力、也不是规则写错：原样给中文
+    // 原因，别让用户拿「规则执行失败」去反复改一条本来对的规则。
+    if ('$e'.contains('Cloudflare')) {
+      throw StateError('这个站被 Cloudflare 盾挡住了（不是规则本身的问题），需要过盾中转才能取到内容');
+    }
+    // 放宽口径：缺哪项宿主能力就中文点名，不给一句没头没尾的
+    // 「执行失败」——用户/日志能直接看出是壳缺能力还是规则
+    // 本身的问题。认不出具体能力的仍走通用说法。
+    final missing = RegExp(
+      r'(\$?\w+) is not defined|(\$?\w+) is not a function',
+    ).firstMatch('$e');
+    if (missing != null) {
+      final name = missing.group(1) ?? missing.group(2) ?? '';
+      if (name.isNotEmpty) {
+        throw StateError('规则执行失败：壳内暂未提供「$name」，这条规则的这一面先用不了');
+      }
+    }
+    throw StateError('规则执行失败，请稍后重试');
+  }
+
   Future<Map<String, dynamic>> _runScript({
     required String script,
     required String myUrl,
@@ -1135,7 +1189,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
     int timeoutMs = 30000,
   }) async {
     final vars = await _varsStore.read();
-    final assembled = buildHaikuoEvalScript(
+    String assemble(String scope) => buildHaikuoEvalScript(
       cryptoFactorySource: _cryptoFactorySource,
       vars: vars,
       myUrl: myUrl,
@@ -1148,34 +1202,37 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
       mainScript: script,
       lazyCode: lazyCode,
       lazyInput: lazyInput,
+      // lazy 形态才生效（组装侧只在 lazyCode 非空时拼入）：
+      // 分类钮重放与播放 lazy 求值都带同一份顶层作用域。
+      scopeScript: scope,
       pages: rule.pages,
       area: area,
       year: year,
       sort: sort,
     );
+    final assembled = assemble(_lazyScope);
     dynamic result;
     try {
       result = await _evalFn(assembled, timeoutMs: timeoutMs);
     } catch (e) {
-      debugPrint('海阔规则执行失败（${program.name}）：$e');
-      // 云盾是站点侧的限制，不是壳缺能力、也不是规则写错：原样给中文
-      // 原因，别让用户拿「规则执行失败」去反复改一条本来对的规则。
-      if ('$e'.contains('Cloudflare')) {
-        throw StateError('这个站被 Cloudflare 盾挡住了（不是规则本身的问题），需要过盾中转才能取到内容');
-      }
-      // 放宽口径：缺哪项宿主能力就中文点名，不给一句没头没尾的
-      // 「执行失败」——用户/日志能直接看出是壳缺能力还是规则
-      // 本身的问题。认不出具体能力的仍走通用说法。
-      final missing = RegExp(
-        r'(\$?\w+) is not defined|(\$?\w+) is not a function',
-      ).firstMatch('$e');
-      if (missing != null) {
-        final name = missing.group(1) ?? missing.group(2) ?? '';
-        if (name.isNotEmpty) {
-          throw StateError('规则执行失败：壳内暂未提供「$name」，这条规则的这一面先用不了');
+      // 作用域兜底（1281 fill4）：抽取器的毒声明检查漏网时，
+      // 作用域会在解析期垮掉整支组装脚本（SyntaxError，规则
+      // 代码一行没跑，无副作用）——退回无作用域重跑一次，
+      // 退化成修前行为，不让一条坏声明毒化整条 lazy。
+      // lazy 代码自身的求值错带「lazy 解析失败」前缀，不重跑。
+      if (lazyCode.isNotEmpty &&
+          _lazyScope.isNotEmpty &&
+          _isScopePoisonError(e)) {
+        debugPrint('海阔 lazy 作用域含解析期坏声明，退回无作用域重跑（${program.name}）');
+        try {
+          result = await _evalFn(assemble(''), timeoutMs: timeoutMs);
+        } catch (_) {
+          // 重跑也失败：下面按原错归因。
+          _handleRunScriptError(e);
         }
+      } else {
+        _handleRunScriptError(e);
       }
-      throw StateError('规则执行失败，请稍后重试');
     }
     if (result is! Map) {
       throw StateError('规则没有返回数据');
@@ -1919,7 +1976,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         throw StateError('该集是选择器解析，壳内暂不支持');
       }
       final vars = await _varsStore.read();
-      final assembled = buildHaikuoEvalScript(
+      String assemble(String scope) => buildHaikuoEvalScript(
         cryptoFactorySource: _cryptoFactorySource,
         vars: vars,
         myUrl: base,
@@ -1930,14 +1987,28 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         preRule: rule.preRule,
         lazyCode: code,
         lazyInput: base,
+        scopeScript: scope,
         pages: rule.pages,
       );
+      final assembled = assemble(_lazyScope);
       dynamic result;
       try {
         result = await _evalFn(assembled, timeoutMs: 45000);
       } catch (e) {
-        debugPrint('海阔 lazy 解析失败（${program.name}）：$e');
-        throw StateError('播放解析失败，请稍后重试');
+        // 作用域兜底（与 _runScript 同口径）：解析期中毒时
+        // 退回无作用域重跑一次，退化成修前行为。
+        if (_lazyScope.isNotEmpty && _isScopePoisonError(e)) {
+          debugPrint('海阔 lazy 作用域含解析期坏声明，退回无作用域重跑（${program.name}）');
+          try {
+            result = await _evalFn(assemble(''), timeoutMs: 45000);
+          } catch (_) {
+            debugPrint('海阔 lazy 解析失败（${program.name}）：$e');
+            throw StateError('播放解析失败，请稍后重试');
+          }
+        } else {
+          debugPrint('海阔 lazy 解析失败（${program.name}）：$e');
+          throw StateError('播放解析失败，请稍后重试');
+        }
       }
       if (result is! Map) throw StateError('播放解析没有返回结果');
       final envelope = {for (final e in result.entries) '${e.key}': e.value};
