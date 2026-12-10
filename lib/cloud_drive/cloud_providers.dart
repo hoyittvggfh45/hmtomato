@@ -1,12 +1,18 @@
-/// 五家网盘的登录 + 文件列表 + 直链客户端。
+/// 六家网盘的登录 + 文件列表 + 直链客户端。
 ///
 /// 协议来源：115/夸克/百度三家的 QR 流程与接口地址是从 TVBox_Web
 /// 的 index.js 混淆包里抽出的协议事实（本文件按协议自己实现，不抄
 /// 它的代码）；阿里云盘在 TVBox_Web 里没有扫码登录，按公开的阿里云盘
 /// OpenAPI 协议实现；移动云盘（139 云盘）走手机号 + 短信验证码登录，
-/// 实现在 cloud_provider_139.dart 里（同源头的 new139 协议）。2026-11-14 已实测四家的二维码参数接口均可匿名
+/// 实现在 cloud_provider_139.dart 里（同源头的 new139 协议）。光鸭
+/// 云盘按官方开放平台文档 v1.3/v1.4（app.guangyapan.com/pan/docs/open-api，
+/// 2026-12-10 实取）实现：Web OAuth 2.0 + PKCE 授权、文件列表/详情、
+/// 视频点播与文件下载直链；Device Code 取码须接入方应用服务器用
+/// sign_secret 签名，sign_secret 绝不进 App，本实现只提供签名纯函数
+/// 与轮询（供后续接服务器时用），壳内主路是 Web OAuth。2026-11-14 已实测四家的二维码参数接口均可匿名
 /// 调通（见 ~/workspace/moyi_tvboxweb_port/DESIGN.md）；轮询、登录、
-/// 列表、直链四步需真账号，均未实测，列为手机待验。
+/// 列表、直链四步需真账号，均未实测，列为手机待验。光鸭六步同样：
+/// 授权页/换 Token/列表/直链均未用真开发者应用实测，列为待验。
 ///
 /// 所有请求都走注入的 [http.Client]，便于单测用假客户端替换。
 /// 凭证只存在 [CloudCredentialStore] 里，不进日志、不出本机。
@@ -17,6 +23,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import 'cloud_115_upload.dart';
@@ -288,10 +295,10 @@ CloudDirectLink buildPan115TranscodeLink(
 
 /// 网盘客户端的统一接口。
 abstract class CloudDriveProvider {
-  /// 网盘 id：pan115 / quark / aliyun / baidu / yun139。
+  /// 网盘 id：pan115 / quark / aliyun / baidu / yun139 / guangya。
   String get id;
 
-  /// 显示名：115网盘 / 夸克网盘 / 阿里云盘 / 百度网盘 / 移动云盘。
+  /// 显示名：115网盘 / 夸克网盘 / 阿里云盘 / 百度网盘 / 移动云盘 / 光鸭云盘。
   String get displayName;
 
   /// 扫码用的 App 名（提示文案用）。
@@ -363,8 +370,7 @@ abstract class CloudDriveProvider {
   /// 带上失效时用的 cookie：引擎只在存着的 cookie 与它一致时才清，
   /// 防止在途旧请求的过期报错清掉刚重新登录的新凭证（世代保护在
   /// provider 内部另有一层，见 Pan115Provider._sessionGeneration）。
-  void Function(String providerId, String expiredCookie)?
-  get onSessionExpired;
+  void Function(String providerId, String expiredCookie)? get onSessionExpired;
   set onSessionExpired(
     void Function(String providerId, String expiredCookie)? value,
   );
@@ -430,7 +436,8 @@ String mergeCookieHeader(String existing, String? setCookieHeader) {
   for (final part in existing.split(';')) {
     final trimmed = part.trim();
     final eq = trimmed.indexOf('=');
-    if (eq > 0) jar[trimmed.substring(0, eq).trim()] = trimmed.substring(eq + 1).trim();
+    if (eq > 0)
+      jar[trimmed.substring(0, eq).trim()] = trimmed.substring(eq + 1).trim();
   }
   jar.addAll(parseSetCookies(setCookieHeader));
   return jar.entries.map((e) => '${e.key}=${e.value}').join('; ');
@@ -454,7 +461,10 @@ Future<({String url, String setCookie})> resolveRedirects(
       cookies = mergeCookieHeader(cookies, setCookie);
     }
     final status = response.statusCode;
-    if (status >= 300 && status < 400 && location != null && location.isNotEmpty) {
+    if (status >= 300 &&
+        status < 400 &&
+        location != null &&
+        location.isNotEmpty) {
       // 302 正文极小，直接取消流，不下载。
       await response.stream.listen(null).cancel().catchError((_) {});
       final next = current.url.resolve(location);
@@ -474,7 +484,9 @@ Future<http.Response> _get(
   Uri uri, {
   Map<String, String> headers = const {},
 }) async {
-  final response = await client.get(uri, headers: headers).timeout(_requestTimeout);
+  final response = await client
+      .get(uri, headers: headers)
+      .timeout(_requestTimeout);
   return response;
 }
 
@@ -596,8 +608,7 @@ class Pan115Provider implements CloudDriveProvider {
   // 绑错设备会被接口拒绝（公开实现 p115client 的实测结论）；旧实现绑
   // alipaymini 不在公开实现支持的绑定集合里。取凭证走 qrcodeapi 的
   // qandroid 路径、UA 固定 Mozilla/5.0、凭证在响应体 data.cookie。
-  static const _qrTokenUrl =
-      'https://qrcodeapi.115.com/api/1.0/web/1.0/token/';
+  static const _qrTokenUrl = 'https://qrcodeapi.115.com/api/1.0/web/1.0/token/';
   static const _qrStatusUrl = 'https://qrcodeapi.115.com/get/status/';
   static const _qrLoginUrl =
       'https://qrcodeapi.115.com/app/1.0/qandroid/1.0/login/qrcode/';
@@ -717,7 +728,8 @@ class Pan115Provider implements CloudDriveProvider {
     final msg = _asString(data['msg']);
     final statusValue = data['status'];
     final status = statusValue == null ? null : _asInt(statusValue, 0);
-    if (status == 2 || (status == null && data['version'] != null && msg.isEmpty)) {
+    if (status == 2 ||
+        (status == null && data['version'] != null && msg.isEmpty)) {
       return _finishLogin(client, uid);
     }
     if (status == -1) {
@@ -756,9 +768,7 @@ class Pan115Provider implements CloudDriveProvider {
         if (raw is String) {
           cookie = raw;
         } else if (raw is Map) {
-          cookie = raw.entries
-              .map((e) => '${e.key}=${e.value}')
-              .join('; ');
+          cookie = raw.entries.map((e) => '${e.key}=${e.value}').join('; ');
         }
       }
     } catch (_) {
@@ -823,11 +833,7 @@ class Pan115Provider implements CloudDriveProvider {
       response = await _get(
         client,
         Uri.parse(_indexInfoUrl),
-        headers: {
-          'User-Agent': _ua,
-          'Referer': _referer,
-          'Cookie': cookie,
-        },
+        headers: {'User-Agent': _ua, 'Referer': _referer, 'Cookie': cookie},
       );
     } catch (_) {
       return Pan115CookieVerdict.networkError;
@@ -922,7 +928,11 @@ class Pan115Provider implements CloudDriveProvider {
     );
     final generation = _sessionGeneration;
     final cookieUsed = credentials.fields['cookie'] ?? '';
-    final response = await _get(client, uri, headers: _authHeaders(credentials));
+    final response = await _get(
+      client,
+      uri,
+      headers: _authHeaders(credentials),
+    );
     _throwIfRateLimited(response, '115 文件列表获取失败');
     if (response.statusCode != 200) {
       throw CloudDriveException('115 文件列表获取失败（HTTP ${response.statusCode}）');
@@ -996,7 +1006,11 @@ class Pan115Provider implements CloudDriveProvider {
     );
     final generation = _sessionGeneration;
     final cookieUsed = credentials.fields['cookie'] ?? '';
-    final response = await _get(client, uri, headers: _authHeaders(credentials));
+    final response = await _get(
+      client,
+      uri,
+      headers: _authHeaders(credentials),
+    );
     _throwIfRateLimited(response, '115 搜索失败');
     if (response.statusCode != 200) {
       throw CloudDriveException('115 搜索失败（HTTP ${response.statusCode}）');
@@ -1031,12 +1045,10 @@ class Pan115Provider implements CloudDriveProvider {
   ) async {
     final generation = _sessionGeneration;
     final cookieUsed = credentials.fields['cookie'] ?? '';
-    final response = await _postForm(
-      client,
-      Uri.parse(_addFolderUrl),
-      {'pid': parentId, 'cname': name},
-      headers: _authHeaders(credentials),
-    );
+    final response = await _postForm(client, Uri.parse(_addFolderUrl), {
+      'pid': parentId,
+      'cname': name,
+    }, headers: _authHeaders(credentials));
     _throwIfRateLimited(response, '115 创建文件夹失败');
     if (response.statusCode != 200) {
       throw CloudDriveException('115 创建文件夹失败（HTTP ${response.statusCode}）');
@@ -1076,12 +1088,11 @@ class Pan115Provider implements CloudDriveProvider {
   }) async {
     final generation = _sessionGeneration;
     final cookieUsed = credentials.fields['cookie'] ?? '';
-    final response = await _postForm(
-      client,
-      Uri.parse(_moveFileUrl),
-      {'pid': targetFolderId, 'fid': file.id, 'move_proid': ''},
-      headers: _authHeaders(credentials),
-    );
+    final response = await _postForm(client, Uri.parse(_moveFileUrl), {
+      'pid': targetFolderId,
+      'fid': file.id,
+      'move_proid': '',
+    }, headers: _authHeaders(credentials));
     _throwIfRateLimited(response, '115 移动文件失败');
     if (response.statusCode != 200) {
       throw CloudDriveException('115 移动文件失败（HTTP ${response.statusCode}）');
@@ -1208,10 +1219,12 @@ class Pan115Provider implements CloudDriveProvider {
     CloudCredentials credentials,
     String fid,
   ) async {
-    final uri = Uri.parse(_categoryUrl).replace(
-      queryParameters: {'cid': fid},
+    final uri = Uri.parse(_categoryUrl).replace(queryParameters: {'cid': fid});
+    final response = await _get(
+      client,
+      uri,
+      headers: _authHeaders(credentials),
     );
-    final response = await _get(client, uri, headers: _authHeaders(credentials));
     if (response.statusCode != 200) return '';
     final root = _jsonObject(response.body, '115 文件信息');
     final pickcode = _asString(root['pick_code']);
@@ -1240,15 +1253,13 @@ class Pan115Provider implements CloudDriveProvider {
     try {
       final response = await _get(
         client,
-        Uri.parse(_navUrl).replace(
-          queryParameters: {'ct': 'ajax', 'ac': 'nav'},
-        ),
+        Uri.parse(
+          _navUrl,
+        ).replace(queryParameters: {'ct': 'ajax', 'ac': 'nav'}),
         headers: _authHeaders(credentials),
       );
       if (response.statusCode == 200) {
-        final info = _parseAccountInfo(
-          _jsonObject(response.body, '115 账号信息'),
-        );
+        final info = _parseAccountInfo(_jsonObject(response.body, '115 账号信息'));
         if (info != null) return info;
       }
     } catch (_) {
@@ -1294,7 +1305,12 @@ class Pan115Provider implements CloudDriveProvider {
       return '';
     }
 
-    final nickname = pick(['user_name', 'nick_name', 'username', 'user_nick_name']);
+    final nickname = pick([
+      'user_name',
+      'nick_name',
+      'username',
+      'user_nick_name',
+    ]);
     var avatar = pick(['face', 'avatar', 'userface']);
     if (avatar.startsWith('//')) avatar = 'https:$avatar';
     final userId = pick(['user_id', 'uid']);
@@ -1544,9 +1560,7 @@ class Pan115Provider implements CloudDriveProvider {
     if (statusCode != 0 && statusCode != 701) {
       final msg = _asString(root['statusmsg']);
       throw CloudDriveException(
-        msg.isNotEmpty
-            ? '115 上传初始化失败：$msg'
-            : '115 上传初始化失败（错误码 $statusCode）',
+        msg.isNotEmpty ? '115 上传初始化失败：$msg' : '115 上传初始化失败（错误码 $statusCode）',
       );
     }
     final callback = root['callback'];
@@ -1662,9 +1676,7 @@ class Pan115Provider implements CloudDriveProvider {
     final info = await uploadInfo(client, credentials);
     if (!info.uploadAllowed) {
       throw CloudDriveException(
-        info.uploadAllowedMsg.isNotEmpty
-            ? info.uploadAllowedMsg
-            : '当前账号不允许上传',
+        info.uploadAllowedMsg.isNotEmpty ? info.uploadAllowedMsg : '当前账号不允许上传',
       );
     }
     if (info.sizeLimit > 0 && source.length > info.sizeLimit) {
@@ -1837,8 +1849,7 @@ class QuarkProvider implements CloudDriveProvider {
       'https://drive-pc.quark.cn/1/clouddrive/file/sort';
   static const _downloadUrl =
       'https://drive-pc.quark.cn/1/clouddrive/file/download';
-  static const _playUrl =
-      'https://drive-pc.quark.cn/1/clouddrive/file/v2/play';
+  static const _playUrl = 'https://drive-pc.quark.cn/1/clouddrive/file/v2/play';
   static const _pageSize = 50;
 
   @override
@@ -1967,7 +1978,11 @@ class QuarkProvider implements CloudDriveProvider {
         '_sort': 'file_type:asc,updated_at:desc',
       },
     );
-    final response = await _get(client, uri, headers: _authHeaders(credentials));
+    final response = await _get(
+      client,
+      uri,
+      headers: _authHeaders(credentials),
+    );
     if (response.statusCode != 200) {
       throw CloudDriveException('夸克文件列表获取失败（HTTP ${response.statusCode}）');
     }
@@ -2020,8 +2035,7 @@ class QuarkProvider implements CloudDriveProvider {
     throw UnsupportedError('夸克网盘没有站方搜索接口');
   }
 
-  static const _createFolderUrl =
-      'https://drive-pc.quark.cn/1/clouddrive/file';
+  static const _createFolderUrl = 'https://drive-pc.quark.cn/1/clouddrive/file';
   static const _moveFileUrl =
       'https://drive-pc.quark.cn/1/clouddrive/file/move';
 
@@ -2045,20 +2059,15 @@ class QuarkProvider implements CloudDriveProvider {
     String parentId,
     String name,
   ) async {
-    final uri = Uri.parse(_createFolderUrl).replace(
-      queryParameters: {'pr': 'ucpro', 'fr': 'pc'},
-    );
-    final response = await _postJson(
-      client,
-      uri,
-      {
-        'pdir_fid': parentId,
-        'file_name': name,
-        'dir_path': '',
-        'dir_init_lock': false,
-      },
-      headers: _authHeaders(credentials),
-    );
+    final uri = Uri.parse(
+      _createFolderUrl,
+    ).replace(queryParameters: {'pr': 'ucpro', 'fr': 'pc'});
+    final response = await _postJson(client, uri, {
+      'pdir_fid': parentId,
+      'file_name': name,
+      'dir_path': '',
+      'dir_init_lock': false,
+    }, headers: _authHeaders(credentials));
     if (response.statusCode != 200) {
       throw CloudDriveException('夸克创建文件夹失败（HTTP ${response.statusCode}）');
     }
@@ -2089,20 +2098,15 @@ class QuarkProvider implements CloudDriveProvider {
     String targetFolderId, {
     String? targetFolderPath,
   }) async {
-    final uri = Uri.parse(_moveFileUrl).replace(
-      queryParameters: {'pr': 'ucpro', 'fr': 'pc'},
-    );
-    final response = await _postJson(
-      client,
-      uri,
-      {
-        'action_type': 1,
-        'filelist': [file.id],
-        'to_pdir_fid': targetFolderId,
-        'exclude_fids': <String>[],
-      },
-      headers: _authHeaders(credentials),
-    );
+    final uri = Uri.parse(
+      _moveFileUrl,
+    ).replace(queryParameters: {'pr': 'ucpro', 'fr': 'pc'});
+    final response = await _postJson(client, uri, {
+      'action_type': 1,
+      'filelist': [file.id],
+      'to_pdir_fid': targetFolderId,
+      'exclude_fids': <String>[],
+    }, headers: _authHeaders(credentials));
     if (response.statusCode != 200) {
       throw CloudDriveException('夸克移动文件失败（HTTP ${response.statusCode}）');
     }
@@ -2118,18 +2122,13 @@ class QuarkProvider implements CloudDriveProvider {
   ) async {
     final headers = _authHeaders(credentials);
     // 先取原文件直链。
-    final downloadUri = Uri.parse(_downloadUrl).replace(
-      queryParameters: {'pr': 'ucpro', 'fr': 'pc'},
-    );
+    final downloadUri = Uri.parse(
+      _downloadUrl,
+    ).replace(queryParameters: {'pr': 'ucpro', 'fr': 'pc'});
     try {
-      final response = await _postJson(
-        client,
-        downloadUri,
-        {
-          'fids': [file.id],
-        },
-        headers: headers,
-      );
+      final response = await _postJson(client, downloadUri, {
+        'fids': [file.id],
+      }, headers: headers);
       if (response.statusCode == 200) {
         final root = _jsonObject(response.body, '夸克直链');
         final data = root['data'];
@@ -2147,17 +2146,12 @@ class QuarkProvider implements CloudDriveProvider {
       // 直链接口失败时落到转码流兜底。
     }
     // 兜底：转码播放接口（仍是直链数据，不嵌网页播放器）。
-    final playUri = Uri.parse(_playUrl).replace(
-      queryParameters: {'pr': 'ucpro', 'fr': 'pc'},
-    );
-    final playResponse = await _postJson(
-      client,
-      playUri,
-      {
-        'fid': file.id,
-      },
-      headers: headers,
-    );
+    final playUri = Uri.parse(
+      _playUrl,
+    ).replace(queryParameters: {'pr': 'ucpro', 'fr': 'pc'});
+    final playResponse = await _postJson(client, playUri, {
+      'fid': file.id,
+    }, headers: headers);
     if (playResponse.statusCode != 200) {
       throw CloudDriveException('夸克取直链失败（HTTP ${playResponse.statusCode}）');
     }
@@ -2272,7 +2266,8 @@ class BaiduProvider implements CloudDriveProvider {
     http.Client client,
     QrLoginSession session,
   ) async {
-    final nonce = (DateTime.now().millisecondsSinceEpoch * 1000 + 3000).toString();
+    final nonce = (DateTime.now().millisecondsSinceEpoch * 1000 + 3000)
+        .toString();
     final uri = Uri.parse(_channelUrl).replace(
       queryParameters: {
         'channel_id': session.state['sign'] ?? '',
@@ -2297,7 +2292,9 @@ class BaiduProvider implements CloudDriveProvider {
         message: '等待百度网盘 App 扫码确认',
       );
     }
-    final match = RegExp(r'\\"v\\":\\"([a-f0-9]{32})\\"').firstMatch(response.body);
+    final match = RegExp(
+      r'\\"v\\":\\"([a-f0-9]{32})\\"',
+    ).firstMatch(response.body);
     final bdussValue = match?.group(1) ?? '';
     if (bdussValue.isEmpty) {
       return const QrPollResult(
@@ -2388,7 +2385,8 @@ class BaiduProvider implements CloudDriveProvider {
     for (final part in cookie.split(';')) {
       final trimmed = part.trim();
       final eq = trimmed.indexOf('=');
-      if (eq > 0) jar[trimmed.substring(0, eq).trim()] = trimmed.substring(eq + 1).trim();
+      if (eq > 0)
+        jar[trimmed.substring(0, eq).trim()] = trimmed.substring(eq + 1).trim();
     }
     jar.addAll({
       'newlogin': '1',
@@ -2436,13 +2434,19 @@ class BaiduProvider implements CloudDriveProvider {
         'num': '$_pageSize',
       },
     );
-    final response = await _get(client, uri, headers: _authHeaders(credentials));
+    final response = await _get(
+      client,
+      uri,
+      headers: _authHeaders(credentials),
+    );
     if (response.statusCode != 200) {
       throw CloudDriveException('百度文件列表获取失败（HTTP ${response.statusCode}）');
     }
     final root = _jsonObject(response.body, '百度文件列表');
     if (_asInt(root['errno'], 0) != 0) {
-      throw CloudDriveException('百度文件列表获取失败：${_asString(root['errmsg'], '接口报错')}');
+      throw CloudDriveException(
+        '百度文件列表获取失败：${_asString(root['errmsg'], '接口报错')}',
+      );
     }
     final list = root['list'];
     final files = <CloudDriveFile>[];
@@ -2467,7 +2471,11 @@ class BaiduProvider implements CloudDriveProvider {
       case 3:
         hint = CloudFileKind.image;
     }
-    final kind = classifyCloudFile(name: name, isFolder: isFolder, providerHint: hint);
+    final kind = classifyCloudFile(
+      name: name,
+      isFolder: isFolder,
+      providerHint: hint,
+    );
     var thumb = '';
     final thumbs = item['thumbs'];
     if (thumbs is Map<String, dynamic>) {
@@ -2505,7 +2513,11 @@ class BaiduProvider implements CloudDriveProvider {
         'num': '$_pageSize',
       },
     );
-    final response = await _get(client, uri, headers: _authHeaders(credentials));
+    final response = await _get(
+      client,
+      uri,
+      headers: _authHeaders(credentials),
+    );
     if (response.statusCode != 200) {
       throw CloudDriveException('百度搜索失败（HTTP ${response.statusCode}）');
     }
@@ -2535,15 +2547,15 @@ class BaiduProvider implements CloudDriveProvider {
     final path = parentPath.endsWith('/')
         ? '$parentPath$name'
         : '$parentPath/$name';
-    final uri = Uri.parse(_xpanUrl).replace(
-      queryParameters: {'method': 'create'},
-    );
-    final response = await _postForm(
-      client,
-      uri,
-      {'path': path, 'size': '0', 'isdir': '1', 'rtype': '0'},
-      headers: _authHeaders(credentials),
-    );
+    final uri = Uri.parse(
+      _xpanUrl,
+    ).replace(queryParameters: {'method': 'create'});
+    final response = await _postForm(client, uri, {
+      'path': path,
+      'size': '0',
+      'isdir': '1',
+      'rtype': '0',
+    }, headers: _authHeaders(credentials));
     if (response.statusCode != 200) {
       throw CloudDriveException('百度创建文件夹失败（HTTP ${response.statusCode}）');
     }
@@ -2587,25 +2599,20 @@ class BaiduProvider implements CloudDriveProvider {
       throw CloudDriveException('百度移动文件失败：缺少目标文件夹路径');
     }
     final fileName = sourcePath.split('/').last;
-    final uri = Uri.parse(_xpanUrl).replace(
-      queryParameters: {'method': 'filemanager', 'opera': 'move'},
-    );
-    final response = await _postForm(
-      client,
-      uri,
-      {
-        'async': '0',
-        'filelist': jsonEncode([
-          {
-            'path': sourcePath,
-            'dest': dest,
-            'newname': fileName,
-            'ondup': 'fail',
-          },
-        ]),
-      },
-      headers: _authHeaders(credentials),
-    );
+    final uri = Uri.parse(
+      _xpanUrl,
+    ).replace(queryParameters: {'method': 'filemanager', 'opera': 'move'});
+    final response = await _postForm(client, uri, {
+      'async': '0',
+      'filelist': jsonEncode([
+        {
+          'path': sourcePath,
+          'dest': dest,
+          'newname': fileName,
+          'ondup': 'fail',
+        },
+      ]),
+    }, headers: _authHeaders(credentials));
     if (response.statusCode != 200) {
       throw CloudDriveException('百度移动文件失败（HTTP ${response.statusCode}）');
     }
@@ -2670,15 +2677,15 @@ class BaiduProvider implements CloudDriveProvider {
       throw CloudDriveException('百度取直链失败：缺少文件路径');
     }
     final uri = Uri.parse(_pcsUrl).replace(
-      queryParameters: {
-        'method': 'download',
-        'app_id': '250528',
-        'path': path,
-      },
+      queryParameters: {'method': 'download', 'app_id': '250528', 'path': path},
     );
-    final request = http.Request('GET', uri)..headers.addAll(_authHeaders(credentials));
+    final request = http.Request('GET', uri)
+      ..headers.addAll(_authHeaders(credentials));
     final resolved = await resolveRedirects(client, request);
-    return CloudDirectLink(url: resolved.url, headers: _authHeaders(credentials));
+    return CloudDirectLink(
+      url: resolved.url,
+      headers: _authHeaders(credentials),
+    );
   }
 }
 
@@ -2732,10 +2739,12 @@ class AliyunProvider implements CloudDriveProvider {
         'appEntrance': 'web',
       },
     );
-    final response = await _postJson(client, uri, {
-      'appName': 'aliyun_drive',
-      'appEntrance': 'web',
-    }, headers: {'User-Agent': _ua});
+    final response = await _postJson(
+      client,
+      uri,
+      {'appName': 'aliyun_drive', 'appEntrance': 'web'},
+      headers: {'User-Agent': _ua},
+    );
     if (response.statusCode != 200) {
       throw CloudDriveException('阿里二维码参数获取失败（HTTP ${response.statusCode}）');
     }
@@ -2752,10 +2761,7 @@ class AliyunProvider implements CloudDriveProvider {
       qrContent: codeContent,
       qrImageUrl: '',
       message: '请用阿里云盘 App 扫码确认',
-      state: {
-        't': _asString(data['t']),
-        'ck': _asString(data['ck']),
-      },
+      state: {'t': _asString(data['t']), 'ck': _asString(data['ck'])},
       expiresAt: DateTime.now().add(const Duration(seconds: 120)),
     );
   }
@@ -2765,18 +2771,20 @@ class AliyunProvider implements CloudDriveProvider {
     http.Client client,
     QrLoginSession session,
   ) async {
-    final uri = Uri.parse(_queryUrl).replace(
-      queryParameters: {
+    final uri = Uri.parse(
+      _queryUrl,
+    ).replace(queryParameters: {'appName': 'aliyun_drive', 'fromSite': '52'});
+    final response = await _postJson(
+      client,
+      uri,
+      {
+        't': session.state['t'] ?? '',
+        'ck': session.state['ck'] ?? '',
         'appName': 'aliyun_drive',
-        'fromSite': '52',
+        'appEntrance': 'web',
       },
+      headers: {'User-Agent': _ua},
     );
-    final response = await _postJson(client, uri, {
-      't': session.state['t'] ?? '',
-      'ck': session.state['ck'] ?? '',
-      'appName': 'aliyun_drive',
-      'appEntrance': 'web',
-    }, headers: {'User-Agent': _ua});
     if (response.statusCode != 200) {
       return const QrPollResult(
         status: QrPollStatus.waiting,
@@ -2854,17 +2862,18 @@ class AliyunProvider implements CloudDriveProvider {
   Future<CloudCredentials?> credentialsFromRefreshToken(
     http.Client client,
     String refreshToken,
-  ) =>
-      _exchangeToken(client, refreshToken.trim());
+  ) => _exchangeToken(client, refreshToken.trim());
 
   Future<CloudCredentials?> _exchangeToken(
     http.Client client,
     String refreshToken,
   ) async {
-    final response = await _postJson(client, Uri.parse(_tokenUrl), {
-      'grant_type': 'refresh_token',
-      'refresh_token': refreshToken,
-    }, headers: {'User-Agent': _ua});
+    final response = await _postJson(
+      client,
+      Uri.parse(_tokenUrl),
+      {'grant_type': 'refresh_token', 'refresh_token': refreshToken},
+      headers: {'User-Agent': _ua},
+    );
     if (response.statusCode != 200) return null;
     final root = _jsonObject(response.body, '阿里换取凭证');
     final accessToken = _asString(root['access_token']);
@@ -2968,7 +2977,11 @@ class AliyunProvider implements CloudDriveProvider {
       case 'image':
         hint = CloudFileKind.image;
     }
-    final kind = classifyCloudFile(name: name, isFolder: isFolder, providerHint: hint);
+    final kind = classifyCloudFile(
+      name: name,
+      isFolder: isFolder,
+      providerHint: hint,
+    );
     int? duration;
     final meta = item['video_media_metadata'];
     if (meta is Map<String, dynamic> && meta['duration'] is num) {
@@ -3110,10 +3123,814 @@ class AliyunProvider implements CloudDriveProvider {
 }
 
 // ---------------------------------------------------------------------------
+// 光鸭云盘（开放平台 OAuth）
+//
+// 协议来源：官方开放平台 API 文档 v1.3（2026-09-20）+ v1.4 变更
+// （2026-12-07，get_file_list 增加 updateAfter 参数），2026-12-10 实取
+// app.guangyapan.com/pan/docs/open-api。只按文档实现，不抄第三方驱动。
+//
+// 授权口径（文档第 1/3/4/5 章，壳内必须遵守）：
+// - 开发者应用由用户在开放平台申请，拿到 client_id（+ 登记 redirect_uri）；
+//   壳内不内置任何 client_id / sign_secret，也不编造默认值。
+// - 主路 Web OAuth 2.0 + PKCE：浏览器打开 www.guangyapan.com/oauth/，
+//   回调带 code；凭 code + code_verifier 直接调 openapi-account 的
+//   /v1/auth/token 换 Token，不经接入方应用服务器、不带 sign。
+// - Device Code 取码须接入方应用服务器用 sign_secret 签名（MD5，见
+//   [guangyaDeviceCodeSign]）并调用 /v1/auth/device/code，平台还校验
+//   服务器出口 IP 白名单；App 内没有服务器、没有密钥，所以壳内不走
+//   这条路——只提供签名纯函数与轮询 [GuangyaProvider.pollDeviceCode]，
+//   供以后接了自有服务器时用，不在本版启用。
+// - 业务接口一律 Header `x-client-id` + `Authorization: Bearer`，
+//   域名 openapi.guangyapan.com/openapi/...；错误以 HTTP 200 回包的
+//   JSON `code` 为准（0 成功；117 Token 无效→刷新重试一次；123 应用
+//   未开通能力；430 用户非会员）。写能力（建夹/重命名/移动/上传）默认
+//   关闭，未开通返回 123，本实现如实报错、不假装成功。
+// - 三方接入请求都需要开通会员（文档第 16 章末尾注意事项）。
+// - 凭证字段：access_token / refresh_token / expires_at_ms（本地算出，
+//   = 保存时 + expires_in 秒）/ client_id / user_id；存 CloudCredentialStore
+//  （与其它五家同一份混淆存储），不进日志。
+// ---------------------------------------------------------------------------
+
+/// 光鸭 PKCE verifier：32 随机字节的 base64url（无填充，43 字符）。
+/// [random] 仅单测注入固定随机；不传用 [Random.secure]。
+String guangyaPkceVerifier([Random? random]) {
+  final rng = random ?? Random.secure();
+  final bytes = List<int>.generate(32, (_) => rng.nextInt(256));
+  return base64UrlEncode(bytes).replaceAll('=', '');
+}
+
+/// 光鸭 PKCE challenge：SHA-256(verifier) 的 base64url（无填充）。
+/// RFC 7636 附录 B 向量：verifier dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk
+/// → E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM（单测钉死）。
+String guangyaCodeChallenge(String verifier) {
+  final digest = sha256.convert(utf8.encode(verifier)).bytes;
+  return base64UrlEncode(digest).replaceAll('=', '');
+}
+
+/// 光鸭 Web OAuth 授权页地址（文档 5.2）：scope 固定 `user offline`，
+/// code_challenge_method 固定 S256。
+Uri guangyaAuthorizeUrl({
+  required String clientId,
+  required String codeChallenge,
+  required String redirectUri,
+  required String state,
+}) {
+  return Uri.parse('https://www.guangyapan.com/oauth/').replace(
+    queryParameters: {
+      'client_id': clientId,
+      'response_type': 'code',
+      'scope': 'user offline',
+      'code_challenge': codeChallenge,
+      'code_challenge_method': 'S256',
+      'redirect_uri': redirectUri,
+      'state': state,
+    },
+  );
+}
+
+/// 解析 OAuth 回调查询参数（文档 5.3）：先看 error，再校验 state，
+/// 最后取 code。任一失败都抛 [CloudDriveException] 带中文原因，
+/// 绝不拿 error 去换 Token。
+String guangyaParseCallbackQuery(
+  Map<String, String> query,
+  String expectedState,
+) {
+  final error = query['error'] ?? '';
+  if (error.isNotEmpty) {
+    final description = query['error_description'] ?? '';
+    throw CloudDriveException(
+      '光鸭授权被拒绝或出错${description.isEmpty ? '' : '：$description'}（$error）',
+    );
+  }
+  if ((query['state'] ?? '') != expectedState) {
+    throw CloudDriveException('光鸭授权回调 state 不一致，可能是伪造回调，已拒绝');
+  }
+  final code = query['code'] ?? '';
+  if (code.isEmpty) {
+    throw CloudDriveException('光鸭授权回调里没有授权码 code');
+  }
+  return code;
+}
+
+/// Device 取码签名（文档 4.2，仅供接入方应用服务器用）：
+/// sign = MD5(`client_id={id}&timestamp={ts}&secret={secret}`)。
+/// 壳内不持有 sign_secret、不调用本函数取码；单测钉死一例向量。
+String guangyaDeviceCodeSign(
+  String clientId,
+  String timestamp,
+  String signSecret,
+) {
+  final plain = 'client_id=$clientId&timestamp=$timestamp&secret=$signSecret';
+  return md5.convert(utf8.encode(plain)).toString();
+}
+
+/// 光鸭业务错误码 → 中文（文档第 9 章；只翻译文档列出的码，
+/// 未列出的码原样带出 `msg`，不编造含义）。
+String guangyaErrorMessage(int code, String msg) {
+  final detail = msg.isEmpty ? '' : '：$msg';
+  switch (code) {
+    case 117:
+      return '光鸭开放令牌已失效，请重新登录';
+    case 111:
+      return '光鸭拒绝访问（111）：应用权限或 IP 白名单未配置$detail';
+    case 112:
+      return '光鸭请求参数不合法（112）$detail';
+    case 116:
+      return '光鸭签名无效（116）：请检查接入方应用服务器的签名$detail';
+    case 120:
+      return '光鸭应用 ID 或参数错误（120）：请检查 Client ID$detail';
+    case 123:
+      return '该应用未开通此能力（123），请联系光鸭平台开通$detail';
+    case 146:
+      return '光鸭文件不存在（146）';
+    case 164:
+      return '当前清晰度需要光鸭会员（164）';
+    case 167:
+      return '该文件不能播放（167）：文件审核不通过';
+    case 430:
+      return '光鸭三方接入需要开通会员（430）';
+    default:
+      return '光鸭接口返回错误 $code$detail';
+  }
+}
+
+/// Token 端点（/v1/auth/token）回包 → 凭证（纯函数，单测覆盖）。
+/// 要求 access_token 与 refresh_token 都在；expires_in 缺失时
+/// 按文档示例 7200 秒算过期时间（过期时间以实际响应为准的口径
+/// 已在注释写明，不冒充精确值）。
+CloudCredentials? guangyaCredentialsFromTokenJson(
+  Map<String, dynamic> json, {
+  required String clientId,
+  String redirectUri = '',
+  int? nowMs,
+}) {
+  final accessToken = json['access_token']?.toString() ?? '';
+  final refreshToken = json['refresh_token']?.toString() ?? '';
+  if (accessToken.isEmpty || refreshToken.isEmpty) return null;
+  final expiresIn = json['expires_in'] is num
+      ? (json['expires_in'] as num).toInt()
+      : int.tryParse(json['expires_in']?.toString() ?? '') ?? 7200;
+  final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+  return CloudCredentials(
+    fields: {
+      'client_id': clientId,
+      'access_token': accessToken,
+      'refresh_token': refreshToken,
+      'expires_at_ms': '${now + expiresIn * 1000}',
+      'user_id': json['sub']?.toString() ?? '',
+      if (redirectUri.isNotEmpty) 'redirect_uri': redirectUri,
+    },
+    savedAtMs: now,
+  );
+}
+
+/// 光鸭账号信息（get_user_info 回包；vipStatus 2 = VIP）。
+class GuangyaAccountInfo {
+  const GuangyaAccountInfo({
+    required this.userId,
+    this.nickname = '',
+    this.avatarUrl = '',
+    this.vipStatus = 1,
+    this.vipLeftSeconds = 0,
+    this.totalBytes = 0,
+    this.usedBytes = 0,
+  });
+
+  final String userId;
+  final String nickname;
+  final String avatarUrl;
+  final int vipStatus;
+  final int vipLeftSeconds;
+  final int totalBytes;
+  final int usedBytes;
+
+  bool get isVip => vipStatus == 2;
+}
+
+/// 光鸭 Device Code 取码结果（/v1/auth/device/code 回包）。
+class GuangyaDeviceCode {
+  const GuangyaDeviceCode({
+    required this.deviceCode,
+    required this.userCode,
+    required this.verificationUrl,
+    required this.verificationUriComplete,
+    required this.expiresIn,
+    required this.interval,
+  });
+
+  final String deviceCode;
+  final String userCode;
+  final String verificationUrl;
+  final String verificationUriComplete;
+  final int expiresIn;
+  final int interval;
+}
+
+/// 光鸭文件详情里取直链要用的字段（get_file_detail 回包）。
+class GuangyaFileDetail {
+  const GuangyaFileDetail({
+    required this.fileId,
+    this.bizId = '',
+    this.durationSeconds,
+  });
+
+  final String fileId;
+  final String bizId;
+  final int? durationSeconds;
+}
+
+class GuangyaProvider implements CloudDriveProvider {
+  @override
+  String get id => 'guangya';
+  @override
+  String get displayName => '光鸭云盘';
+  @override
+  String get appName => '光鸭云盘 App';
+
+  /// 根目录：文档里 parentId 为空串表示根目录；列表请求不带
+  /// parentId 参数即根目录。引擎用 rootFolderId 做“是否根目录”
+  /// 判定，空串与各处 `== rootFolderId` 比较一致（见引擎 950 行
+  /// 附近 isRoot 判定），不用占位 id 冒充。
+  @override
+  String get rootFolderId => '';
+
+  @override
+  void Function(String providerId, CloudCredentials credentials)?
+  onCredentialsRefreshed;
+
+  @override
+  void Function(String providerId, String expiredCookie)? onSessionExpired;
+
+  static const _openApiBase = 'https://openapi.guangyapan.com';
+  static const _accountBase = 'https://openapi-account.guangyapan.com';
+  static const _tokenUrl = '$_accountBase/v1/auth/token';
+  static const _deviceCodeUrl = '$_openApiBase/v1/auth/device/code';
+  static const _listUrl = '$_openApiBase/openapi/v1/file/get_file_list';
+  static const _detailUrl = '$_openApiBase/openapi/v1/file/get_file_detail';
+  static const _vodUrl = '$_openApiBase/openapi/v1/file/get_vod_download_url';
+  static const _resUrl = '$_openApiBase/openapi/v1/file/get_res_download_url';
+  static const _userInfoUrl = '$_openApiBase/openapi/v1/user/get_user_info';
+  static const _createDirUrl = '$_openApiBase/openapi/v1/file/create_dir';
+  static const _moveUrl = '$_openApiBase/openapi/v1/file/move_file';
+  static const _taskStatusUrl = '$_openApiBase/openapi/v1/file/get_task_status';
+
+  /// 列表分页大小：文档限频 get_file_list 5 次/秒/IP，100 条/页
+  /// 是文档示例 20 条的放大（仍在单次合理量级内），hasMore 按
+  /// total 推导。
+  static const _pageSize = 100;
+
+  /// 刷新提前量：过期前 2 分钟即刷新，避免播到一半 117。
+  static const _refreshMarginMs = 120 * 1000;
+
+  /// 光鸭没有扫码登录：Device 码要服务器签名、Web OAuth 要浏览器，
+  /// 两条路都不经过二维码。startCloudDriveLogin 会按 provider 类型
+  /// 分发到 OAuth 弹窗，不会调这里；直接调则如实报错、不假装扫码。
+  @override
+  Future<QrLoginSession> startQrLogin(http.Client client) async {
+    throw CloudDriveException('光鸭云盘不支持扫码登录，请用 OAuth 授权登录');
+  }
+
+  @override
+  Future<QrPollResult> pollQrLogin(
+    http.Client client,
+    QrLoginSession session,
+  ) async {
+    throw UnsupportedError('光鸭云盘没有扫码轮询，请用 OAuth 授权登录');
+  }
+
+  // -- OAuth：换 Token / 刷新 / Device 码轮询（文档第 4/5 章）--
+
+  /// Web PKCE 换 Token（文档 5.4）：POST /v1/auth/token，
+  /// grant_type=authorization_code，Header 只有 x-client-id，
+  /// 不带 timestamp/sign。成功返回凭证，失败抛中文原因。
+  Future<CloudCredentials> exchangeCode(
+    http.Client client, {
+    required String clientId,
+    required String code,
+    required String codeVerifier,
+    required String redirectUri,
+  }) async {
+    final response = await _postJson(
+      client,
+      Uri.parse(_tokenUrl),
+      {
+        'client_id': clientId,
+        'grant_type': 'authorization_code',
+        'code': code,
+        'code_verifier': codeVerifier,
+        'redirect_uri': redirectUri,
+      },
+      headers: {'x-client-id': clientId},
+    );
+    if (response.statusCode != 200) {
+      throw CloudDriveException('光鸭换取令牌失败（HTTP ${response.statusCode}）');
+    }
+    final root = _jsonObject(response.body, '光鸭换取令牌');
+    final credentials = guangyaCredentialsFromTokenJson(
+      root,
+      clientId: clientId,
+      redirectUri: redirectUri,
+    );
+    if (credentials == null) {
+      throw CloudDriveException('光鸭换取令牌失败：返回里没有 access_token');
+    }
+    return credentials;
+  }
+
+  /// 刷新 Access Token（文档 4.5）：grant_type=refresh_token，
+  /// 只带 x-client-id。成功返回新凭证（含新 refresh_token 时一并
+  /// 替换），失败返回 null（调用方按“请重新登录”处理）。
+  Future<CloudCredentials?> refreshToken(
+    http.Client client,
+    CloudCredentials credentials,
+  ) async {
+    final clientId = credentials.fields['client_id'] ?? '';
+    final refresh = credentials.fields['refresh_token'] ?? '';
+    if (clientId.isEmpty || refresh.isEmpty) return null;
+    try {
+      final response = await _postJson(
+        client,
+        Uri.parse(_tokenUrl),
+        {
+          'client_id': clientId,
+          'grant_type': 'refresh_token',
+          'refresh_token': refresh,
+        },
+        headers: {'x-client-id': clientId},
+      );
+      if (response.statusCode != 200) return null;
+      final root = _jsonObject(response.body, '光鸭刷新令牌');
+      return guangyaCredentialsFromTokenJson(
+        root,
+        clientId: clientId,
+        redirectUri: credentials.fields['redirect_uri'] ?? '',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 粘贴 refresh_token 登录（115 开放登录同款兜底）：先刷新一次，
+  /// 再调 get_user_info 验活；任一步失败返回 null。
+  Future<CloudCredentials?> credentialsFromRefreshToken(
+    http.Client client, {
+    required String clientId,
+    required String refreshToken,
+    String redirectUri = '',
+  }) async {
+    final seed = CloudCredentials(
+      fields: {
+        'client_id': clientId,
+        'refresh_token': refreshToken,
+        'access_token': '',
+        'expires_at_ms': '0',
+        if (redirectUri.isNotEmpty) 'redirect_uri': redirectUri,
+      },
+      savedAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    // 注意：这里不能直写 refreshToken(...)——本方法的同名 String
+    // 参数会遮住同名成员方法，必须显式 this. 调用。
+    final refreshed = await this.refreshToken(client, seed);
+    if (refreshed == null) return null;
+    try {
+      await accountInfo(client, refreshed);
+    } catch (_) {
+      return null;
+    }
+    return refreshed;
+  }
+
+  /// Device 取码（文档 4.1）：须由接入方应用服务器签名后调用，
+  /// 本方法只负责“拿着签好的参数发请求”，不算签名、不存密钥。
+  /// [timestamp] 与 [sign] 由服务器按 [guangyaDeviceCodeSign] 算好
+  /// 传进来；平台按 client_id 校验服务器出口 IP（未报备返回 111）。
+  Future<GuangyaDeviceCode> requestDeviceCode(
+    http.Client client, {
+    required String clientId,
+    required String projectId,
+    required String deviceId,
+    required String timestamp,
+    required String sign,
+  }) async {
+    final response = await _postJson(
+      client,
+      Uri.parse(_deviceCodeUrl),
+      {'scope': '', 'client_id': clientId, 'project_id': projectId},
+      headers: {
+        'x-client-id': clientId,
+        'timestamp': timestamp,
+        'sign': sign,
+        'x-device-id': deviceId,
+        'x-project-id': projectId,
+      },
+    );
+    if (response.statusCode != 200) {
+      throw CloudDriveException('光鸭获取设备授权码失败（HTTP ${response.statusCode}）');
+    }
+    final root = _jsonObject(response.body, '光鸭设备授权码');
+    final deviceCode = _asString(root['device_code']);
+    if (deviceCode.isEmpty) {
+      throw CloudDriveException('光鸭获取设备授权码失败：${_asString(root['msg'])}');
+    }
+    return GuangyaDeviceCode(
+      deviceCode: deviceCode,
+      userCode: _asString(root['user_code']),
+      verificationUrl: _asString(root['verification_url']),
+      verificationUriComplete: _asString(root['verification_uri_complete']),
+      expiresIn: _asInt(root['expires_in'], 120),
+      interval: _asInt(root['interval'], 3),
+    );
+  }
+
+  /// Device 轮询取 Token（文档 4.4）：授权未完成时服务端返回
+  /// 纯文本 `authorization_pending`（不是 JSON），此时返回 null
+  /// 表示继续按 interval 轮询；授权成功返回凭证；其它失败抛错。
+  Future<CloudCredentials?> pollDeviceCode(
+    http.Client client, {
+    required String clientId,
+    required String projectId,
+    required String deviceId,
+    required String deviceCode,
+  }) async {
+    final response = await _postJson(
+      client,
+      Uri.parse(_tokenUrl),
+      {
+        'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
+        'device_code': deviceCode,
+        'client_id': clientId,
+      },
+      headers: {
+        'x-client-id': clientId,
+        'x-device-id': deviceId,
+        'x-project-id': projectId,
+      },
+    );
+    if (response.statusCode != 200) return null;
+    final trimmed = response.body.trim();
+    if (trimmed == 'authorization_pending') return null;
+    final root = _jsonObject(response.body, '光鸭设备轮询');
+    return guangyaCredentialsFromTokenJson(root, clientId: clientId);
+  }
+
+  // -- 业务接口（文档第 6/7 章；全部走 _businessJson）--
+
+  /// 业务调用：先看本地过期时间（快过期先刷新），再发请求；
+  /// 业务回包 code==117（或 HTTP 401）时刷新一次并重试一次；
+  /// 刷新失败抛“请重新登录”。返回 data 对象（无 data 时为空 Map）。
+  Future<Map<String, dynamic>> _businessJson(
+    http.Client client,
+    CloudCredentials credentials,
+    Future<http.Response> Function(String accessToken) run,
+  ) async {
+    var creds = credentials;
+    final expiresAt = int.tryParse(creds.fields['expires_at_ms'] ?? '') ?? 0;
+    if (expiresAt > 0 &&
+        DateTime.now().millisecondsSinceEpoch > expiresAt - _refreshMarginMs) {
+      final refreshed = await refreshToken(client, creds);
+      if (refreshed != null) {
+        creds = refreshed;
+        onCredentialsRefreshed?.call(id, refreshed);
+      }
+    }
+    http.Response response = await run(creds.fields['access_token'] ?? '');
+    var root = _tryBusinessRoot(response);
+    var code = root == null ? -1 : _asInt(root['code']);
+    if (code == 117 || response.statusCode == 401) {
+      final refreshed = await refreshToken(client, creds);
+      if (refreshed == null) {
+        throw CloudDriveException('光鸭开放令牌已失效，请重新登录');
+      }
+      onCredentialsRefreshed?.call(id, refreshed);
+      response = await run(refreshed.fields['access_token'] ?? '');
+      root = _businessRoot(response, '光鸭业务接口');
+      code = _asInt(root['code']);
+    }
+    if (root == null) {
+      throw CloudDriveException('光鸭业务接口失败（HTTP ${response.statusCode}）');
+    }
+    if (code != 0) {
+      throw CloudDriveException(
+        guangyaErrorMessage(code, _asString(root['msg'])),
+      );
+    }
+    final data = root['data'];
+    if (data is Map<String, dynamic>) return data;
+    return const {};
+  }
+
+  /// 业务回包必须是 JSON 对象；HTTP 非 200 且不是 JSON 时按
+  /// HTTP 状态报错（文档说业务错误以 HTTP 200 + code 为准，
+  /// 非 200 属于传输层问题，不猜 code）。
+  Map<String, dynamic> _businessRoot(http.Response response, String what) {
+    if (response.statusCode != 200) {
+      throw CloudDriveException('$what失败（HTTP ${response.statusCode}）');
+    }
+    return _jsonObject(response.body, what);
+  }
+
+  /// 宽容版回包解析：HTTP 200 必须 JSON；非 200 时能解析出 JSON
+  /// 对象就按它的 code 走（供 117 重试判定），解析不出返回 null，
+  /// 调用方按 HTTP 状态报错。
+  Map<String, dynamic>? _tryBusinessRoot(http.Response response) {
+    if (response.statusCode == 200) {
+      return _jsonObject(response.body, '光鸭业务接口');
+    }
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) return decoded;
+    } catch (_) {}
+    return null;
+  }
+
+  Map<String, String> _authHeaders(CloudCredentials credentials) {
+    final clientId = credentials.fields['client_id'] ?? '';
+    return {
+      'x-client-id': clientId,
+      'Authorization': 'Bearer ${credentials.fields['access_token'] ?? ''}',
+    };
+  }
+
+  /// 账号信息（文档 7.5）：GET get_user_info，无参数。
+  Future<GuangyaAccountInfo> accountInfo(
+    http.Client client,
+    CloudCredentials credentials,
+  ) async {
+    final data = await _businessJson(
+      client,
+      credentials,
+      (token) => _get(
+        client,
+        Uri.parse(_userInfoUrl),
+        headers: _authHeaders(credentials),
+      ),
+    );
+    return GuangyaAccountInfo(
+      userId: _asString(data['userId']),
+      nickname: _asString(data['nickName']),
+      avatarUrl: _asString(data['avatar']),
+      vipStatus: _asInt(data['vipStatus'], 1),
+      vipLeftSeconds: _asInt(data['vipLeftSeconds']),
+      totalBytes: _asInt(data['totalSpace']),
+      usedBytes: _asInt(data['usedSpace']),
+    );
+  }
+
+  /// 文件详情（文档 7.2）：取 bizId 与视频时长；直链缺 bizId 时
+  /// 补查用。videoResource 只取默认分辨率那条的 duration。
+  Future<GuangyaFileDetail> fileDetail(
+    http.Client client,
+    CloudCredentials credentials,
+    String fileId,
+  ) async {
+    final data = await _businessJson(
+      client,
+      credentials,
+      (token) => _get(
+        client,
+        Uri.parse(_detailUrl).replace(queryParameters: {'fileId': fileId}),
+        headers: _authHeaders(credentials),
+      ),
+    );
+    final info = data['fileInfo'];
+    var bizId = '';
+    if (info is Map<String, dynamic>) bizId = _asString(info['bizId']);
+    int? duration;
+    final resources = data['videoResource'];
+    if (resources is List) {
+      for (final resource in resources) {
+        if (resource is! Map<String, dynamic>) continue;
+        final resInfo = resource['info'];
+        if (resInfo is Map<String, dynamic>) {
+          final d = _asInt(resInfo['duration']);
+          if (d > 0) {
+            duration = d;
+            if (resInfo['defaultResolution'] == true) break;
+          }
+        }
+      }
+    }
+    return GuangyaFileDetail(
+      fileId: fileId,
+      bizId: bizId,
+      durationSeconds: duration,
+    );
+  }
+
+  @override
+  Future<CloudFolderPage> listFolder(
+    http.Client client,
+    CloudCredentials credentials,
+    String folderId,
+    int page,
+  ) async {
+    final query = <String, String>{
+      'page': '${page - 1}',
+      'pageSize': '$_pageSize',
+      if (folderId.isNotEmpty) 'parentId': folderId,
+    };
+    final data = await _businessJson(
+      client,
+      credentials,
+      (token) => _get(
+        client,
+        Uri.parse(_listUrl).replace(queryParameters: query),
+        headers: _authHeaders(credentials),
+      ),
+    );
+    final total = _asInt(data['total']);
+    final rawList = data['list'];
+    final files = <CloudDriveFile>[];
+    if (rawList is List) {
+      for (final raw in rawList) {
+        if (raw is! Map<String, dynamic>) continue;
+        files.add(_mapListItem(raw));
+      }
+    }
+    final hasMore = total > 0
+        ? page * _pageSize < total
+        : files.length >= _pageSize;
+    return CloudFolderPage(files: files, hasMore: hasMore, total: total);
+  }
+
+  /// 列表条目归一（文档 7.1）：resType 2=文件夹；fileType 2=视频、
+  /// 1=图片、3=音频、6=字幕；其余按扩展名。bizId 放 extra 供直链用，
+  /// 不放 id 里（id 就是 fileId，详情/直链都按它寻址）。
+  CloudDriveFile _mapListItem(Map<String, dynamic> raw) {
+    final resType = _asInt(raw['resType']);
+    final isFolder = resType == 2;
+    final fileType = _asInt(raw['fileType']);
+    CloudFileKind? hint;
+    switch (fileType) {
+      case 1:
+        hint = CloudFileKind.image;
+      case 2:
+        hint = CloudFileKind.video;
+      case 3:
+        hint = CloudFileKind.audio;
+      case 6:
+        hint = CloudFileKind.subtitle;
+    }
+    final name = _asString(raw['fileName']);
+    final ctime = _asInt(raw['ctime']);
+    return CloudDriveFile(
+      id: _asString(raw['fileId']),
+      name: name,
+      isFolder: isFolder,
+      kind: classifyCloudFile(
+        name: name,
+        isFolder: isFolder,
+        providerHint: hint,
+      ),
+      sizeBytes: _asInt(raw['fileSize']),
+      modifiedMs: ctime > 0 ? ctime * 1000 : _asInt(raw['utime']) * 1000,
+      thumbnailUrl: _asString(raw['thumbnail']),
+      extra: {'bizId': _asString(raw['bizId'])},
+    );
+  }
+
+  @override
+  Future<List<CloudDriveFile>> search(
+    http.Client client,
+    CloudCredentials credentials,
+    String keyword,
+    String folderId,
+  ) async {
+    // 文档没有搜索接口：引擎改用“取列表后按名过滤”兜底（接口注释
+    // 约定），这里不假装有搜索。
+    throw UnsupportedError('光鸭开放平台没有搜索接口');
+  }
+
+  @override
+  Future<CloudDirectLink> directLink(
+    http.Client client,
+    CloudCredentials credentials,
+    CloudDriveFile file,
+  ) async {
+    final isVideo = file.kind == CloudFileKind.video;
+    var bizId = file.extra['bizId'] ?? '';
+    if (isVideo && bizId.isEmpty) {
+      // 列表没给 bizId（旧缓存条目或详情页重建的最小条目）时补查
+      // 一次详情；详情也没有就如实报错，不拼假地址。
+      bizId = (await fileDetail(client, credentials, file.id)).bizId;
+      if (bizId.isEmpty) {
+        throw CloudDriveException('该视频缺少业务 ID，无法取点播地址');
+      }
+    }
+    final Map<String, dynamic> data;
+    if (isVideo) {
+      data = await _businessJson(
+        client,
+        credentials,
+        (token) => _get(
+          client,
+          Uri.parse(
+            _vodUrl,
+          ).replace(queryParameters: {'fileId': file.id, 'bizId': bizId}),
+          headers: _authHeaders(credentials),
+        ),
+      );
+    } else {
+      data = await _businessJson(
+        client,
+        credentials,
+        (token) => _get(
+          client,
+          Uri.parse(_resUrl).replace(queryParameters: {'fileId': file.id}),
+          headers: _authHeaders(credentials),
+        ),
+      );
+    }
+    final url = _asString(data['signedURL']);
+    if (url.isEmpty) {
+      throw CloudDriveException('光鸭取直链失败：没有返回下载地址');
+    }
+    // signedURL 是带有效期的临时地址（vod 3600 秒、下载 21600 秒，
+    // 文档 12.2.4）：不长期缓存，过期时间如实记下，播放器按它判断。
+    final duration = _asInt(data['urlDuration']);
+    return CloudDirectLink(
+      url: url,
+      expiresAtMs: duration > 0
+          ? DateTime.now().millisecondsSinceEpoch + duration * 1000
+          : 0,
+    );
+  }
+
+  @override
+  Future<CloudDriveFile> createFolder(
+    http.Client client,
+    CloudCredentials credentials,
+    String parentId,
+    String name,
+  ) async {
+    final data = await _businessJson(
+      client,
+      credentials,
+      (token) => _postJson(client, Uri.parse(_createDirUrl), {
+        'dirName': name,
+        'parentId': parentId,
+        'failIfNameExist': false,
+      }, headers: _authHeaders(credentials)),
+    );
+    final fileId = _asString(data['fileId']);
+    if (fileId.isEmpty) {
+      throw CloudDriveException('光鸭新建文件夹失败：没有返回文件夹 ID');
+    }
+    return CloudDriveFile(
+      id: fileId,
+      name: _asString(data['fileName']).isEmpty
+          ? name
+          : _asString(data['fileName']),
+      isFolder: true,
+      kind: CloudFileKind.folder,
+      modifiedMs: _asInt(data['ctime']) * 1000,
+    );
+  }
+
+  @override
+  Future<void> moveFile(
+    http.Client client,
+    CloudCredentials credentials,
+    CloudDriveFile file,
+    String targetFolderId, {
+    String? targetFolderPath,
+  }) async {
+    final data = await _businessJson(
+      client,
+      credentials,
+      (token) => _postJson(client, Uri.parse(_moveUrl), {
+        'fileIds': [file.id],
+        'parentId': targetFolderId,
+      }, headers: _authHeaders(credentials)),
+    );
+    final taskId = _asString(data['taskId']);
+    if (taskId.isEmpty) return;
+    // move_file 是异步任务（文档 7.9/7.10）：按 taskId 轮询
+    // get_task_status，status 2 完成、3 失败；建议间隔 ≥1 秒。
+    for (var attempt = 0; attempt < 15; attempt++) {
+      await Future<void>.delayed(const Duration(seconds: 1));
+      final statusData = await _businessJson(
+        client,
+        credentials,
+        (token) => _postJson(client, Uri.parse(_taskStatusUrl), {
+          'taskId': taskId,
+        }, headers: _authHeaders(credentials)),
+      );
+      final status = _asInt(statusData['status']);
+      if (status == 2) return;
+      if (status == 3) {
+        throw CloudDriveException('光鸭移动失败：任务执行失败');
+      }
+    }
+    throw CloudDriveException('光鸭移动任务超时，请在网盘里确认是否已移动');
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 注册表
 // ---------------------------------------------------------------------------
 
-/// 五家网盘客户端（每次调用新建实例；阿里实例带分页 marker 缓存，
+/// 六家网盘客户端（每次调用新建实例；阿里实例带分页 marker 缓存，
 /// 移动云盘实例带短信通道记忆与分页游标缓存，引擎内只建一次、复用到底）。
 List<CloudDriveProvider> createCloudDriveProviders() => [
   Pan115Provider(),
@@ -3121,6 +3938,7 @@ List<CloudDriveProvider> createCloudDriveProviders() => [
   AliyunProvider(),
   BaiduProvider(),
   Yun139Provider(),
+  GuangyaProvider(),
 ];
 
 /// 网盘 id → 显示名（界面与站点注册共用）。
@@ -3130,4 +3948,5 @@ const cloudDriveDisplayNames = <String, String>{
   'aliyun': '阿里云盘',
   'baidu': '百度网盘',
   'yun139': '移动云盘',
+  'guangya': '光鸭云盘',
 };
