@@ -751,7 +751,13 @@ class _MpvPlayerPageState extends State<MpvPlayerPage>
     _onlineSubApplied = true;
     _defaultSubApplied = true;
     final ext = await mpvExternalSubtitleForMounted(mounted);
-    if (_disposed || generation != _loadGeneration) return;
+    if (_disposed || generation != _loadGeneration) {
+      // 切集后来迟的解析结果不挂：占位标志复位，否则残留 true
+      // 会让下一集误判在线字幕已应用（_loadEpisode 起始复位是
+      // 兜底，本处先清，窗口期内不误导 _restoreDefaultSubtitle）。
+      _onlineSubApplied = false;
+      return;
+    }
     if (ext == null) {
       _onlineSubApplied = false;
       _defaultSubApplied = false;

@@ -446,7 +446,14 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
         ),
       );
     }
-    if (_items.isEmpty) {
+    // 空判断用过滤后可见条目：整页被过滤藏空时也走空态，不画
+    // 零卡空白网格 +「没有更多了」（零卡时触底哨兵不触发）。
+    final visibleItems = ContentFilter.visibleSiteItems(
+      ContentFilterPreferences.instance.config.value,
+      _items,
+      watchedIds: ContentFilterPreferences.instance.watchedIds,
+    );
+    if (visibleItems.isEmpty) {
       return SliverMainAxisGroup(
         slivers: [
           if (widget.showFilterBar && _filterGroups.isNotEmpty)
@@ -471,11 +478,6 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
     final scaler = MediaQuery.textScalerOf(context);
     // 混排:规则把 banner / 网格 / 横条 / 文字行混在一份列表里时,
     // 按 col_type 分段画,别一股脑塞进同一个网格。
-    final visibleItems = ContentFilter.visibleSiteItems(
-      ContentFilterPreferences.instance.config.value,
-      _items,
-      watchedIds: ContentFilterPreferences.instance.watchedIds,
-    );
     final mixed =
         widget.mixedLayout &&
         itemsNeedMixedLayout(visibleItems, ruleColType: widget.ruleColType);

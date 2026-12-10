@@ -2,7 +2,20 @@ import 'dart:convert';
 
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:fqapp/services/player_menu_preferences.dart';
 import 'package:fqapp/services/subtitle_online.dart';
+
+/// 计数假源：只记 searchAll 调用，不触网。
+class _CountingSubtitleService extends OnlineSubtitleService {
+  int searchCalls = 0;
+
+  @override
+  Future<List<OnlineSubtitle>> searchAll(String keyword) async {
+    searchCalls++;
+    return const [];
+  }
+}
 
 void main() {
   group('assrt 搜索解析', () {
@@ -251,6 +264,56 @@ The.Wandering.Earth.2.2023.1080p.BluRay.x264</a></div>
         ),
       ];
       expect(AutoSubtitle.pickBest(results, 'SSIS-001')?.id, '2');
+    });
+  });
+
+  // A-B3：自动字幕认字幕显示总开关。
+  group('autoMountForTitle 字幕显示总开关门控', () {
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      AutoSubtitle.resetForTest();
+      PlayerMenuPreferences.resetForTest();
+      mountedSubtitle.value = null;
+    });
+
+    tearDown(() {
+      AutoSubtitle.resetForTest();
+      PlayerMenuPreferences.resetForTest();
+      mountedSubtitle.value = null;
+    });
+
+    test('显示关着时不搜不挂', () async {
+      PlayerMenuPreferences.subtitleVisible.value = false;
+      final service = _CountingSubtitleService();
+      await AutoSubtitle.autoMountForTitle(
+        '流浪地球2',
+        service: service,
+      );
+      expect(service.searchCalls, 0);
+      expect(mountedSubtitle.value, isNull);
+    });
+
+    test('显示开着时正常搜（空结果静默）', () async {
+      PlayerMenuPreferences.subtitleVisible.value = true;
+      final service = _CountingSubtitleService();
+      await AutoSubtitle.autoMountForTitle(
+        '流浪地球2',
+        service: service,
+      );
+      expect(service.searchCalls, 1);
+    });
+
+    test('自动开关本身关着时也不搜', () async {
+      PlayerMenuPreferences.subtitleVisible.value = true;
+      SharedPreferences.setMockInitialValues({
+        'auto_subtitle_enabled': false,
+      });
+      final service = _CountingSubtitleService();
+      await AutoSubtitle.autoMountForTitle(
+        '流浪地球2',
+        service: service,
+      );
+      expect(service.searchCalls, 0);
     });
   });
 }

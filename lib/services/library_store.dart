@@ -6,6 +6,7 @@ import 'package:hive_ce_flutter/hive_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_log.dart';
+import 'content_filter.dart';
 import 'encrypted_hive.dart';
 import 'reader_underline_store.dart';
 import 'watch_stats_store.dart';
@@ -560,6 +561,14 @@ class LibraryStore implements ReaderStore {
     await _histBox.put(id, record);
     _noteHistoryWrite(existing, record);
     await _trimHistory(id, record);
+    // 已看隐藏用的 watchedIds 是历史快照缓存：写入后立即刷新，
+    // 否则新看的记录要到重启/改设置才生效（C-B8）。只在已看隐
+    // 藏开着时刷新：关着时 watchedIds 无人消费，不付全量快照
+    // 重建的代价（热路径：history_trim_hot_path_test 守着
+    // addHistory 不重建快照）。
+    if (ContentFilterPreferences.instance.config.value.hideWatched) {
+      ContentFilterPreferences.instance.refreshWatched();
+    }
   }
 
   @override

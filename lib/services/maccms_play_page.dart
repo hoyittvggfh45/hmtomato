@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 /// 苹果CMS（MacCMS）播放页解析（学油猴脚本逻辑，代码自写、不注入）：
@@ -266,11 +267,20 @@ Future<String> _defaultPageFetcher(String url) async {
   return utf8.decode(response.bodyBytes, allowMalformed: true);
 }
 
+/// 封面反推探测共用的 client：每次探测新建 `http.Client()` 且不
+/// 关闭会泄漏连接，多候选逐个探测时尤其明显；进程内单例复用
+/// 连接池，生命周期跟随进程。
+http.Client? _sharedProbeClient;
+http.Client get _probeClient => _sharedProbeClient ??= http.Client();
+
+@visibleForTesting
+http.Client get probeClientForTest => _probeClient;
+
 Future<MacCmsProbeResponse> _defaultProber(String url) async {
   final request = http.Request('GET', Uri.parse(url))
     ..headers['User-Agent'] = _ua
     ..headers['Range'] = 'bytes=0-1023';
-  final streamed = await http.Client().send(request);
+  final streamed = await _probeClient.send(request);
   final bytes = <int>[];
   await for (final chunk in streamed.stream) {
     bytes.addAll(chunk);
