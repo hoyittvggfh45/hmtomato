@@ -81,9 +81,12 @@ class MoyiMediaCard extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  StoryCover(
-                    item: item,
-                    cacheWidth: (width * pixelRatio).ceil(),
+                  // 列表滑动（12.80）：封面单独重绘边界，标题/角标重绘不带上图片。
+                  RepaintBoundary(
+                    child: StoryCover(
+                      item: item,
+                      cacheWidth: (width * pixelRatio).ceil(),
+                    ),
                   ),
                   if (moyiIsHd(item))
                     Positioned(

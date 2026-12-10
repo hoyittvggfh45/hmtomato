@@ -26,6 +26,7 @@ import '../services/episode_source_cache.dart';
 import '../services/inline_video_playback.dart';
 
 import '../services/library_store.dart';
+import '../services/list_scroll_smooth.dart';
 import '../services/long_press_seek.dart';
 import '../services/native_player.dart';
 import '../services/playback_format.dart';
@@ -2159,6 +2160,9 @@ class _DramaPageState extends ConsumerState<DramaPage>
       onNotification: _onGridScroll,
       child: GridView.builder(
         key: Key(gridKey),
+        // 列表滑动（12.80）：视口外多预渲染 1200px；离屏卡不保活。
+        scrollCacheExtent: ListScrollSmooth.gridCacheExtent,
+        addAutomaticKeepAlives: false,
         // 顶部留白由固定区（频道条+胶卷带）承担，网格只留 12。
         padding: EdgeInsets.fromLTRB(12, 12, 12, bottomInset + 20),
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -2173,15 +2177,19 @@ class _DramaPageState extends ConsumerState<DramaPage>
               : (titleMaxLines >= 2 ? 0.47 : 0.52),
         ),
         itemCount: items.length,
-        itemBuilder: (context, index) => _BrowseCard(
-          key: ValueKey('$gridKey.${items[index].id}'),
-          item: items[index],
-          titleMaxLines: titleMaxLines,
-          // 官方网格卡点击 = 直接进播放页（cv2/c.java:371-376 →
-          // openShortSeriesActivity → ShortSeriesActivity 沉浸播放器），
-          // 不经过详情页；详情是播放页里的入口。
-          onTap: () => unawaited(_openPlayer(items[index])),
-        ),
+        itemBuilder: (context, index) {
+          // 列表滑动（12.80）：顺手预取后 6 张封面。
+          CoverPrefetcher.instance.prefetchUpcomingMedia(context, items, index);
+          return _BrowseCard(
+            key: ValueKey('$gridKey.${items[index].id}'),
+            item: items[index],
+            titleMaxLines: titleMaxLines,
+            // 官方网格卡点击 = 直接进播放页（cv2/c.java:371-376 →
+            // openShortSeriesActivity → ShortSeriesActivity 沉浸播放器），
+            // 不经过详情页；详情是播放页里的入口。
+            onTap: () => unawaited(_openPlayer(items[index])),
+          );
+        },
       ),
     );
   }
@@ -2208,6 +2216,9 @@ class _DramaPageState extends ConsumerState<DramaPage>
       onNotification: _onAdultGridScroll,
       child: GridView.builder(
         key: const Key('drama_adult_grid'),
+        // 列表滑动（12.80）：视口外多预渲染 1200px；离屏卡不保活。
+        scrollCacheExtent: ListScrollSmooth.gridCacheExtent,
+        addAutomaticKeepAlives: false,
         // 顶部留白由固定区（频道条+胶卷带）承担，网格只留 12。
         padding: EdgeInsets.fromLTRB(12, 12, 12, bottomInset + 20),
         gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -2220,6 +2231,14 @@ class _DramaPageState extends ConsumerState<DramaPage>
         itemCount: _adultDramaEntries.length,
         itemBuilder: (context, index) {
           final entry = _adultDramaEntries[index];
+          // 列表滑动（12.80）：顺手预取后 6 张封面。
+          CoverPrefetcher.instance.prefetchUpcoming(
+            context,
+            itemCount: _adultDramaEntries.length,
+            index: index,
+            coverOf: (j) => _adultDramaEntries[j].item.cover,
+            headersOf: (j) => _adultDramaEntries[j].item.coverHeaders,
+          );
           return _BrowseCard(
             key: ValueKey('drama_adult_grid.${entry.item.id}'),
             item: entry.item,
@@ -4673,10 +4692,14 @@ class _HistoryCard extends StatelessWidget {
                   fit: StackFit.expand,
                   children: [
                     LayoutBuilder(
-                      builder: (context, constraints) => StoryCover(
-                        item: item,
-                        cacheWidth: (constraints.maxWidth * pixelRatio).ceil(),
-                        alignment: Alignment.topCenter,
+                      // 列表滑动（12.80）：封面单独重绘边界，标题/进度行重绘不带上图片。
+                      builder: (context, constraints) => RepaintBoundary(
+                        child: StoryCover(
+                          item: item,
+                          cacheWidth:
+                              (constraints.maxWidth * pixelRatio).ceil(),
+                          alignment: Alignment.topCenter,
+                        ),
                       ),
                     ),
                     Center(
@@ -4855,10 +4878,14 @@ class _BrowseCard extends StatelessWidget {
                   fit: StackFit.expand,
                   children: [
                     LayoutBuilder(
-                      builder: (context, constraints) => StoryCover(
-                        item: item,
-                        cacheWidth: (constraints.maxWidth * pixelRatio).ceil(),
-                        alignment: Alignment.topCenter,
+                      // 列表滑动（12.80）：封面单独重绘边界，标题/预览层重绘不带上图片。
+                      builder: (context, constraints) => RepaintBoundary(
+                        child: StoryCover(
+                          item: item,
+                          cacheWidth:
+                              (constraints.maxWidth * pixelRatio).ceil(),
+                          alignment: Alignment.topCenter,
+                        ),
                       ),
                     ),
                     CoverPreviewLayer(
@@ -5121,6 +5148,9 @@ class _LocalListState extends State<_LocalList> {
               ? empty
               : GridView.builder(
                   key: Key('drama_${widget.channel.label}_grid'),
+                  // 列表滑动（12.80）：视口外多预渲染 1200px；离屏卡不保活。
+                  scrollCacheExtent: ListScrollSmooth.gridCacheExtent,
+                  addAutomaticKeepAlives: false,
                   // 官方 staggered 网格间距（`j0`）：左右 12dp、行/列间距 8dp。
                   padding: EdgeInsets.fromLTRB(
                     12,
@@ -5142,6 +5172,12 @@ class _LocalListState extends State<_LocalList> {
                       return const _ListEndFooter();
                     }
                     final item = filtered[index];
+                    // 列表滑动（12.80）：顺手预取后 6 张封面。
+                    CoverPrefetcher.instance.prefetchUpcomingMedia(
+                      context,
+                      filtered,
+                      index,
+                    );
                     return _HistoryCard(
                       key: ValueKey(
                         'drama_local_${widget.channel.label}_${item.id}',

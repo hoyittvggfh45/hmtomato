@@ -89,6 +89,7 @@ import 'services/zakatv_builtin.dart';
 import 'services/short_series_font_scale.dart';
 import 'services/playlet_share.dart';
 import 'services/poster_cache.dart';
+import 'services/list_scroll_smooth.dart';
 import 'services/actress_fav_store.dart';
 import 'services/shelf_store.dart';
 import 'services/follow_checker.dart';
@@ -456,6 +457,10 @@ Future<void> _initializeLocalData() async {
   }
   // 海报缓存的字节预算清扫：超额时删最旧的图。失败不影响任何页面。
   unawaited(PosterCache.instance.enforceBudget());
+  // 列表滑动：内存解码图上限提到 192MB / 500 张（默认 100MB 下长滑
+  // 150 张就逐出重解），与磁盘 256MB 预算同量级；小米 TRIM 通道仍可
+  // 随时清掉内存缓存，不动磁盘。见 list_scroll_smooth.dart。
+  ListScrollSmooth.configureImageCache();
   // 小米澎湃 OS 公平运行内存：注册 TRIM/KILL 通道回调。必须在启动时构造，
   // 否则广播到达时 Dart 侧还没有处理函数，原生侧只能按“未处理”回。
   // 注册失败只退化为「无公平内存回调」，不许拖住启动（20261129 加固）。

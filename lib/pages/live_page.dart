@@ -8,6 +8,7 @@ import '../services/live_api.dart';
 import '../services/live_catchup.dart';
 import '../services/live_drm.dart';
 import '../services/live_epg.dart';
+import '../services/list_scroll_smooth.dart';
 import '../services/live_platform.dart';
 import '../services/live_settings.dart';
 import '../services/live_sleep_timer.dart';
@@ -886,6 +887,9 @@ class _LivePageState extends State<LivePage> {
                 child: ListView.builder(
                   key: const ValueKey('live-epg-list'),
                   controller: scroll,
+                  // 列表滑动（12.80）：视口外多预渲染 800px；行无跨屏状态，离屏不保活。
+                  scrollCacheExtent: ListScrollSmooth.listCacheExtent,
+                  addAutomaticKeepAlives: false,
                   itemCount: list.length,
                   itemBuilder: (itemContext, index) {
                     final item = list[index];
@@ -1790,6 +1794,11 @@ class _LivePageState extends State<LivePage> {
       child: ListView.builder(
         key: const ValueKey('live-channel-list'),
         padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+        // 列表滑动（12.80）：视口外多预渲染 800px；行高固定 48（_gridCell）
+        // + 上下各 3 padding = 54，itemExtent 免逐行测量；行无跨屏状态，离屏不保活。
+        scrollCacheExtent: ListScrollSmooth.listCacheExtent,
+        addAutomaticKeepAlives: false,
+        itemExtent: 54.0,
         itemCount: rows,
         itemBuilder: (context, index) {
           return Padding(
