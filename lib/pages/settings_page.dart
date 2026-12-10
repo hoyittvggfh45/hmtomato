@@ -24,6 +24,7 @@ import '../services/library_store.dart';
 import '../services/live_settings.dart';
 import '../services/midnight_gate.dart';
 import '../services/player_menu_preferences.dart';
+import '../services/page_purify.dart';
 import '../services/subtitle_online.dart';
 import '../services/site_health.dart';
 import '../widgets/settings/settings_widgets.dart';
@@ -81,6 +82,7 @@ class SettingsPage extends StatelessWidget {
           _filmStripPreviewItem(),
           _autoSubtitleItem(),
           _subtitleVisibleItem(),
+          _pagePurifyItem(),
           _adultContentItem(),
           if (!isWindowsDesktop)
             SettingsItem(
@@ -866,6 +868,27 @@ class SettingsPage extends StatelessWidget {
     onTap: (context, setState) => unawaited(
       PlayerMenuPreferences.setSubtitleVisible(
         !PlayerMenuPreferences.subtitleVisible.value,
+      ),
+    ),
+  );
+
+  /// 页面净化总开关（默认开，B-B5）：网页爬取抽取前去广告/弹窗/
+  /// 悬浮层，详情工具行同款开关；关=只去 script/style 等噪声。
+  SettingsItem _pagePurifyItem() => SettingsItem(
+    icon: LucideIcons.sparkles,
+    title: '页面净化',
+    subtitle: '网页爬取时去掉广告、弹窗与悬浮层',
+    trailingBuilder: (context) => ValueListenableBuilder<bool>(
+      valueListenable: PagePurifyPreferences.enabled,
+      builder: (context, value, _) => SettingsSwitch(
+        value: value,
+        semanticLabel: '页面净化',
+        onChanged: (v) => unawaited(PagePurifyPreferences.setEnabled(v)),
+      ),
+    ),
+    onTap: (context, setState) => unawaited(
+      PagePurifyPreferences.setEnabled(
+        !PagePurifyPreferences.enabled.value,
       ),
     ),
   );

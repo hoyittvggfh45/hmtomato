@@ -46,7 +46,8 @@ enum PurifyReason {
   /// iframe/img 的 src 命中广告投放域名。
   adNetwork,
 
-  /// display:none / visibility:hidden / hidden 属性。
+  /// display:none / visibility:hidden / hidden 属性（C-B10 起只删
+  /// 其中带广告信号的；无广告信号的隐藏节点按 keep 保留）。
   hidden,
 
   /// fixed/absolute 悬浮层且几乎无正文。
@@ -133,6 +134,10 @@ class PagePurify {
   };
 
   /// 命中即保留的正文/播放器类名（白名单优先于黑名单）。
+  ///
+  /// C-B10：补 banner/modal/overlay 系内容类名——hero 横幅、轮播、
+  /// 选集弹层、播放器控件层即使带了可疑词也不删。匹配按 token 前缀
+  /// 算（见 [_matchesAllowKeyword]），`cover` 不会误救 `discover`。
   static const Set<String> allowKeywords = <String>{
     'article-body',
     'post-content',
@@ -142,6 +147,20 @@ class PagePurify {
     'episode-list',
     'chapter-content',
     'content-body',
+    'hero',
+    'hero-banner',
+    'slider',
+    'carousel',
+    'cover',
+    'poster',
+    'modal-content',
+    'modal-dialog',
+    'episode-modal',
+    'player-overlay',
+    'video-overlay',
+    'controls-overlay',
+    'player-controls',
+    'video-controls',
   };
 
   /// 命中即保留的标签（白名单优先于黑名单）。
@@ -185,9 +204,15 @@ class PagePurify {
   };
 
   /// 判定一个元素：保留或带原因移除。
+  ///
+  /// [protectedAncestors] 由 [purifyDocument] 一次算好传入：受保护
+  /// 内容（正文/播放器/选集/视频）的祖先容器一律保留，否则选集弹层
+  ///（modal 包 episode-list）会连内容一起被端掉。单测直接调本
+  /// 方法时不传，只享受 video/audio 直系祖先豁免。
   static PurifyDecision classifyElement(
     dom.Element element, {
     PagePurifyConfig config = PagePurifyConfig.defaults,
+    Set<dom.Element>? protectedAncestors,
   }) {
     if (!config.enabled) return const PurifyDecision.keep();
     final tag = element.localName ?? '';
@@ -199,23 +224,53 @@ class PagePurify {
     final style = (element.attributes['style'] ?? '').toLowerCase();
     final haystack = '$id $className';
 
-    // 白名单类名优先：正文容器即使带了可疑词也不删。
+    // 白名单类名优先：正文容器即使带了可疑词也不删。token 前缀匹
+    // 配（`hero` 救 `hero-banner`，不救 `superhero-ad` 这类
+    // 拼词；`cover` 不救 `discover`）。
     for (final keyword in <String>{
       ...allowKeywords,
       ...config.extraAllowKeywords,
     }) {
-      if (_matchesKeyword(haystack, keyword)) {
+      if (_matchesAllowKeyword(haystack, keyword)) {
         return const PurifyDecision.keep();
       }
     }
 
-    // 隐藏节点：display:none / visibility:hidden / hidden 属性。
+    // 内容容器豁免（purifyDocument 批量算好的祖先集），与 video/
+    // audio 直系祖先豁免：容器本身不删——否则选集弹层（modal 包
+    // episode-list）会连内容一起被端掉。
+    if (protectedAncestors != null &&
+        protectedAncestors.contains(element)) {
+      return const PurifyDecision.keep();
+    }
+    if (element.querySelector('video, audio') != null) {
+      return const PurifyDecision.keep();
+    }
+
+    // 隐藏节点：C-B10 只删广告类——选集/懒加载区常年 display:none，
+    // 无广告信号一律保留；带广告关键词或广告投放域名才删。
     if (element.attributes.containsKey('hidden') ||
         style.contains('display:none') ||
         style.contains('display: none') ||
         style.contains('visibility:hidden') ||
         style.contains('visibility: hidden')) {
-      return const PurifyDecision.remove(PurifyReason.hidden);
+      for (final keyword in <String>{
+        ...blockKeywords,
+        ...config.extraBlockKeywords,
+      }) {
+        if (_matchesKeyword(haystack, keyword)) {
+          return const PurifyDecision.remove(PurifyReason.adKeyword);
+        }
+      }
+      if (element.localName == 'iframe' || element.localName == 'img') {
+        final src = (element.attributes['src'] ?? '').toLowerCase();
+        for (final host in adNetworkHosts) {
+          if (src.contains(host)) {
+            return const PurifyDecision.remove(PurifyReason.adNetwork);
+          }
+        }
+      }
+      return const PurifyDecision.keep();
     }
 
     // 广告关键词：id/class 命中。
@@ -309,11 +364,36 @@ class PagePurify {
     elements.sort(
       (a, b) => _depth(b).compareTo(_depth(a)),
     );
+    // 受保护内容的祖先容器集：先算一次，判定只查集不扫子孙。
+    final allow = <String>{
+      ...allowKeywords,
+      ...config.extraAllowKeywords,
+    };
+    final protectedAncestors = <dom.Element>{};
+    for (final element in elements) {
+      final tag = element.localName ?? '';
+      var isProtected = allowTags.contains(tag);
+      if (!isProtected) {
+        final hay =
+            '${element.id} ${element.attributes['class'] ?? ''}'.toLowerCase();
+        isProtected = allow.any((k) => _matchesAllowKeyword(hay, k));
+      }
+      if (!isProtected) continue;
+      var ancestor = element.parent;
+      while (ancestor != null) {
+        if (ancestor is dom.Element) protectedAncestors.add(ancestor);
+        ancestor = ancestor.parent;
+      }
+    }
     var removed = 0;
     for (final element in elements) {
       // 父节点已删时子节点已不在树上，跳过。
       if (element.parent == null) continue;
-      final decision = classifyElement(element, config: config);
+      final decision = classifyElement(
+        element,
+        config: config,
+        protectedAncestors: protectedAncestors,
+      );
       if (decision.keep) {
         kept++;
       } else {
@@ -328,6 +408,49 @@ class PagePurify {
       kept: kept,
       removedByReason: removedByReason,
     );
+  }
+
+  /// 影子模式（C-B1 接线前验误删率）：对同一份 HTML 跑净化，对比
+  /// 受保护选择器在净化前后的命中数；任何受保护内容消失都记进
+  /// [PurifyShadowReport.protectedLost]。只读不落盘、不改开关。
+  static const List<String> protectedSelectors = <String>[
+    'video',
+    'audio',
+    'article',
+    'main',
+    '.episode-list',
+    '.player-container',
+    '.video-player',
+    '.hero',
+    '.hero-banner',
+    '.chapter-content',
+    '.detail-content',
+  ];
+
+  static PurifyShadowReport shadowReport(
+    String html, {
+    PagePurifyConfig config = PagePurifyConfig.defaults,
+  }) {
+    int count(dom.Document doc, String selector) {
+      try {
+        return doc.querySelectorAll(selector).length;
+      } catch (_) {
+        return 0;
+      }
+    }
+
+    final before = html_parser.parse(html);
+    final beforeCounts = <String, int>{
+      for (final s in protectedSelectors) s: count(before, s),
+    };
+    final doc = html_parser.parse(html);
+    final purify = purifyDocument(doc, config: config);
+    final lost = <String, int>{};
+    for (final s in protectedSelectors) {
+      final b = beforeCounts[s] ?? 0;
+      if (b > 0 && count(doc, s) == 0) lost[s] = b;
+    }
+    return PurifyShadowReport(purify: purify, protectedLost: lost);
   }
 
   /// 解析 HTML、净化、返回 body 内层 HTML（爬取管线直接用）。
@@ -351,6 +474,19 @@ class PagePurify {
     return depth;
   }
 
+  /// 白名单匹配：按空白切 token（class 本就是空白分隔；连字符留
+  /// 在 token 内，`episode-list` 才匹配得上），token 全等、或以
+  /// `keyword-` 开头、或以 `-$keyword` 结尾才算命中。`cover`
+  /// 不救 `discover-banner`，`hero` 能救 `hero-banner`。
+  static bool _matchesAllowKeyword(String haystack, String keyword) {
+    final word = keyword.toLowerCase();
+    final tokens = haystack.split(RegExp(r'\s+')).where((t) => t.isNotEmpty);
+    return tokens.any(
+      (t) =>
+          t == word || t.startsWith('$word-') || t.endsWith('-$word'),
+    );
+  }
+
   static bool _matchesKeyword(String haystack, String keyword) {
     final word = keyword.toLowerCase();
     if (word.length <= 3) {
@@ -362,6 +498,21 @@ class PagePurify {
     }
     return haystack.contains(word);
   }
+}
+
+/// 影子模式一次的汇总：净化汇总 + 丢失的受保护选择器（选择器 →
+/// 净化前命中数）。[hasLoss] 为真说明净化误删了受保护内容。
+@immutable
+class PurifyShadowReport {
+  const PurifyShadowReport({
+    required this.purify,
+    required this.protectedLost,
+  });
+
+  final PagePurifyReport purify;
+  final Map<String, int> protectedLost;
+
+  bool get hasLoss => protectedLost.isNotEmpty;
 }
 
 /// 页面净化总开关：内存态 + SharedPreferences 持久化（默认开）。

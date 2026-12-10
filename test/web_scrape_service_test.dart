@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:fqapp/services/page_purify.dart';
 import 'package:fqapp/web_scrape/verification_detector.dart';
 import 'package:fqapp/web_scrape/web_scrape_service.dart';
 
@@ -157,6 +158,78 @@ void main() {
       });
       await service.scrape('https://example.com/n/9', ScrapeMode.novel);
       expect(seen, <String>['https://example.com/n/9']);
+    });
+  });
+
+  group('C-B1 净化接线：抽取走 HtmlUtils.clean', () {
+    tearDown(PagePurifyPreferences.resetForTest);
+
+    test('general 模式丢广告链接，标题仍从原文取，html 字段仍存原文', () async {
+      const html = '''
+<html><head><title>示例站</title></head><body>
+<div class="ad-banner"><a href="/ad/1">广告链接</a></div>
+<a href="/vod/detail/1.html">第一部</a>
+</body></html>''';
+      final service = WebScrapeService.forTest((_) async => resp(html));
+      final result = await service.scrape(
+        'https://example.com/list',
+        ScrapeMode.general,
+      );
+      expect(result.pageTitle, '示例站');
+      expect(result.html, html);
+      expect(
+        result.links.map((l) => l.url),
+        <String>['https://example.com/vod/detail/1.html'],
+      );
+    });
+
+    test('novel 模式丢广告段落，留正文', () async {
+      const html = '''
+<html><body>
+<div class="popup"><p>弹窗广告段落</p></div>
+<p>第一章 开始了</p><p>第二段正文内容</p>
+</body></html>''';
+      final service = WebScrapeService.forTest((_) async => resp(html));
+      final result = await service.scrape(
+        'https://example.com/n/1',
+        ScrapeMode.novel,
+      );
+      expect(result.paragraphs, <String>['第一章 开始了', '第二段正文内容']);
+    });
+
+    test('video 模式走原文：iframe 视频源不被 clean 去掉', () async {
+      const html = '''
+<html><body>
+<video src="/v.mp4"></video>
+<iframe src="https://player.example.com/embed/1"></iframe>
+</body></html>''';
+      final service = WebScrapeService.forTest((_) async => resp(html));
+      final result = await service.scrape(
+        'https://example.com/v/1',
+        ScrapeMode.video,
+      );
+      expect(result.videoUrls, <String>[
+        'https://example.com/v.mp4',
+        'https://player.example.com/embed/1',
+      ]);
+    });
+
+    test('净化总开关关时抽取不过启发式，广告链接保留', () async {
+      await PagePurifyPreferences.setEnabled(false);
+      const html = '''
+<html><body>
+<div class="ad-banner"><a href="/ad/1">广告链接</a></div>
+<a href="/vod/detail/1.html">第一部</a>
+</body></html>''';
+      final service = WebScrapeService.forTest((_) async => resp(html));
+      final result = await service.scrape(
+        'https://example.com/list',
+        ScrapeMode.general,
+      );
+      expect(
+        result.links.map((l) => l.url),
+        contains('https://example.com/ad/1'),
+      );
     });
   });
 }
