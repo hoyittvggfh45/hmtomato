@@ -21,6 +21,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/drama_site_content.dart';
 import '../services/drama_site_play.dart';
+import '../hiker/hiker_sites.dart';
 import 'auto_offline.dart';
 import 'cloud_115_offline.dart';
 import 'cloud_credential_store.dart';
@@ -30,6 +31,7 @@ import 'cloud_drive_types.dart';
 import 'cloud_providers.dart';
 import 'magnet_offline.dart';
 import 'tg_bot_magnet.dart';
+import 'tg_bot_router.dart';
 
 typedef Pan115TasksLoader = Future<List<Pan115OfflineTask>> Function();
 typedef Pan115QuotaLoader = Future<({int total, int used})?> Function();
@@ -279,8 +281,15 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
 
   /// 起轮询：生产走 Bot API long polling + 引擎 115 提交/
   /// 任务列表；去重指纹与自动离线共用 SubmittedOfflineLinks。
+  /// 每条 update 的原文还经 TgBotMessageRouter 分流：磁力进
+  /// 演员库增量层、海阔口令进规则区（115 提交仍由轮询器做，
+  /// 路由不重复提交）。路由接在构造好的轮询器上（不在 builder
+  /// 签名里加参数：Dart 函数类型要求注入字面量接受全部具名
+  /// 参数，加参会让旧注入编译失败；构造器已带 onUpdateText
+  /// 的注入予以保留）。
   void _startBotPoller(String token) {
     _botPoller?.stop();
+    final router = TgBotMessageRouter.production(haikuoStore: haikuoStore);
     final builder =
         widget.buildBotPoller ??
         ({
@@ -310,6 +319,12 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
       listTasks: _loadTasks,
       onEvent: _onBotEvent,
     );
+    poller.onUpdateText ??= (text) async {
+      final result = await router.routeText(text);
+      if (!mounted || !result.hasRouted) return;
+      setState(() => _botStatus = result.summaryText);
+      _snack(result.summaryText);
+    };
     _botPoller = poller;
     setState(() => _botStatus = '轮询进行中：发磁力给机器人即可自动离线');
     unawaited(poller.start());
