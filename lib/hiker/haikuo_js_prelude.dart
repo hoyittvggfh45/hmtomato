@@ -280,6 +280,33 @@ function __hkMergeHeaders(headers) {
   }
   return out;
 }
+// fypage 多步链式算式（官方 CommonParser/HttpParser 口径，规格 §3）：
+// fypage@<op1>@<op2>@...@<后缀>，从当前页出发按 + - * / 顺序执行
+// （除法向零取整），末段为字面后缀；无算符的段忽略；除零与非数字
+// 段跳过不算（官方遇此抛错，壳内不让整条地址崩掉）。先于裸 fypage
+// 替换，否则裸替换会把带 @ 的形态截断。
+// 与旧两形态不等价：fypage@-1@*20@ 旧值 -1,19,39，现 0,20,40；
+// fypage@0@*20@ 旧值 0,20,40，现 20,40,60。
+function __hkExpandFypage(out, page) {
+  var p = Number(page || 1) || 1;
+  return String(out || '').replace(/fypage@((?:(?!fypage@)[^\s;])*)/g, function (m, body) {
+    var parts = String(body || '').split('@');
+    var v = p;
+    for (var i = 0; i < parts.length - 1; i++) {
+      var t = parts[i];
+      var op = t.charAt(0);
+      if (op !== '+' && op !== '-' && op !== '*' && op !== '/') continue;
+      var num = t.substring(1);
+      if (!/^\d+$/.test(num)) continue;
+      var n = Number(num);
+      if (op === '+') v = v + n;
+      else if (op === '-') v = v - n;
+      else if (op === '*') v = v * n;
+      else if (op === '/' && n !== 0) v = Math.trunc(v / n);
+    }
+    return String(Math.trunc(v)) + parts[parts.length - 1];
+  });
+}
 function __hkSubstituteFetchUrl(url) {
   // 与一期 substituteTemplates 同口径的常用部分：模板占位在
   // fetch 时按当前分类/页码代入（分段形态的 MY_URL 不走这里）。
@@ -292,8 +319,7 @@ function __hkSubstituteFetchUrl(url) {
     if (page === 1) out = fp[1];
     else out = out.replace(/\[firstPage=[^\]]*\]/, '');
   }
-  out = out.replace(/fypage@(-?\d+)@\*(-?\d+)@/g, function (m, s, st) { return String(Number(s) + (page - 1) * Number(st)); });
-  out = out.replace(/fypage@(-?\d+)(?!@)/g, function (m, off) { return String(page + Number(off)); });
+  out = __hkExpandFypage(out, page);
   out = out.replace(/\bfypage\b/g, String(page));
   out = out.replace(/\bfyclass\b/g, String(ctx.cls || ''));
   out = out.replace(/\bfyarea\b/g, String(ctx.area || ''));
