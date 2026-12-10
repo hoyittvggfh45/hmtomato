@@ -82,6 +82,8 @@ class ActressDbManagePage extends StatefulWidget {
     this.linkRewriteScanner,
     this.linkRewriteFormatProbe,
     this.linkRewriteRunner,
+    this.batchLinkRewriteScanner,
+    this.batchLinkRewriteRunner,
     this.onlineEntryLoader,
     this.onlineImportStarter,
     this.deadlinkCenter,
@@ -138,6 +140,25 @@ class ActressDbManagePage extends StatefulWidget {
     required String newHostInput,
   })?
   linkRewriteRunner;
+
+  // —— 批量更换老域名接缝（2026-12-10 用户令） ——
+  /// 批量盘点（测试注入假件；默认真引擎：自动扫全部库数
+  /// who's 老域名，searchHost 非空时手动查指定域名）。
+  final Future<List<BatchLinkScanEntry>> Function(
+    List<({String name, String dbPath, bool isImported})> libraries, {
+    String? searchHost,
+  })?
+  batchLinkRewriteScanner;
+
+  /// 批量执行（测试注入假件；默认真引擎：逐库串行换域名，
+  /// 失败从 .bak 还原该库）。
+  final Future<List<BatchLinkSwapEntry>> Function({
+    required List<String> dbPaths,
+    required String newHostInput,
+    void Function(int done, int total, String dbPath)? onProgress,
+    bool Function()? isCancelled,
+  })?
+  batchLinkRewriteRunner;
 
   // —— 在线数据库（插件仓库）接缝（2026-12-05 在线导入对齐批） ——
   /// 在线条目装载（测试注入假件；默认拉插件仓库索引找官方
@@ -506,6 +527,60 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
     }
   }
 
+  /// 批量更换老域名（2026-12-10 用户令）：一点就把全部挂载库
+  /// ＋导入库都扫一遍，每库写明老域名共多少条、分布在哪些字段；
+  /// 勾上要换的库、确认新域名，点一次逐库换。外置库是导入来源、
+  /// 本页不写它，不进批量列表。
+  var _batchRunning = false;
+
+  Future<void> _showBatchLinkRewrite() async {
+    if (_batchRunning || LinkHostSwapHub.instance.running) return;
+    final libraries = <({String name, String dbPath, bool isImported})>[
+      for (final entry in _mountEntries)
+        (name: entry.name, dbPath: entry.path, isImported: false),
+    ];
+    final importedPath = _status?.infoOf(ActressDbSlot.imported).dbPath ?? '';
+    if (importedPath.isNotEmpty && File(importedPath).existsSync()) {
+      libraries.add(
+        (name: '导入库', dbPath: importedPath, isImported: true),
+      );
+    }
+    if (libraries.isEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('没有可换的库：先挂载或导入一个数据库')));
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _BatchHostSwapDialog(
+        libraries: libraries,
+        scanner:
+            widget.batchLinkRewriteScanner ??
+            const ActressDbLinkRewriter().scanAllWhosLegacy,
+        onRun:
+            widget.batchLinkRewriteRunner ??
+            const ActressDbLinkRewriter().swapAllWhosLegacyBatch,
+        onRunningChanged: (running) {
+          if (mounted) setState(() => _batchRunning = running);
+        },
+        // 批量结果由弹窗自己报逐库行数；宿主只在含导入库时
+        // 让读库层重读（文件已变），挂载库刷新列表。
+        onSwapped: (swappedPaths) {
+          if (swappedPaths.contains(importedPath)) {
+            unawaited(_notifyLibraryChanged());
+            unawaited(_refresh());
+          } else {
+            unawaited(_refreshMounts());
+          }
+        },
+      ),
+    );
+    if (!mounted) return;
+    if (_batchRunning) setState(() => _batchRunning = false);
+    await _refreshMounts();
+  }
+
   /// 自动补换老域名（2026-12-07 用户令「重新挂载又要换」）：
   /// 挂载完 / 打开挂载库前调一次。用户上次手动换过哪个新域名，
   /// 这里就照它自动再换一次——覆盖安装、卸载重装、从 MYTV/db
@@ -630,6 +705,19 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
             '和女优库分开，不进女优名单与搜索。',
             style: TextStyle(color: Neon.textDim, fontSize: 12),
           ),
+          const SizedBox(height: 8),
+          OutlinedButton(
+            key: const ValueKey('batch-link-rewrite-open'),
+            onPressed: (_batchRunning ||
+                    LinkHostSwapHub.instance.running ||
+                    (_mountEntries.isEmpty &&
+                        (_status?.infoOf(ActressDbSlot.imported).dbPath ??
+                                '')
+                            .isEmpty))
+                ? null
+                : () => unawaited(_showBatchLinkRewrite()),
+            child: const Text('批量更换老域名'),
+          ),
           for (final entry in _mountEntries) ...[
             const SizedBox(height: 8),
             Row(
@@ -645,7 +733,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
                 ),
                 TextButton(
                   key: ValueKey('mount-rewrite-host-${entry.path}'),
-                  onPressed: _mountBusy
+                  onPressed: (_mountBusy || _batchRunning)
                       ? null
                       : () => unawaited(
                           _showLinkRewrite(
@@ -2360,6 +2448,466 @@ class _HostSwapDialogState extends State<_HostSwapDialog> {
             onPressed: _running ? null : _run,
             child: Text(_running ? '更换中…' : '更换'),
           ),
+      ],
+    );
+  }
+}
+
+/// 「批量更换老域名」弹窗（2026-12-10 用户令）：
+/// - 自动查找：打开先扫全部挂载库＋导入库，逐库列老域名
+///   共多少条、分布在哪些字段；命中 0 的库明示「不用换」、
+///   默认不勾选；扫失败的库置灰、给中文原因、不可勾选。
+/// - 手动查找：输入一个域名查，只数该域名的命中；只有
+///   who's 老域名可换，其他域名只展示、不给替换入口。
+/// - 执行前每库先备份 .bak，逐库串行换、逐库报数，失败
+///   的库从备份还原、不挡其他库；换完不关窗。
+/// - 关窗＝取消剩余未跑的库（已跑完的不动、正在跑的那一份
+///   跑完当前事务为止）。
+class _BatchHostSwapDialog extends StatefulWidget {
+  const _BatchHostSwapDialog({
+    required this.libraries,
+    required this.scanner,
+    required this.onRun,
+    required this.onRunningChanged,
+    required this.onSwapped,
+  });
+
+  final List<({String name, String dbPath, bool isImported})> libraries;
+  final Future<List<BatchLinkScanEntry>> Function(
+    List<({String name, String dbPath, bool isImported})> libraries, {
+    String? searchHost,
+  })
+  scanner;
+  final Future<List<BatchLinkSwapEntry>> Function({
+    required List<String> dbPaths,
+    required String newHostInput,
+    void Function(int done, int total, String dbPath)? onProgress,
+    bool Function()? isCancelled,
+  })
+  onRun;
+  final void Function(bool running) onRunningChanged;
+  final void Function(List<String> swappedPaths) onSwapped;
+
+  @override
+  State<_BatchHostSwapDialog> createState() => _BatchHostSwapDialogState();
+}
+
+class _BatchHostSwapDialogState extends State<_BatchHostSwapDialog> {
+  final _newHostController = TextEditingController(
+    text: kWhosCurrentLinkHost,
+  );
+  final _manualHostController = TextEditingController(
+    text: kWhosLegacyLinkHost,
+  );
+  List<BatchLinkScanEntry>? _entries;
+  final _selected = <String>{};
+  var _manual = false;
+  var _scanning = true;
+  String? _scanError;
+  String? _scanProgress;
+  var _running = false;
+  String? _progress;
+  var _cancelled = false;
+  String? _runError;
+  final _results = <String, BatchLinkSwapEntry>{};
+
+  /// 手动查找当前查的域名（小写）；自动模式恒为老域名。
+  String get _searchedHost =>
+      _manual ? _manualHostController.text.trim().toLowerCase() : kWhosLegacyLinkHost;
+
+  /// 本轮能不能换：自动模式恒可换；手动模式只有查的是老域名才可换。
+  bool get _canSwap => _searchedHost == kWhosLegacyLinkHost;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadRememberedHost());
+    unawaited(_scanAll());
+  }
+
+  @override
+  void dispose() {
+    _cancelled = true;
+    _newHostController.dispose();
+    _manualHostController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadRememberedHost() async {
+    try {
+      final remembered = await LinkSwapMemory.instance.defaultNewHost();
+      if (!mounted || remembered == null || remembered.isEmpty) return;
+      if (_newHostController.text.trim() != kWhosCurrentLinkHost) return;
+      setState(() => _newHostController.text = remembered);
+    } catch (_) {}
+  }
+
+  Future<void> _scanAll() async {
+    setState(() {
+      _scanning = true;
+      _scanError = null;
+      _scanProgress = '正在盘点第 1/${widget.libraries.length} 个…';
+    });
+    try {
+      final entries = await widget.scanner(
+        widget.libraries,
+        searchHost: _manual ? _searchedHost : null,
+      );
+      if (!mounted) return;
+      setState(() {
+        _entries = entries;
+        _scanning = false;
+        _selected
+          ..clear()
+          ..addAll(
+            entries
+                .where((e) => e.scanErrorZh == null && e.legacyRows > 0)
+                .map((e) => e.dbPath),
+          );
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _scanning = false;
+        _scanError = '批量盘点失败：${importFailureZh(e)}';
+      });
+    }
+  }
+
+  void _selectAll() {
+    setState(() {
+      _selected
+        ..clear()
+        ..addAll(
+          (_entries ?? const <BatchLinkScanEntry>[])
+              .where((e) => e.scanErrorZh == null && e.legacyRows > 0)
+              .map((e) => e.dbPath),
+        );
+    });
+  }
+
+  void _selectNone() {
+    setState(() => _selected.clear());
+  }
+
+  Future<void> _run() async {
+    if (_running || !_canSwap) return;
+    final parsed = parseNewHostInput(_newHostController.text);
+    if (parsed == null) {
+      setState(() {
+        _runError =
+            '新域名不对：填域名本身就行（如 $kWhosCurrentLinkHost），'
+            '也可以粘完整地址、只取域名部分';
+      });
+      return;
+    }
+    if (parsed == kWhosLegacyLinkHost) {
+      setState(() => _runError = '新域名和旧域名一样，不用换');
+      return;
+    }
+    final paths = (_entries ?? const <BatchLinkScanEntry>[])
+        .where((e) => _selected.contains(e.dbPath))
+        .map((e) => e.dbPath)
+        .toList();
+    if (paths.isEmpty) return;
+    setState(() {
+      _running = true;
+      _runError = null;
+      _results.clear();
+      _progress = '正在换第 1/${paths.length} 个…';
+    });
+    widget.onRunningChanged(true);
+    List<BatchLinkSwapEntry> results;
+    try {
+      results = await widget.onRun(
+        dbPaths: paths,
+        newHostInput: _newHostController.text,
+        onProgress: (done, total, dbPath) {
+          if (!mounted) return;
+          setState(() {
+            _progress = done >= total
+                ? '已换完 $total 个库'
+                : '正在换第 ${done + 1}/$total 个：${path.basename(dbPath)}';
+          });
+        },
+        isCancelled: () => _cancelled,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _running = false;
+        _runError = '批量更换失败：${importFailureZh(e)}';
+      });
+      widget.onRunningChanged(false);
+      return;
+    }
+    if (!mounted) return;
+    final swapped = <String>[];
+    for (var i = 0; i < paths.length && i < results.length; i++) {
+      _results[paths[i]] = results[i];
+      if (results[i].outcome.needed && results[i].outcome.errorZh == null) {
+        swapped.add(paths[i]);
+      }
+    }
+    setState(() {
+      _running = false;
+      _progress = '已换完 ${paths.length} 个库';
+    });
+    widget.onRunningChanged(false);
+    widget.onSwapped(swapped);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final entries = _entries ?? const <BatchLinkScanEntry>[];
+    return XpAlertDialog(
+      backgroundColor: Neon.surface,
+      title: Text('批量更换老域名', style: TextStyle(color: Neon.text)),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 520),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  OutlinedButton(
+                    key: const ValueKey('batch-mode-auto'),
+                    onPressed: _running || _scanning
+                        ? null
+                        : () {
+                            if (_manual) {
+                              setState(() => _manual = false);
+                              unawaited(_scanAll());
+                            }
+                          },
+                    child: Text(
+                      '自动查找',
+                      style: TextStyle(
+                        color: _manual ? Neon.textDim : Neon.cyan,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    key: const ValueKey('batch-mode-manual'),
+                    onPressed: _running || _scanning
+                        ? null
+                        : () => setState(() => _manual = true),
+                    child: Text(
+                      '手动查找',
+                      style: TextStyle(
+                        color: _manual ? Neon.cyan : Neon.textDim,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (_manual) ...[
+                TextField(
+                  key: const ValueKey('batch-manual-host-input'),
+                  controller: _manualHostController,
+                  enabled: !_running,
+                  style: TextStyle(color: Neon.text),
+                  decoration: const InputDecoration(
+                    labelText: '要查的域名',
+                    hintText: '如 $kWhosLegacyLinkHost',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton(
+                  key: const ValueKey('batch-manual-search'),
+                  onPressed: (_running || _scanning) ? null : _scanAll,
+                  child: const Text('查找'),
+                ),
+                const SizedBox(height: 8),
+              ],
+              Text(
+                '只换 who\'s 老域名 $kWhosLegacyLinkHost，其他域名一字不动。'
+                '执行前每库先备份 .bak，失败的库从备份还原。',
+                style: TextStyle(color: Neon.textDim, fontSize: 12),
+              ),
+              const SizedBox(height: 8),
+              if (_scanning)
+                Text(
+                  _scanProgress ?? '正在盘点各库…',
+                  key: const ValueKey('batch-link-rewrite-scanning'),
+                  style: TextStyle(color: Neon.textDim, fontSize: 13),
+                )
+              else if (_scanError != null)
+                Text(
+                  _scanError!,
+                  key: const ValueKey('batch-link-rewrite-scan-error'),
+                  style: TextStyle(color: Neon.pink, fontSize: 13),
+                )
+              else ...[
+                Row(
+                  children: [
+                    TextButton(
+                      key: const ValueKey('batch-select-all'),
+                      onPressed: _running ? null : _selectAll,
+                      child: const Text('全选'),
+                    ),
+                    TextButton(
+                      key: const ValueKey('batch-select-none'),
+                      onPressed: _running ? null : _selectNone,
+                      child: const Text('全不选'),
+                    ),
+                  ],
+                ),
+                for (final entry in entries)
+                  _BatchScanRow(
+                    entry: entry,
+                    searchedHost: _searchedHost,
+                    checked: _selected.contains(entry.dbPath),
+                    enabled: !_running,
+                    onChanged: (value) {
+                      setState(() {
+                        if (value == true) {
+                          _selected.add(entry.dbPath);
+                        } else {
+                          _selected.remove(entry.dbPath);
+                        }
+                      });
+                    },
+                  ),
+                if (!_canSwap)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      '查的是 $_searchedHost：只展示命中，不给替换入口；'
+                      '要换域名请切回自动查找（只换 who\'s 老域名）。',
+                      style: TextStyle(color: Neon.textDim, fontSize: 12),
+                    ),
+                  ),
+                if (_canSwap) ...[
+                  const SizedBox(height: 10),
+                  TextField(
+                    key: const ValueKey('batch-new-host-input'),
+                    controller: _newHostController,
+                    enabled: !_running,
+                    style: TextStyle(color: Neon.text),
+                    decoration: const InputDecoration(
+                      labelText: '新域名',
+                      hintText: '如 $kWhosCurrentLinkHost',
+                    ),
+                  ),
+                ],
+                if (_progress != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _progress!,
+                    key: const ValueKey('batch-link-rewrite-progress'),
+                    style: TextStyle(color: Neon.textDim, fontSize: 12),
+                  ),
+                ],
+                for (final entry in entries)
+                  if (_results.containsKey(entry.dbPath))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        _resultLine(entry.name, _results[entry.dbPath]!),
+                        key: ValueKey(
+                          'batch-link-rewrite-result-${entry.dbPath}',
+                        ),
+                        style: TextStyle(color: Neon.cyan, fontSize: 12),
+                      ),
+                    ),
+                if (_runError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    _runError!,
+                    key: const ValueKey('batch-link-rewrite-error'),
+                    style: TextStyle(color: Neon.pink, fontSize: 12),
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('关闭'),
+        ),
+        if (!_scanning && _scanError == null && _canSwap)
+          TextButton(
+            key: const ValueKey('batch-link-rewrite-confirm'),
+            onPressed: (_running || _selected.isEmpty) ? null : _run,
+            child: Text(_running ? '更换中…' : '更换已选的 ${_selected.length} 个库'),
+          ),
+      ],
+    );
+  }
+
+  String _resultLine(String name, BatchLinkSwapEntry entry) {
+    final outcome = entry.outcome;
+    if (outcome.errorZh != null) {
+      return '$name：更换失败：${outcome.errorZh}';
+    }
+    if (!outcome.needed) return '$name：不用换';
+    return '$name：共改 ${outcome.totalChanged} 行'
+        '（${outcome.changedByColumn.entries.map((e) => '${e.key} ${e.value} 行').join('、')}）'
+        '· 备份在 ${outcome.backupPath}'
+        '· 残留 ${outcome.residualRows} 条';
+  }
+}
+
+class _BatchScanRow extends StatelessWidget {
+  const _BatchScanRow({
+    required this.entry,
+    required this.searchedHost,
+    required this.checked,
+    required this.enabled,
+    required this.onChanged,
+  });
+
+  final BatchLinkScanEntry entry;
+  final String searchedHost;
+  final bool checked;
+  final bool enabled;
+  final void Function(bool?) onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final disabled =
+        entry.scanErrorZh != null || entry.legacyRows <= 0;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Checkbox(
+          key: ValueKey('batch-check-${entry.dbPath}'),
+          value: checked,
+          onChanged: (!enabled || disabled) ? null : onChanged,
+        ),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${entry.name}（${entry.isImported ? '导入库' : '挂载库'}）'
+                '—— $searchedHost 共 ${entry.legacyRows} 条'
+                '${entry.legacyRows <= 0 && entry.scanErrorZh == null ? '（不用换）' : ''}',
+                style: TextStyle(color: Neon.text, fontSize: 13),
+              ),
+              if (entry.rowsByColumn.isNotEmpty)
+                Text(
+                  entry.rowsByColumn.entries
+                      .map((e) => '${e.key} ${e.value} 条')
+                      .join(' · '),
+                  style: TextStyle(color: Neon.textFaint, fontSize: 11),
+                ),
+              if (entry.scanErrorZh != null)
+                Text(
+                  '盘点失败：${entry.scanErrorZh}',
+                  style: TextStyle(color: Neon.pink, fontSize: 11),
+                ),
+            ],
+          ),
+        ),
       ],
     );
   }

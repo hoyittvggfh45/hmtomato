@@ -770,7 +770,413 @@ void main() {
       );
     });
   });
+  // 批量查找老域名批量替换（2026-12-10 用户令）：自动扫全部
+  // 库列命中、手动输入域名查；逐库换、失败从 .bak 还原。
+  group('批量 ActressDbLinkRewriter.scanAllWhosLegacy / swapAllWhosLegacyBatch（假后端）', () {
+    late _SwapFakeBackend backend;
+    late Directory tempDir;
+    late File libA;
+    late File libB;
+    late List<int> libAOriginalBytes;
+
+    setUp(() {
+      tempDir = Directory.systemTemp.createTempSync('host_swap_batch_');
+      // 真实文件里要有老域名字节，批量扫描的字节预筛才会开库全扫。
+      libAOriginalBytes = [
+        ...utf8.encode('x https://v-proxy.imgcaches.cc/v/1.m3u8 y'),
+        ...List.filled(64, 7),
+      ];
+      libA = File('${tempDir.path}/a.db')
+        ..writeAsBytesSync(libAOriginalBytes);
+      libB = File('${tempDir.path}/b.db')
+        ..writeAsBytesSync(List.filled(64, 7));
+      backend = _SwapFakeBackend();
+      databaseFactory = buildDatabaseFactory(invokeMethod: backend.invoke);
+    });
+
+    tearDown(() {
+      databaseFactory = null;
+      LinkSwapMemory.instance = LinkSwapMemory();
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+
+    List<({String name, String dbPath, bool isImported})> libs(
+      File a,
+      File b,
+    ) => [
+      (name: '库A', dbPath: a.path, isImported: false),
+      (name: '库B', dbPath: b.path, isImported: false),
+    ];
+
+    test('自动扫描：有老域名的库数出按列分布、无老域名的库记 0 行且不开全扫', () async {
+      const rewriter = ActressDbLinkRewriter();
+      final entries = await rewriter.scanAllWhosLegacy(libs(libA, libB));
+      expect(entries.length, 2);
+      expect(entries[0].legacyRows, 9);
+      expect(entries[0].rowsByColumn, {
+        'results.url': 5,
+        'results.video_url': 2,
+        'videos.pic_url': 1,
+        'actresses.avatar': 1,
+      });
+      expect(entries[1].legacyRows, 0);
+      expect(entries[1].rowsByColumn, isEmpty);
+      // 无老域名库只走字节预筛：假后端一次 SELECT 都没被调到。
+      final callsBefore = backend.selectCalls;
+      await rewriter.scanAllWhosLegacy([
+        (name: '库B', dbPath: libB.path, isImported: false),
+      ]);
+      expect(backend.selectCalls, callsBefore);
+    });
+
+    test('手动查找：输入别家域名只数命中、不影响自动口径', () async {
+      const rewriter = ActressDbLinkRewriter();
+      final entries = await rewriter.scanAllWhosLegacy(
+        libs(libA, libB),
+        searchHost: 'cdn.example.net',
+      );
+      expect(entries[0].legacyRows, 2);
+      expect(entries[0].rowsByColumn, {
+        'results.video_url': 1,
+        'videos.m3u8_url': 1,
+      });
+      // 假后端是共享内存表（不分库），第二份库同数；真库各扫各的。
+      expect(entries[1].legacyRows, 2);
+    });
+
+    test('批量执行：逐库换、按列报数、每库有 .bak、残留 0、不用换的库不动笔', () async {
+      const rewriter = ActressDbLinkRewriter();
+      final results = await rewriter.swapAllWhosLegacyBatch(
+        dbPaths: [libA.path, libB.path],
+        newHostInput: 'v.hersav.me',
+      );
+      expect(results.length, 2);
+      expect(results[0].restored, isFalse);
+      expect(results[0].outcome.needed, isTrue);
+      expect(results[0].outcome.totalChanged, 9);
+      expect(results[0].outcome.residualRows, 0);
+      expect(File(results[0].outcome.backupPath!).existsSync(), isTrue);
+      expect(results[1].outcome.needed, isFalse);
+      expect(results[1].outcome.backupPath, isNull);
+      expect(
+        await LinkSwapMemory.instance.defaultNewHost(),
+        'v.hersav.me',
+      );
+    });
+
+    test('回滚：库中途抛错，该库内容一字未动、已从备份还原、其他库不受影响', () async {
+      backend.failUpdate = true;
+      const rewriter = ActressDbLinkRewriter();
+      final results = await rewriter.swapAllWhosLegacyBatch(
+        dbPaths: [libA.path],
+        newHostInput: 'v.hersav.me',
+      );
+      expect(results.length, 1);
+      expect(results[0].restored, isTrue);
+      expect(results[0].outcome.errorZh, contains('已从备份还原'));
+      expect(libA.readAsBytesSync(), libAOriginalBytes);
+      expect(
+        tempDir.listSync().where((f) => f.path.contains('.bak')),
+        isNotEmpty,
+      );
+    });
+
+    test('回滚：复核残留 > 0 同样走还原分支', () async {
+      backend.countLegacyPositive = true;
+      const rewriter = ActressDbLinkRewriter();
+      final results = await rewriter.swapAllWhosLegacyBatch(
+        dbPaths: [libA.path],
+        newHostInput: 'v.hersav.me',
+      );
+      expect(results[0].restored, isTrue);
+      expect(results[0].outcome.errorZh, contains('复核残留'));
+      expect(results[0].outcome.errorZh, contains('已从备份还原'));
+    });
+  });
+
+  group('管理页接线（批量更换老域名弹窗）', () {
+    late Directory tempDir;
+    late Directory storeDir;
+    late File libFile;
+
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      tempDir = Directory.systemTemp.createTempSync('host_swap_batch_page_');
+      storeDir = Directory('${tempDir.path}/store')..createSync();
+      libFile = File('${tempDir.path}/全球丽影库.db')
+        ..writeAsBytesSync(List.filled(128, 3));
+      File('${storeDir.path}/mounted_libraries.json').writeAsStringSync(
+        jsonEncode([
+          {'p': libFile.path, 'n': '全球丽影库.db', 's': 128, 'at': 1},
+        ]),
+      );
+    });
+
+    tearDown(() {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+
+    Future<void> pumpPage(
+      WidgetTester tester, {
+      Future<List<BatchLinkScanEntry>> Function(
+        List<({String name, String dbPath, bool isImported})> libraries, {
+        String? searchHost,
+      })? batchScanner,
+      Future<List<BatchLinkSwapEntry>> Function({
+        required List<String> dbPaths,
+        required String newHostInput,
+        void Function(int done, int total, String dbPath)? onProgress,
+        bool Function()? isCancelled,
+      })? batchRunner,
+    }) async {
+      tester.view.physicalSize = const Size(800, 2800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final externalDb = File('${tempDir.path}/external.db')
+        ..writeAsStringSync('EXTDB');
+      final importedDb = File('${tempDir.path}/imported.db')
+        ..writeAsStringSync('IMPDB');
+      final source = ActressDbSource(
+        externalPath: () async => externalDb.path,
+        importedPath: () async => importedDb.path,
+        worksCounter: (_) async => 42,
+        isIOS: () => false,
+      );
+      await tester.runAsync(() async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: ActressDbManagePage(
+              source: source,
+              importService: ActressDbImportService(
+                source: source,
+                dbValidator: (_) async =>
+                    const ActressDbValidation(ok: true, works: 1),
+                dbVersionChecker: (_) async => (
+                  info: const ActressLibraryVersionInfo(
+                    format: 'actress_library',
+                    formatVersion: '1',
+                    coreVersion: '2026.11.27',
+                    libraryVersion: '20261127v5',
+                  ),
+                  error: null,
+                ),
+              ),
+              magnetLibrariesLoader: () async => [],
+              mountStore: MountedLibraryStore(
+                directoryResolver: () async => storeDir,
+              ),
+              onLibraryChanged: () async {},
+              batchLinkRewriteScanner: batchScanner,
+              batchLinkRewriteRunner: batchRunner,
+            ),
+          ),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+      });
+      await tester.pump();
+      for (var i = 0; i < 30; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        if (find
+            .byKey(const ValueKey('batch-link-rewrite-open'))
+            .evaluate()
+            .isNotEmpty) {
+          break;
+        }
+      }
+    }
+
+    Future<List<BatchLinkScanEntry>> fakeScan(
+      List<({String name, String dbPath, bool isImported})> libraries, {
+      String? searchHost,
+    }) async {
+      if (searchHost != null && searchHost != kWhosLegacyLinkHost) {
+        return [
+          for (final lib in libraries)
+            BatchLinkScanEntry(
+              name: lib.name,
+              dbPath: lib.dbPath,
+              isImported: lib.isImported,
+              legacyRows: lib.isImported ? 2 : 0,
+              rowsByColumn: lib.isImported
+                  ? {'videos.m3u8_url': 2}
+                  : const {},
+            ),
+        ];
+      }
+      return [
+        for (final lib in libraries)
+          BatchLinkScanEntry(
+            name: lib.name,
+            dbPath: lib.dbPath,
+            isImported: lib.isImported,
+            legacyRows: lib.isImported ? 3 : 18,
+            rowsByColumn: lib.isImported
+                ? {'videos.pic_url': 3}
+                : {'results.url': 10, 'results.video_url': 8},
+          ),
+      ];
+    }
+
+    testWidgets('自动扫描列出各库命中数：默认只勾有命中的库', (tester) async {
+      await pumpPage(tester, batchScanner: fakeScan);
+      await tester.tap(find.byKey(const ValueKey('batch-link-rewrite-open')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('共 18 条'), findsOneWidget);
+      expect(find.textContaining('共 3 条'), findsOneWidget);
+      expect(find.textContaining('results.url 10 条'), findsOneWidget);
+      // 默认勾选：挂载库与导入库都勾上。
+      final aBox = tester.widget<Checkbox>(
+        find.byKey(ValueKey('batch-check-${libFile.path}')),
+      );
+      expect(aBox.value, isTrue);
+    });
+
+    testWidgets('勾选：取消勾选挂载库后执行只收到导入库；全不选时执行钮置灰', (
+      tester,
+    ) async {
+      final received = <List<String>>[];
+      await pumpPage(
+        tester,
+        batchScanner: fakeScan,
+        batchRunner: ({
+          required List<String> dbPaths,
+          required String newHostInput,
+          void Function(int done, int total, String dbPath)? onProgress,
+          bool Function()? isCancelled,
+        }) async {
+          received.add(dbPaths);
+          return [
+            for (final p in dbPaths)
+              BatchLinkSwapEntry(
+                outcome: LinkHostSwapOutcome(
+                  oldHost: kWhosLegacyLinkHost,
+                  newHost: kWhosCurrentLinkHost,
+                  changedByColumn: const {'videos.pic_url': 3},
+                  backupPath: '$p.bak',
+                  needed: true,
+                ),
+                restored: false,
+              ),
+          ];
+        },
+      );
+      await tester.tap(find.byKey(const ValueKey('batch-link-rewrite-open')));
+      await tester.pumpAndSettle();
+      // 取消勾选挂载库，只留导入库。
+      await tester.tap(find.byKey(ValueKey('batch-check-${libFile.path}')));
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey('batch-link-rewrite-confirm')),
+      );
+      await tester.pumpAndSettle();
+      expect(received.length, 1);
+      expect(received.first, isNot(contains(libFile.path)));
+      expect(received.first.length, 1);
+      // 全不选：执行钮置灰。
+      await tester.tap(find.byKey(const ValueKey('batch-select-none')));
+      await tester.pump();
+      final confirm = tester.widget<TextButton>(
+        find.byKey(const ValueKey('batch-link-rewrite-confirm')),
+      );
+      expect(confirm.onPressed, isNull);
+    });
+
+    testWidgets('替换：执行后逐库报数、弹窗不关闭；失败库报已从备份还原', (
+      tester,
+    ) async {
+      await pumpPage(
+        tester,
+        batchScanner: fakeScan,
+        batchRunner: ({
+          required List<String> dbPaths,
+          required String newHostInput,
+          void Function(int done, int total, String dbPath)? onProgress,
+          bool Function()? isCancelled,
+        }) async {
+          return [
+            for (final p in dbPaths)
+              if (p == libFile.path)
+                const BatchLinkSwapEntry(
+                  outcome: LinkHostSwapOutcome(
+                    oldHost: kWhosLegacyLinkHost,
+                    newHost: kWhosCurrentLinkHost,
+                    changedByColumn: {
+                      'results.url': 10,
+                      'results.video_url': 8,
+                    },
+                    backupPath: '/tmp/a.db.bak',
+                    needed: true,
+                    residualRows: 0,
+                  ),
+                  restored: false,
+                )
+              else
+                const BatchLinkSwapEntry(
+                  outcome: LinkHostSwapOutcome(
+                    oldHost: kWhosLegacyLinkHost,
+                    newHost: kWhosCurrentLinkHost,
+                    changedByColumn: {},
+                    backupPath: '/tmp/b.db.bak',
+                    needed: false,
+                    errorZh: '打开失败，已从备份还原',
+                  ),
+                  restored: true,
+                ),
+          ];
+        },
+      );
+      await tester.tap(find.byKey(const ValueKey('batch-link-rewrite-open')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('batch-link-rewrite-confirm')),
+      );
+      await tester.pumpAndSettle();
+      // 弹窗没关（执行钮还在）、逐库报数行出现。
+      expect(
+        find.byKey(const ValueKey('batch-link-rewrite-confirm')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('共改 18 行'), findsOneWidget);
+      expect(find.textContaining('备份在'), findsOneWidget);
+      expect(find.textContaining('残留 0 条'), findsOneWidget);
+      expect(find.textContaining('已从备份还原'), findsOneWidget);
+    });
+
+    testWidgets('手动查找：输入别家域名只展示命中、不给替换入口', (
+      tester,
+    ) async {
+      String? seenHost;
+      await pumpPage(
+        tester,
+        batchScanner: (
+          libraries, {
+          String? searchHost,
+        }) async {
+          seenHost = searchHost;
+          return fakeScan(libraries, searchHost: searchHost);
+        },
+      );
+      await tester.tap(find.byKey(const ValueKey('batch-link-rewrite-open')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('batch-mode-manual')));
+      await tester.pump();
+      await tester.enterText(
+        find.byKey(const ValueKey('batch-manual-host-input')),
+        'cdn.example.net',
+      );
+      await tester.tap(find.byKey(const ValueKey('batch-manual-search')));
+      await tester.pumpAndSettle();
+      expect(seenHost, 'cdn.example.net');
+      expect(find.textContaining('共 2 条'), findsOneWidget);
+      // 别家域名只展示：没有执行钮。
+      expect(
+        find.byKey(const ValueKey('batch-link-rewrite-confirm')),
+        findsNothing,
+      );
+    });
+  });
 }
+
 
 /// 假 sqflite 后端：在内存行集上执行引擎发出的 SQL 形状
 /// （sqlite_master/PRAGMA 指纹、分批 SELECT rowid+列、
@@ -856,6 +1262,14 @@ class _SwapFakeBackend {
 
   late final Map<String, _Table> tables;
 
+  /// 批量测试注入：update 一律抛错（模拟事务中途失败，验回滚）；
+  /// 复核计数对老域名恒回正数（模拟补刀后仍残留，验还原分支）。
+  var failUpdate = false;
+  var countLegacyPositive = false;
+
+  /// 假后端收到的 SELECT 次数（验「无老域名库不开全扫」）。
+  var selectCalls = 0;
+
   Object? value(String table, int rowIndex, String column) =>
       tables[table]!.rows[rowIndex - 1][column];
 
@@ -871,6 +1285,7 @@ class _SwapFakeBackend {
         final sqlArgs = (args['arguments'] as List?)?.cast<Object?>() ?? [];
         return _respond(sql, sqlArgs);
       case 'update':
+        if (failUpdate) throw Exception('fake update failure');
         final sql = (args['sql'] as String?) ?? '';
         final sqlArgs = (args['arguments'] as List?)?.cast<Object?>() ?? [];
         // 快路径（set-based）：整列 REPLACE，只数真改了字面的行
@@ -956,6 +1371,7 @@ class _SwapFakeBackend {
       r'SELECT COUNT\(\*\) AS __n FROM "([^"]+)" WHERE "([^"]+)" LIKE',
     ).firstMatch(sql);
     if (count != null) {
+      if (countLegacyPositive) return [{'__n': 1}];
       final table = tables[count.group(1)!];
       if (table == null) return [{'__n': 0}];
       final column = count.group(2)!;
@@ -975,6 +1391,7 @@ class _SwapFakeBackend {
       r'SELECT rowid AS __rid, "([^"]+)" AS __v FROM "([^"]+)"',
     ).firstMatch(sql);
     if (select != null) {
+      selectCalls++;
       final column = select.group(1)!;
       final table = tables[select.group(2)!];
       if (table == null) return const [];
