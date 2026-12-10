@@ -72,7 +72,11 @@ void main() {
   testWidgets('账号分类只有红果账号一项，无电报/TG 登入入口', (tester) async {
     await pumpSettings(tester);
 
-    await tester.scrollUntilVisible(find.text('账号'), 200);
+    // 2026-12-10 设置分类重排（1280）后首页分类变 14 行，「账号」被
+    // 推得更靠下：scrollUntilVisible 步进 200 会把行停在可视边缘，
+    // 点按可能落空；改用 ensureVisible 居中到可视区再点，断言意图不变。
+    await tester.ensureVisible(find.text('账号'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('账号'));
     await tester.pumpAndSettle();
 
