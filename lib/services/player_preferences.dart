@@ -197,7 +197,8 @@ class PlayerPreferences {
 
   /// 官方 `player_control_panel_opt_v645.playrate_list` 的实测档位（用户设备
   /// 官方截图 + 横屏子列表证据）：含 2x/3x，**没有 1.75x**。
-  static const playbackRates = <double>[0.75, 1, 1.25, 1.5, 2, 3];
+  /// 1.2.0 清单 #4：比例尺补 2.5x（1.5x 原已有），与长按倍速档位表对齐。
+  static const playbackRates = <double>[0.75, 1, 1.25, 1.5, 2, 2.5, 3];
 
   /// 视频解码器选择（issue #92）。
   ///

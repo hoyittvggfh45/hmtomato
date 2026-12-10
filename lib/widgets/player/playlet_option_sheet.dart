@@ -13,28 +13,60 @@ import '../../services/player_preferences.dart';
 ///
 /// 选中即 `pop(值)` 并收起，由宿主落地（倍速 `_applyRate` / 清晰度
 /// `onQualitySelected`），与横屏档位面板同语义。
+///
+/// 1.2.0 清单 #4：倍速弹层底部加「本剧集固定倍速」开关（`fixedRateEnabled`
+/// 初始态 + `onFixedRateChanged` 即时回调）：开 = 选档后本剧集一直用该档，
+/// 关 = 清除本剧集固定、回全局倍速。不传回调时不显示开关。
 Future<double?> showPlayletRateSheet(
   BuildContext context, {
   required double rate,
   bool dark = true,
-}) => _showOptionSheet<double>(
-  context,
-  dark: dark,
-  child: PlayletOptionSheet<double>(
-    sheetKey: 'player-rate-sheet',
-    title: '倍速',
+  bool? fixedRateEnabled,
+  ValueChanged<bool>? onFixedRateChanged,
+}) {
+  // 开关态放 builder 外：StatefulBuilder 重建会重跑 builder，
+  // 态放里面每次重建都会被初始值复位。
+  var fixed = fixedRateEnabled ?? false;
+  return _showOptionSheet<double>(
+    context,
     dark: dark,
-    isSelected: (value) => value == rate,
-    options: [
-      for (final value in PlayerPreferences.playbackRates)
-        PlayletOption(
-          // 档位文案用 chip 形（1x 而不是底栏上的「倍速」）。
-          label: '${formatPlaybackRate(value)}x',
-          value: value,
-        ),
-    ],
-  ),
-);
+    child: StatefulBuilder(
+      builder: (sheetContext, setSheetState) => PlayletOptionSheet<double>(
+        sheetKey: 'player-rate-sheet',
+        title: '倍速',
+        dark: dark,
+        isSelected: (value) => value == rate,
+        options: [
+          for (final value in PlayerPreferences.playbackRates)
+            PlayletOption(
+              // 档位文案用 chip 形（1x 而不是底栏上的「倍速」）。
+              label: '${formatPlaybackRate(value)}x',
+              value: value,
+            ),
+        ],
+        footer: onFixedRateChanged == null
+            ? null
+            : SwitchListTile(
+                key: const ValueKey('player-rate-fixed-switch'),
+                title: const Text(
+                  '本剧集固定倍速',
+                  style: TextStyle(fontSize: 14, color: Colors.white),
+                ),
+                subtitle: const Text(
+                  '开启后本剧集一直用当前档，换集失效',
+                  style: TextStyle(fontSize: 12, color: Color(0x99FFFFFF)),
+                ),
+                value: fixed,
+                activeThumbColor: const Color(0xFFFA6725),
+                onChanged: (value) {
+                  setSheetState(() => fixed = value);
+                  onFixedRateChanged(value);
+                },
+              ),
+      ),
+    ),
+  );
+}
 
 Future<EpisodeVariant?> showPlayletQualitySheet(
   BuildContext context, {
@@ -82,6 +114,7 @@ class PlayletOptionSheet<T> extends StatelessWidget {
     required this.isSelected,
     required this.sheetKey,
     this.dark = true,
+    this.footer,
   });
 
   final String title;
@@ -94,6 +127,9 @@ class PlayletOptionSheet<T> extends StatelessWidget {
 
   /// 深色（`#1C1C1C`）或浅色（`#FAFAFA`）皮肤，与视频设置面板同源。
   final bool dark;
+
+  /// 列表底部的附加行（如倍速弹层的「本剧集固定倍速」开关），null 时不占位。
+  final Widget? footer;
 
   static const _accent = Color(0xFFFA6725);
 
@@ -172,6 +208,7 @@ class PlayletOptionSheet<T> extends StatelessWidget {
             },
           ),
         ),
+        if (footer case final Widget footerWidget) footerWidget,
       ],
     ),
   );

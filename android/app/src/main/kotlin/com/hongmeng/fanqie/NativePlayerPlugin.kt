@@ -1350,6 +1350,7 @@ class NativePlayerPlugin internal constructor(
         // 每个媒体项只来一次——所以这里补发「真的拿到了」的时长，否则系统媒体卡片右侧
         // 永远是 00:00。
         var reportedDurationMs = -1L
+        var reportedBufferedMs = -1L
         val updater = object : Runnable {
             override fun run() {
                 val current = players[playerId] ?: return
@@ -1363,6 +1364,16 @@ class NativePlayerPlugin internal constructor(
                     ) {
                         reportedDurationMs = durationMs
                         sendEvent(playerId, "duration", durationMs)
+                    }
+                    // 已缓冲末端（1.2.0 清单 #5）：进度条预览图门禁的
+                    // 唯一依据。TIME_UNSET 时不上报，Dart 侧按未知处理。
+                    val bufferedMs = player.bufferedPosition
+                    if (bufferedMs != C.TIME_UNSET &&
+                        bufferedMs >= 0 &&
+                        bufferedMs != reportedBufferedMs
+                    ) {
+                        reportedBufferedMs = bufferedMs
+                        sendEvent(playerId, "bufferedPosition", bufferedMs)
                     }
                     handler.postDelayed(this, 200)
                 } else {

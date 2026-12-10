@@ -18,6 +18,7 @@ import '../services/native_player.dart';
 import '../services/playback_format.dart';
 import '../services/playback_gesture_levels.dart';
 import '../services/player_extras.dart';
+import '../services/player_120.dart';
 import '../services/player_layout_preferences.dart';
 import '../services/player_menu_preferences.dart';
 import '../services/player_preferences.dart';
@@ -192,6 +193,13 @@ class VideoPlayerChrome extends StatefulWidget {
   final bool defaultMute;
   final ValueChanged<bool>? onDefaultMuteChanged;
 
+  /// 视频旋转（1.2.0 清单 #16）：宿主传入当前档文案 + 循环回调时，
+  /// 兜底更多面板（PlayletMorePanel / Light）里出现「旋转」行；
+  /// 不传则不出现。统一菜单（embedActions）里旋转行早已存在，
+  /// 这里只补 chrome 自带面板的缺口。横屏右侧设置流暂未接。
+  final String? rotationLabel;
+  final String Function()? onCycleRotation;
+
   /// 选集面板头部的剧信息（官方 \`aa8.xml:7-15\`）。
   final String seriesTitle;
 
@@ -335,6 +343,8 @@ class VideoPlayerChrome extends StatefulWidget {
     this.onOpenRelateBook,
     this.fillScreen = false,
     this.onFillScreenChanged,
+    this.rotationLabel,
+    this.onCycleRotation,
     this.defaultMute = true,
     this.onDefaultMuteChanged,
     this.danmaku = const [],
@@ -567,6 +577,30 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   /// 快进时 [_boosting] 同步为 true（倍速恢复链不变），快退只挂这里。
   LongPressSeekState? _longPressSeek;
   final LongPressRewinder _rewinder = LongPressRewinder();
+
+  /// 1.2.0 清单 #4：长按倍速手势控制器。按住期间上滑加档/下滑减档、
+  /// 右滑满 64px 锁定当前档（松手不恢复）；锁定后再次长按解锁并恢复
+  /// 原速，倍速面板另选一档也会解锁。锁定时控制器保留到解锁/换档。
+  LongPressBoostController? _boostController;
+
+  /// 上一次长按移动回调的相对位移（`offsetFromOrigin`），用来算
+  /// 本次回调相对上次的增量；长按开始时归零。
+  Offset _boostLastOffset = Offset.zero;
+
+  /// 本剧集固定倍速开关态（倍速弹层里的开关）：开 = 本集一直用当前档，
+  /// 切集时由 [_loadRate] 按固定档重算。换集后在 [_loadRate] 里重对齐。
+  bool _fixedRateForEpisode = false;
+
+  /// 当前集的固定倍速键（剧名 + 集名）；空串 = 键不可用，不固定。
+  String get _episodeKey => EpisodeFixedRateStore.keyFor(
+    title: widget.title,
+    episodeTitle:
+        widget.episodes.isEmpty ||
+            widget.currentIndex < 0 ||
+            widget.currentIndex >= widget.episodes.length
+        ? ''
+        : widget.episodes[widget.currentIndex].title,
+  );
   bool _paging = false;
   bool _appActive = true;
   bool _resumeOnForeground = false;
@@ -843,6 +877,8 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     }
     if (oldWidget.currentIndex != widget.currentIndex) {
       _ensurePagerOnCurrent();
+      // 切集重算倍速：本集固定档优先，否则回全局倍速。
+      unawaited(_loadRate());
     }
     if (oldWidget.enabled != widget.enabled ||
         oldWidget.playing != widget.playing ||
@@ -971,9 +1007,15 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   Future<void> _loadRate() async {
     final generation = _rateGeneration;
     try {
-      final rate = await PlayerPreferences.loadPlaybackRate();
+      // 本剧集固定倍速优先：本集固定过就用固定档，否则回全局倍速。
+      await EpisodeFixedRateStore.load();
+      final pinned = EpisodeFixedRateStore.pinnedRateFor(_episodeKey);
+      final rate = pinned ?? await PlayerPreferences.loadPlaybackRate();
       if (!mounted || generation != _rateGeneration) return;
-      setState(() => _rate = rate);
+      setState(() {
+        _rate = rate;
+        _fixedRateForEpisode = pinned != null;
+      });
       await _control(
         (player) => player.setRate(
           _boosting ? PlayerMenuPreferences.boostRate.value : rate,
@@ -1491,19 +1533,28 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     _hideTimer?.cancel();
     HapticFeedback.lightImpact();
     if (direction == LongPressSeekDirection.forward) {
+      // 已锁定固定倍速时再长按 = 解锁：恢复原速并清控制器。
+      if (_boostController?.locked ?? false) {
+        _boostController = null;
+        PlayerToast.show(context, '已取消固定倍速');
+        unawaited(_loadRate());
+        return;
+      }
+      final boostRate = PlayerMenuPreferences.boostRate.value;
+      _boostController = LongPressBoostController(
+        baseRate: _rate,
+        initialRate: boostRate,
+      );
+      _boostLastOffset = Offset.zero;
       setState(() {
         _boosting = true;
         _longPressSeek = LongPressSeekState(
           direction: direction,
-          boostRate: PlayerMenuPreferences.boostRate.value,
+          boostRate: boostRate,
         );
       });
       // 长按倍速倍率走菜单偏好（SPEC M9，默认 3.0x）。
-      unawaited(
-        _control(
-          (player) => player.setRate(PlayerMenuPreferences.boostRate.value),
-        ),
-      );
+      unawaited(_control((player) => player.setRate(boostRate)));
       return;
     }
     setState(
@@ -1701,14 +1752,55 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     _applyGestureLevel();
   }
 
+  /// 长按期间的移动：上滑加档 / 下滑减档（每 48px 一档）、
+  /// 右滑满 64px 锁定当前档。只在快进长按进行时生效，快退
+  /// 与未长按时不消费移动（亮度/音量竖滑另有识别器）。
+  void _updateLongPressBoost(LongPressMoveUpdateDetails details) {
+    final controller = _boostController;
+    if (!_boosting || controller == null || _longPressSeek == null) return;
+    if (_longPressSeek!.isRewind) return;
+    final offset = details.offsetFromOrigin;
+    final dDy = offset.dy - _boostLastOffset.dy;
+    final dDx = offset.dx - _boostLastOffset.dx;
+    _boostLastOffset = offset;
+    var changed = false;
+    if (dDy != 0) changed = controller.applyVerticalDrag(dDy);
+    final justLocked = dDx != 0 && controller.applyHorizontalDrag(dDx);
+    if (justLocked) {
+      // 锁定：当前档成为内存生效档（不写全局倍速），松手不恢复。
+      setState(() {
+        _rate = controller.currentRate;
+        _longPressSeek = _longPressSeek!.copyWith(
+          boostRate: controller.currentRate,
+        );
+      });
+      PlayerToast.show(context, '已固定倍速 ${formatBoostRate(_rate)}x');
+      return;
+    }
+    if (changed) {
+      final rate = controller.currentRate;
+      setState(
+        () => _longPressSeek = _longPressSeek!.copyWith(boostRate: rate),
+      );
+      unawaited(_control((player) => player.setRate(rate)));
+    }
+  }
+
   void _endBoost() {
     _rewinder.stop();
     if (!_boosting && _longPressSeek == null) return;
     final wasBoosting = _boosting;
+    final locked = _boostController?.locked ?? false;
     setState(() {
       _boosting = false;
       _longPressSeek = null;
     });
+    // 锁定态松手不恢复原速：当前档继续播，控制器保留到解锁/换档。
+    if (locked) {
+      _scheduleHide();
+      return;
+    }
+    _boostController = null;
     if (wasBoosting) {
       unawaited(_control((player) => player.setRate(_rate)));
     }
@@ -1730,9 +1822,15 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
   );
 
   /// 落地一次倍速选择：面板里选档与横屏二级面板共用这一条链路。
+  /// 另选一档即解锁长按固定倍速；本剧集固定开关开着时，新档
+  /// 随即成为本集固定档（开关关着不碰固定存档）。
   Future<void> _applyRate(double rate) async {
     final generation = ++_rateGeneration;
+    _boostController = null;
     setState(() => _rate = rate);
+    if (_fixedRateForEpisode) {
+      unawaited(EpisodeFixedRateStore.pin(_episodeKey, rate));
+    }
     try {
       // Persist in selection order. A slow reply to an older native rate
       // change must not save that value after the user's newer selection.
@@ -1806,21 +1904,53 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     _hideTimer?.cancel();
     setState(() => _modalOpen = true);
     double? picked;
+    // 横屏倍速面板底部的固定开关态放 builder 外（同竖屏弹层写法，
+    // StatefulBuilder 重建会重跑 builder，态放里面会被复位）。
+    var fixed = _fixedRateForEpisode;
     try {
       picked = await _showSidePanel<double>(
         background: moyiSheetFillNow,
-        builder: (panelContext) => PlayerSidePanelOptionList<double>(
-          key: const ValueKey('player-side-rates'),
-          title: '倍速',
-          panelKey: 'player-side-rates',
-          isSelected: (rate) => rate == _rate,
-          onBack: () => Navigator.pop(panelContext),
-          options: [
-            // 档位文案用 chip 形（1x 而不是底条上的「倍速」）：
-            // `_rateText` 是给底条显示当前档用的，1 倍时写的是「倍速」。
-            for (final rate in PlayerPreferences.playbackRates)
-              PlayerSidePanelOption(label: _rateChipLabel(rate), value: rate),
-          ],
+        builder: (panelContext) => StatefulBuilder(
+          builder: (sheetContext, setSheetState) => Column(
+            children: [
+              Expanded(
+                child: PlayerSidePanelOptionList<double>(
+                  key: const ValueKey('player-side-rates'),
+                  title: '倍速',
+                  panelKey: 'player-side-rates',
+                  isSelected: (rate) => rate == _rate,
+                  onBack: () => Navigator.pop(panelContext),
+                  options: [
+                    // 档位文案用 chip 形（1x 而不是底条上的「倍速」）：
+                    // `_rateText` 是给底条显示当前档用的，1 倍时写的是「倍速」。
+                    for (final rate in PlayerPreferences.playbackRates)
+                      PlayerSidePanelOption(
+                        label: _rateChipLabel(rate),
+                        value: rate,
+                      ),
+                  ],
+                ),
+              ),
+              SwitchListTile(
+                key: const ValueKey('player-side-rate-fixed-switch'),
+                title: const Text(
+                  '本剧集固定倍速',
+                  style: TextStyle(fontSize: 14, color: Colors.white),
+                ),
+                value: fixed,
+                activeThumbColor: const Color(0xFFFA6725),
+                onChanged: (value) {
+                  setSheetState(() => fixed = value);
+                  _fixedRateForEpisode = value;
+                  if (value) {
+                    unawaited(EpisodeFixedRateStore.pin(_episodeKey, _rate));
+                  } else {
+                    unawaited(EpisodeFixedRateStore.clear(_episodeKey));
+                  }
+                },
+              ),
+            ],
+          ),
         ),
       );
     } finally {
@@ -1887,6 +2017,16 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
         context,
         rate: _rate,
         dark: _panelDarkStyle,
+        fixedRateEnabled: _fixedRateForEpisode,
+        onFixedRateChanged: (enabled) {
+          // 开关即时生效：开 = 按当前档固定本集，关 = 清除本集固定。
+          _fixedRateForEpisode = enabled;
+          if (enabled) {
+            unawaited(EpisodeFixedRateStore.pin(_episodeKey, _rate));
+          } else {
+            unawaited(EpisodeFixedRateStore.clear(_episodeKey));
+          }
+        },
       );
     } finally {
       // 先收弹层计账再落地：原生回执慢的时候（`setRate` 未返回）不能把
@@ -2116,6 +2256,8 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
     var sheetDanmaku = widget.danmakuEnabled;
     var sheetMute = widget.defaultMute;
     var sheetFill = widget.fillScreen;
+    // 通用面板里的旋转行尾档（StatefulBuilder 内刷新，关面板重开即新值）。
+    var sheetRotationLabel = widget.rotationLabel;
     // 浅色支也跟随夜间皮肤（官方 SkinDelegate 翻白），否则夜间主题下
     // FAFAFA 底配白字不可见。
     final sheetBackground = moyiSheetFillNow;
@@ -2144,6 +2286,8 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
           onOpenFontSettings: () => _pendingFontScale = true,
           onOpenListenMode: widget.onOpenListenMode,
           onOpenOfflineCache: widget.onOpenOfflineCache,
+          rotationLabel: widget.rotationLabel,
+          onCycleRotation: widget.onCycleRotation,
         );
       }
       return widget.shortSeries
@@ -2177,6 +2321,8 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                       Navigator.pop(sheetContext);
                     }
                   : null,
+              rotationLabel: widget.rotationLabel,
+              onCycleRotation: widget.onCycleRotation,
             )
           : StatefulBuilder(
               builder: (context, setSheetState) => SafeArea(
@@ -2230,6 +2376,41 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                           ),
                         ),
                       ),
+                      // 视频旋转（1.2.0 清单 #16）：宿主传了循环回调才出行，
+                      // 点按循环 0°/180°，行尾即时刷新、不关面板。
+                      if (widget.onCycleRotation != null)
+                        InkWell(
+                          key: const ValueKey('player-more-rotation-row'),
+                          onTap: () {
+                            final next = widget.onCycleRotation!.call();
+                            setSheetState(() => sheetRotationLabel = next);
+                          },
+                          child: SizedBox(
+                            height: 44,
+                            child: Row(
+                              children: [
+                                const Text(
+                                  '旋转',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                                const Spacer(),
+                                Text(
+                                  sheetRotationLabel ?? '',
+                                  key: const ValueKey(
+                                    'player-more-rotation-value',
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       // 短剧支的倍速/清晰度不进设置面板：底栏右下角显示当前档，
                       // 点它直接开档位弹层（[_showRatePicker] /
                       // [_showQualityPicker]）。
@@ -3124,6 +3305,9 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
           },
           onLongPressEnd: (_) => _endBoost(),
           onLongPressCancel: _endBoost,
+          // 长按倍速手势（1.2.0 清单 #4）：按住后上下滑调档、
+          // 右滑锁定当前档。只在快进长按进行时消费移动。
+          onLongPressMoveUpdate: _updateLongPressBoost,
           child: NotificationListener<ScrollNotification>(
             onNotification: (notification) {
               if (notification.depth != 0) return false;
@@ -3208,8 +3392,9 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                 // 弹幕不受官方字号档影响（弹幕有自己的字号配置）：
                 // 还原外层 textScaler。
                 child: MediaQuery(
-                  data: MediaQuery.of(context)
-                      .copyWith(textScaler: outerScaler),
+                  data: MediaQuery.of(
+                    context,
+                  ).copyWith(textScaler: outerScaler),
                   child: PlayletDanmakuLayer(
                     key: const ValueKey('player-danmaku-layer'),
                     entries: widget.danmaku,
@@ -3284,14 +3469,13 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                                 builder: (context, style, _) =>
                                     _SubtitleCuesOverlay(
                                       cues: merged,
-                                      style:
-                                          external.isEmpty || mounted == null
-                                              ? style
-                                              : style.copyWith(
-                                                  fontScale:
-                                                      style.fontScale *
-                                                      mounted.fontScale,
-                                                ),
+                                      style: external.isEmpty || mounted == null
+                                          ? style
+                                          : style.copyWith(
+                                              fontScale:
+                                                  style.fontScale *
+                                                  mounted.fontScale,
+                                            ),
                                     ),
                               );
                             },
@@ -3533,12 +3717,21 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
         // 长按快进/快退屏显：大图标+已退秒数/倍速挂对应半屏，
         // 只在按住期间出现，松手即撤。
         if (_longPressSeek != null)
-          ValueListenableBuilder<double>(
-            valueListenable: PlayerMenuPreferences.boostRate,
-            builder: (context, boost, _) => LongPressSeekIndicator(
+          ValueListenableBuilder<PlayerOsdSettings>(
+            valueListenable: PlayerMenuPreferences.osd,
+            builder: (context, osd, _) => LongPressSeekIndicator(
+              // 屏显图标大小（1.2.0 清单 #6）：长按屏显大图标 = 该值 ×2。
+              iconSize: osd.iconSize.toDouble() * 2,
               state: _longPressSeek!.isRewind
                   ? _longPressSeek!
-                  : _longPressSeek!.copyWith(boostRate: boost),
+                  // 快进屏显用长按控制器的实时档（上下滑调档后即变），
+                  // 不用菜单偏好的起步档。
+                  : _longPressSeek!.copyWith(
+                      boostRate:
+                          _boostController?.currentRate ??
+                          _longPressSeek!.boostRate ??
+                          PlayerMenuPreferences.boostRate.value,
+                    ),
             ),
           ),
         // 分屏盒没有面板语义（见 `_buildStage` 开头）：不拦会随 stage 换父级重建、双 attach。
@@ -4502,13 +4695,17 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
         ),
         child: Row(
           children: [
-            IconButton(
-              tooltip: '返回',
-              onPressed: _back,
-              icon: const Icon(
-                Icons.arrow_back_ios_new,
-                color: Colors.white,
-                size: 22,
+            ValueListenableBuilder<PlayerOsdSettings>(
+              valueListenable: PlayerMenuPreferences.osd,
+              builder: (context, osd, _) => IconButton(
+                tooltip: '返回',
+                onPressed: _back,
+                icon: Icon(
+                  Icons.arrow_back_ios_new,
+                  color: Colors.white,
+                  // 屏显图标大小（1.2.0 清单 #6）：顶栏图标跟该值走。
+                  size: osd.iconSize.toDouble(),
+                ),
               ),
             ),
             Expanded(
@@ -4546,18 +4743,29 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
               ),
             ),
             if (widget.onAddToShelf != null)
-              IconButton(
-                tooltip: '收藏',
-                onPressed: widget.onAddToShelf,
-                icon: const Icon(
-                  Icons.bookmark_add_outlined,
-                  color: Colors.white,
+              ValueListenableBuilder<PlayerOsdSettings>(
+                valueListenable: PlayerMenuPreferences.osd,
+                builder: (context, osd, _) => IconButton(
+                  tooltip: '收藏',
+                  onPressed: widget.onAddToShelf,
+                  icon: Icon(
+                    Icons.bookmark_add_outlined,
+                    color: Colors.white,
+                    size: osd.iconSize.toDouble(),
+                  ),
                 ),
               ),
-            IconButton(
-              tooltip: '更多',
-              onPressed: _showSettingsPanel,
-              icon: const Icon(Icons.more_vert, color: Colors.white),
+            ValueListenableBuilder<PlayerOsdSettings>(
+              valueListenable: PlayerMenuPreferences.osd,
+              builder: (context, osd, _) => IconButton(
+                tooltip: '更多',
+                onPressed: _showSettingsPanel,
+                icon: Icon(
+                  Icons.more_vert,
+                  color: Colors.white,
+                  size: osd.iconSize.toDouble(),
+                ),
+              ),
             ),
           ],
         ),
@@ -5593,8 +5801,17 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      // 关键帧预览（批4）：有抽帧刻度数据才显最近帧图。
-                      if (widget.keyframePreview.nearest(preview.target)
+                      // 关键帧预览（批4 + 1.2.0 清单 #5）：有抽帧刻度数据
+                      // 且目标时间已缓冲才显最近帧图；加密分片/私有内核/
+                      // 未上报缓冲末端时不显图、不报错（门禁见 SeekPreviewGate）。
+                      // chrome 走 EXO 路，privateKernel 恒 false。
+                      if (SeekPreviewGate.resolveTick(
+                            preview: widget.keyframePreview,
+                            target: preview.target,
+                            bufferedEnd: widget.player?.bufferedPosition,
+                            encrypted: widget.player?.isEncrypted ?? false,
+                            privateKernel: false,
+                          )
                           case final tick?) ...[
                         ClipRRect(
                           borderRadius: BorderRadius.circular(4),
@@ -5609,10 +5826,13 @@ class _VideoPlayerChromeState extends State<VideoPlayerChrome>
                         ),
                         const SizedBox(width: 8),
                       ],
-                      const Icon(
-                        Icons.preview_outlined,
-                        size: 15,
-                        color: Colors.white70,
+                      ValueListenableBuilder<PlayerOsdSettings>(
+                        valueListenable: PlayerMenuPreferences.osd,
+                        builder: (context, osd, _) => Icon(
+                          Icons.preview_outlined,
+                          size: osd.iconSize.toDouble() * 0.7,
+                          color: Colors.white70,
+                        ),
                       ),
                       const SizedBox(width: 6),
                       Text(

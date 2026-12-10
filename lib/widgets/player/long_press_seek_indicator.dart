@@ -11,12 +11,16 @@ class LongPressSeekIndicator extends StatelessWidget {
     super.key,
     required this.state,
     this.forwardLabel,
+    this.iconSize = 44,
   });
 
   final LongPressSeekState state;
 
   /// 快进文案覆盖（短剧官方口径「2倍速快进中」）；缺省「N× 快进中」。
   final String? forwardLabel;
+
+  /// 大图标尺寸（默认 44）：调用方按屏显图标大小换算（默认档 22×2）。
+  final double iconSize;
 
   @override
   Widget build(BuildContext context) {
@@ -43,7 +47,7 @@ class LongPressSeekIndicator extends StatelessWidget {
               children: [
                 Icon(
                   rewind ? Icons.fast_rewind : Icons.fast_forward,
-                  size: 44,
+                  size: iconSize,
                   color: Colors.white,
                 ),
                 const SizedBox(height: 6),

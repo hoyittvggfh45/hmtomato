@@ -36,6 +36,8 @@ class PlayletMorePanelLight extends StatelessWidget {
     this.onOpenRate,
     this.qualityLabel,
     this.onOpenQuality,
+    this.rotationLabel,
+    this.onCycleRotation,
   });
 
   final bool clearScreen;
@@ -71,6 +73,11 @@ class PlayletMorePanelLight extends StatelessWidget {
   final VoidCallback? onOpenRate;
   final String? qualityLabel;
   final VoidCallback? onOpenQuality;
+
+  /// 视频旋转（1.2.0 清单 #16）：宿主传当前档 + 循环回调才出行。
+  /// 浅色支是 Stateless，点按循环后关面板（下次打开见新档）。
+  final String? rotationLabel;
+  final String Function()? onCycleRotation;
 
   static Color _foreground(BuildContext context) => Colors.white;
 
@@ -229,6 +236,28 @@ class PlayletMorePanelLight extends StatelessWidget {
                         onTap: () {
                           Navigator.pop(context);
                           onOpenFontSettings!();
+                        },
+                      ),
+                    // 视频旋转（1.2.0 清单 #16）：Material 图标，不用
+                    // 不存在的 more_rotation 资产。
+                    if (onCycleRotation != null)
+                      _actionRow(
+                        context,
+                        key: 'player-more-light-rotation',
+                        leading: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: Icon(
+                            Icons.screen_rotation_outlined,
+                            size: 20,
+                            color: _foreground(context),
+                          ),
+                        ),
+                        label: '旋转',
+                        trailing: rotationLabel,
+                        onTap: () {
+                          onCycleRotation!();
+                          Navigator.pop(context);
                         },
                       ),
                   ]),
@@ -422,9 +451,7 @@ class _LightSwitch extends StatelessWidget {
       height: 18,
       padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
-        color: value
-            ? const Color(0xFFFA6725)
-            : moyiMutedOnDark,
+        color: value ? const Color(0xFFFA6725) : moyiMutedOnDark,
         borderRadius: BorderRadius.circular(9),
       ),
       child: AnimatedAlign(

@@ -1793,13 +1793,24 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 250));
 
-    // 底条倍速：点它直接开档位面板（六档全在列表里，不靠横滑）。
+    // 底条倍速：点它直接开档位面板（七档全在列表里，不靠横滑；
+    // 1.2.0 清单 #4：比例尺补 2.5x。矮窗下末档需滚到可见处再断言，
+    // 档位弹层本身是可滚 ListView）。
     await tester.tap(find.byKey(const ValueKey('landscape-rate')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 250));
     expect(find.byKey(const ValueKey('player-more-panel')), findsNothing);
     expect(find.byKey(const ValueKey('player-side-rates')), findsOneWidget);
-    for (final label in ['0.75x', '1x', '1.25x', '1.5x', '2x', '3x']) {
+    final ratesScrollable = find.descendant(
+      of: find.byKey(const ValueKey('player-side-rates')),
+      matching: find.byType(Scrollable),
+    );
+    for (final label in ['0.75x', '1x', '1.25x', '1.5x', '2x', '2.5x', '3x']) {
+      await tester.scrollUntilVisible(
+        find.text(label),
+        60,
+        scrollable: ratesScrollable,
+      );
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('player-side-rates')),
@@ -1809,6 +1820,11 @@ void main() {
         reason: '$label 档必须在档位面板里可见',
       );
     }
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('player-side-rates-2')),
+      60,
+      scrollable: ratesScrollable,
+    );
     expect(tester.takeException(), isNull);
     // 选中即收起并生效。
     await tester.tap(find.byKey(const ValueKey('player-side-rates-2')));
