@@ -458,9 +458,10 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
       setState(() {
         _loading = false;
         if (isScrapeRateLimitError(error)) {
-          // 限流不是故障（镜像批件①）：友好文案＋普通色，
-          // 不许显成故障红字；其余失败原样不动。
-          _error = '${_currentDriveName()} 请求太频繁，已自动放慢，稍后继续';
+          // 限流不是故障：友好文案＋普通色，不许显成故障
+          // 红字；其余失败原样不动。2026-12-11 起限流停下
+          // 不再自动续跑，文案不许再写「自动放慢/稍后继续」。
+          _error = '${_currentDriveName()} 请求太频繁，已停下，请稍后手动刷新重试';
           _errorIsNotice = true;
         } else {
           _error = _errorText(error);
