@@ -143,6 +143,23 @@ abstract final class HaikuoCodec {
         // 落到下面按口令再试一次
       }
     }
+    // 口令文本：中文前缀 + ￥ 分段的官方口令形态（总仓库 rule:// 解
+    // 出的那段就是这种——「海阔视界规则分享，当前分享的是：首页频
+    // 道，Reborn￥home_rule￥{…}」）；按候选逐个再试，命中 JSON 即认。
+    // 等于自身的候选跳过，递归有 depth 上限兜底。
+    for (final candidate in extractCandidates(text)) {
+      if (candidate == text) continue;
+      try {
+        return parseBytes(
+          utf8.encode(candidate),
+          origin: origin,
+          depth: depth + 1,
+          dropped: dropped,
+        );
+      } on HaikuoFormatException {
+        continue;
+      }
+    }
     throw const HaikuoFormatException('没认出这个格式，海阔小程序需要 JSON、压缩包或有效口令');
   }
 
