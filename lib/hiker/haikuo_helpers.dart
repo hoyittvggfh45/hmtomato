@@ -525,17 +525,59 @@ List<Map<String, dynamic>> sortHaikuoDownloadEntries(
   return sorted;
 }
 
-/// E33 会话变量表：putVar/getVar/clearVar 的 Dart 侧进程内存储。
-/// 随进程生死，重启即失（指南语义），绝不写盘。运行页持有一个
-/// 静态实例供全部规则页共享；JS 侧镜像经 `/__vars` 同步。
+/// E33 会话变量表：putVar/getVar/clearVar 的 Dart 侧存储。
+/// 口径（12.83「都要」）：内存 + 落盘双份。putVar 同时写内存与落盘；
+/// getVar 先读内存、内存没有读落盘；重启后落盘值仍在，运行中内存口径
+/// 不变。落盘失败静默（内存语义不受影响），文件损坏读作空表。
+/// 落盘文件与客户端每规则一份的 vars 文件同目录（`site_vars/`），
+/// 文件名 `_session.json`，与规则 id 不撞。myVar 不走这里（进程内存，
+/// 见 `haikuo_ticket.dart` 的 [haikuoMyVarStore]）。
 class HaikuoSessionVars {
+  HaikuoSessionVars({File? file}) : _file = file;
+
+  File? _file;
+
+  /// 首次落盘文件就绪后绑定（只绑一次，先绑的为准；文件就绪前
+  /// 的写操作只留内存，绑定后立即把内存整表刷盘，不丢）。
+  void bindFile(File file) {
+    if (_file != null) return;
+    _file = file;
+    _persist();
+  }
+
   final Map<String, String> _vars = {};
+
+  /// 落盘载入只跑一次；并发调用共用同一份 Future，不会读出半截表。
+  Future<void>? _loadFuture;
+
+  /// 首次使用前从落盘文件载入内存（无文件/损坏读作空表，不抛错）。
+  Future<void> ensureLoaded() => _loadFuture ??= _loadOnce();
+
+  Future<void> _loadOnce() async {
+    final f = _file;
+    if (f == null) return;
+    try {
+      if (await f.exists()) {
+        final decoded = jsonDecode(await f.readAsString());
+        if (decoded is Map) {
+          // 内存优先：绑定前已写入内存的键不被落盘旧值覆盖，
+          // 内存没有的键才从落盘补（getVar 先读内存、内存没有读落盘）。
+          for (final e in decoded.entries) {
+            _vars.putIfAbsent('${e.key}', () => '${e.value}');
+          }
+        }
+      }
+    } catch (_) {
+      // 文件损坏不拦规则：当空表用。
+    }
+  }
 
   /// 整表快照（新 Map，调用方改不动原表）。
   Map<String, String> snapshot() => Map<String, String>.from(_vars);
 
   /// 应用一条写操作：`set`（key/value）、`clear`（key）、
-  /// `clearAll`。未知 op 忽略，不抛错。
+  /// `clearAll`。未知 op 忽略，不抛错。每次写操作后落盘（写链
+  /// 串行，顺序与内存一致；落盘失败只丢本次持久化）。
   void apply(Map<String, dynamic> payload) {
     final op = '${payload['op'] ?? ''}';
     if (op == 'set') {
@@ -544,8 +586,32 @@ class HaikuoSessionVars {
       _vars.remove('${payload['key'] ?? ''}');
     } else if (op == 'clearAll') {
       _vars.clear();
+    } else {
+      return;
     }
+    _persist();
   }
+
+  /// 落盘写链：串行写整表，写完才接下一笔，不让后写的旧快照
+  /// 盖掉先写的新表。
+  Future<void> _writeChain = Future.value();
+
+  void _persist() {
+    final f = _file;
+    if (f == null) return;
+    final encoded = jsonEncode(_vars);
+    _writeChain = _writeChain.then((_) async {
+      try {
+        await f.parent.create(recursive: true);
+        await f.writeAsString(encoded, flush: true);
+      } catch (_) {
+        // 写不进只丢本次持久化，不拦规则。
+      }
+    });
+  }
+
+  /// 测试用：等到全部落盘写完。
+  Future<void> get flush => _writeChain;
 }
 
 /// GZIP 压缩（`/__crypto` 的 `gzip` op 用，Java GZIPOutputStream 走它）。

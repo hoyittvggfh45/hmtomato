@@ -265,8 +265,143 @@ addResult = function (items) {
   else __HK_RESULT = __HK_RESULT.concat(list);
 };
 setPreResult = function (items) { __HK_PRE_RESULT = __hkUnpackItems(items); };
+// 列表动态操作（桥接检查缺口 6；悦读聚搜页即用）：运行页同款语义，
+// 操作对象是当前结果列表 __HK_RESULT（setResult 设定它；
+// addItemBefore 等在 setResult 之前调时作用于上一份结果，与官方
+// “先有页、后改页”一致）。id 取 extra.id；找不到时 add 插到
+// 列表头（运行页同口径）。改动后列表随信封回传。
+var __HK_SEARCH_MODE = 0;
+getSearchMode = function () { return __HK_SEARCH_MODE; };
+setSearchMode = function (m) { __HK_SEARCH_MODE = m ? 1 : 0; };
+function __hkItemId(it) { return (it && it.extra && it.extra.id !== undefined && it.extra.id !== null) ? String(it.extra.id) : ''; }
+function __hkItemCls(it) { return (it && it.extra && it.extra.cls) ? String(it.extra.cls) : ''; }
+function __hkList() {
+  if (!Array.isArray(__HK_RESULT)) __HK_RESULT = [];
+  __HK_RESULT_SET = true;
+  return __HK_RESULT;
+}
+updateItem = function (id, patch) {
+  var list = __hkList();
+  for (var i = 0; i < list.length; i++) {
+    if (__hkItemId(list[i]) === String(id)) {
+      var next = {};
+      var old = list[i];
+      for (var k in old) {
+        if (Object.prototype.hasOwnProperty.call(old, k)) next[k] = old[k];
+      }
+      if (patch) {
+        for (var pk in patch) {
+          if (Object.prototype.hasOwnProperty.call(patch, pk)) next[pk] = patch[pk];
+        }
+      }
+      list[i] = next;
+      return true;
+    }
+  }
+  return false;
+};
+deleteItem = function (ids) {
+  var list = Array.isArray(ids) ? ids.map(String) : [String(ids)];
+  var cur = __hkList();
+  var kept = [];
+  for (var i = 0; i < cur.length; i++) {
+    if (list.indexOf(__hkItemId(cur[i])) < 0) kept.push(cur[i]);
+  }
+  __HK_RESULT = kept;
+};
+deleteItemByCls = function (cls) {
+  var wanted = String(cls || '').split(/\s+/).filter(function (s) { return s; });
+  var cur = __hkList();
+  var kept = [];
+  for (var i = 0; i < cur.length; i++) {
+    var classes = __hkItemCls(cur[i]).split(/\s+/);
+    var drop = false;
+    for (var j = 0; j < wanted.length; j++) {
+      if (classes.indexOf(wanted[j]) >= 0) { drop = true; break; }
+    }
+    if (!drop) kept.push(cur[i]);
+  }
+  __HK_RESULT = kept;
+};
+addItemAfter = function (id, items) {
+  var list = Array.isArray(items) ? items : [items];
+  var cur = __hkList();
+  var idx = -1;
+  for (var i = 0; i < cur.length; i++) {
+    if (__hkItemId(cur[i]) === String(id)) { idx = i; break; }
+  }
+  var at = idx >= 0 ? idx + 1 : cur.length;
+  for (var j = list.length - 1; j >= 0; j--) cur.splice(at, 0, list[j]);
+};
+addItemBefore = function (id, items) {
+  var list = Array.isArray(items) ? items : [items];
+  var cur = __hkList();
+  var idx = -1;
+  for (var i = 0; i < cur.length; i++) {
+    if (__hkItemId(cur[i]) === String(id)) { idx = i; break; }
+  }
+  var at = idx >= 0 ? idx : 0;
+  for (var j = list.length - 1; j >= 0; j--) cur.splice(at, 0, list[j]);
+};
+findItem = function (id) {
+  var cur = Array.isArray(__HK_RESULT) ? __HK_RESULT : [];
+  for (var i = 0; i < cur.length; i++) {
+    if (__hkItemId(cur[i]) === String(id)) return cur[i];
+  }
+  return null;
+};
+findItemsByCls = function (cls) {
+  var wanted = String(cls || '').split(/\s+/).filter(function (s) { return s; });
+  var cur = Array.isArray(__HK_RESULT) ? __HK_RESULT : [];
+  var out = [];
+  for (var i = 0; i < cur.length; i++) {
+    var classes = __hkItemCls(cur[i]).split(/\s+/);
+    var ok = wanted.length > 0;
+    for (var j = 0; j < wanted.length; j++) {
+      if (classes.indexOf(wanted[j]) < 0) { ok = false; break; }
+    }
+    if (ok) out.push(cur[i]);
+  }
+  return out;
+};
 setPage = function () {};
 refreshPage = function () {};
+// showLoading/hideLoading：官方宿主全屏加载遮罩（18AV preRule 首行即用）。
+// 三期单次求值无页面：空实现（与 setPage/refreshPage 同口径）。
+// 运行页（WebView）有真实现，此处只防规则调它炸掉整支脚本。
+showLoading = function (text) {};
+hideLoading = function () {};
+// fetchCodeByWebView/fcbw：官方 WebView 取码（18AV preRule 动态域名分支、
+// 海角网(新) 即用）。三期无 WebView：退化成普通 fetch（取不到 WebView
+// 渲染后源码时回空串，与取码失败同一结果，不炸脚本）。
+fetchCodeByWebView = function (url, opt) { try { return fetch(url, opt); } catch (e) { return ''; } };
+fcbw = fetchCodeByWebView;
+// getResCode：官方取当前页正文（吾爱破解 find_rule 首行即用；第一小说
+// find_rule 有 try/catch 兜底）。运行页口径是取 MY_URL 当页；三期同口径。
+getResCode = function () { try { return fetch(typeof MY_URL !== 'undefined' ? MY_URL : ''); } catch (e) { return ''; } };
+// buildUrl：官方拼查询串（Av大聚合 find_rule 即用）。运行页同款实现。
+buildUrl = function (url, params) {
+  var base = String(url || '');
+  if (!params) return base;
+  var qs = [];
+  if (typeof params === 'string') return base + (base.indexOf('?') >= 0 ? '&' : '?') + params;
+  for (var k in params) {
+    if (Object.prototype.hasOwnProperty.call(params, k)) {
+      qs.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(params[k])));
+    }
+  }
+  if (!qs.length) return base;
+  return base + (base.indexOf('?') >= 0 ? '&' : '?') + qs.join('&');
+};
+// fetchCache/requireCache：官方远程模块缓存取数（海角网(新)、蘑菇视频
+// 即用；运行页里 fetchCache 还撞了同名缓存对象，见 haikuo_runtime_html
+// 的同名修复）。三期无持久模块缓存：fetchCache 退化成普通 fetch；
+// requireCache 取回即在全局求值（运行页同口径 (0, eval)）。
+fetchCache = function (url, hours, opts) { try { return fetch(url, opts || {}); } catch (e) { return ''; } };
+requireCache = function (url, hours) { var text = fetchCache(url, hours); if (text) { try { (0, eval)(text); } catch (e) {} } return text; };
+// 别名（运行页 API 导出同款）：fc = fetchCache、rc = requireCache。
+fc = fetchCache;
+rc = requireCache;
 
 // ---------- 网络：fetch/request 补齐海阔形态（原生只回正文） ----------
 function __hkMergeHeaders(headers) {
@@ -361,6 +496,229 @@ function __hkBodyOf(options, headers) {
   }
   return String(body);
 }
+// ;get;UTF-8/GBK;{...} 取数链解析（桥接检查缺口 1）：运行页
+// parseUrlSuffix 同口径。生产路原来把整串原样发原生，头/方法/
+// 编码全丢。?JsonBody={...} 先抽体（POST 缺省 + JSON 头）；
+// ';' 分段：方法 / {头@值&&...} / 编码 / 其余当体；无有效段回原样。
+function __hkMatchBrace(text, start) {
+  var depth = 0;
+  for (var i = start; i < text.length; i++) {
+    var c = text.charAt(i);
+    if (c === '{') depth++;
+    else if (c === '}') { depth--; if (depth === 0) return i; }
+  }
+  return -1;
+}
+function __hkEvalJsTransform(code, inputValue) {
+  var src = String(code || '');
+  try {
+    var fn = new Function('input', 'return (' + src + ')');
+    var out = fn(inputValue);
+    return out === undefined || out === null ? '' : String(out);
+  } catch (e1) {
+    try {
+      var fn2 = new Function('input', src + '\n;return input;');
+      var out2 = fn2(inputValue);
+      return out2 === undefined || out2 === null ? '' : String(out2);
+    } catch (e2) {
+      return String(inputValue == null ? '' : inputValue);
+    }
+  }
+}
+function __hkParseUrlSuffix(url, opt) {
+  var text = String(url || '');
+  opt = opt || {};
+  var jsonBody = null;
+  var jbIdx = text.search(/[?&]JsonBody=\{/);
+  if (jbIdx >= 0) {
+    var braceStart = text.indexOf('{', jbIdx);
+    var braceEnd = __hkMatchBrace(text, braceStart);
+    if (braceEnd > braceStart) {
+      jsonBody = text.slice(braceStart, braceEnd + 1);
+      text = text.slice(0, jbIdx) + text.slice(braceEnd + 1);
+    }
+  }
+  var parts = text.split(';');
+  if (parts.length < 2 && jsonBody === null) return { url: text, opt: opt };
+  var head = parts[0].replace(/？？/g, '?');
+  var method = null;
+  var headers = null;
+  var body = null;
+  var charset = null;
+  var valid = jsonBody !== null;
+  for (var i = 1; i < parts.length; i++) {
+    var seg = parts[i].trim();
+    if (/^(get|post|put|delete|head|patch)$/i.test(seg)) {
+      method = seg.toUpperCase();
+      valid = true;
+    } else if (seg.charAt(0) === '{' && seg.slice(-1) === '}') {
+      headers = {};
+      var inner = seg.slice(1, -1);
+      var pairs = inner.split('&&');
+      for (var j = 0; j < pairs.length; j++) {
+        var at = pairs[j].indexOf('@');
+        if (at > 0) {
+          var hk = pairs[j].slice(0, at).trim();
+          var hv = pairs[j].slice(at + 1).replace(/；；/g, ';');
+          if (hv.indexOf('.js:') === 0) hv = __hkEvalJsTransform(hv.slice(4), head);
+          if (hk) headers[hk] = hv;
+        }
+      }
+      valid = true;
+    } else if (/^(utf-?8|gbk|gb2312|gb18030|big5|iso-?8859-?1)$/i.test(seg)) {
+      charset = seg.toLowerCase().replace('utf-8', 'utf8').replace('iso-8859-1', 'latin1');
+      valid = true;
+    } else if (seg !== '') {
+      body = seg;
+      valid = true;
+    }
+  }
+  if (!valid) return { url: text, opt: opt };
+  var merged = {};
+  for (var k in opt) {
+    if (Object.prototype.hasOwnProperty.call(opt, k)) merged[k] = opt[k];
+  }
+  if (method) merged.method = method;
+  if (charset && merged.charset === undefined) merged.charset = charset;
+  if (headers) {
+    merged.headers = {};
+    var oh = opt.headers || {};
+    for (var hk2 in oh) {
+      if (Object.prototype.hasOwnProperty.call(oh, hk2)) merged.headers[hk2] = oh[hk2];
+    }
+    for (var hk3 in headers) merged.headers[hk3] = headers[hk3];
+    // Cookie@ 头同时进 Cookie 罐（桥接检查缺口 2：规则自带 Cookie
+    // 跨次调用不断；服务端 Set-Cookie 仍需原生层学，见 __hkCookieStore）。
+    __hkCookieFeed(head, headers);
+  }
+  if (jsonBody !== null) {
+    merged.body = jsonBody;
+    if (!method && merged.method === undefined) merged.method = 'POST';
+    merged.headers = merged.headers || {};
+    var hasCt = false;
+    for (var hk4 in merged.headers) {
+      if (String(hk4).toLowerCase() === 'content-type') hasCt = true;
+    }
+    if (!hasCt) merged.headers['Content-Type'] = 'application/json';
+  } else if (body !== null && merged.body === undefined) {
+    merged.body = body;
+  }
+  return { url: head, opt: merged };
+}
+// Cookie 罐（桥接检查缺口 2/5 的客户端侧一半）：规则侧 Cookie
+// （setCookie() 存、;get;{Cookie@...} 与请求头 Cookie 存）按域
+// 持久化进 __HK_VARS['__hk_cookies__']（随信封回传，跨次调用不断
+// 会话）。服务端 Set-Cookie 响应头原生层不回，壳内学不到——
+// 完整学习需 Kotlin OkHttp 加 CookieJar（另案，未做）。
+function __hkCookieHost(url) {
+  try {
+    var m = /^https?:\/\/([^\/:?#]+)/i.exec(String(url || ''));
+    return m ? m[1].toLowerCase() : '';
+  } catch (e) { return ''; }
+}
+function __hkCookieLoad() {
+  try {
+    var raw = __HK_VARS['__hk_cookies__'];
+    if (!raw) return {};
+    var d = JSON.parse(raw);
+    return (d && typeof d === 'object') ? d : {};
+  } catch (e) { return {}; }
+}
+function __hkCookieSave(store) {
+  try { __HK_VARS['__hk_cookies__'] = JSON.stringify(store); } catch (e) {}
+}
+function __hkCookieStore(host, cookieStr) {
+  var h = String(host || '').toLowerCase().replace(/^\./, '');
+  if (!h || !cookieStr) return;
+  var store = __hkCookieLoad();
+  var parts = String(cookieStr).split(';');
+  var nv = parts[0].trim();
+  var eq = nv.indexOf('=');
+  if (eq <= 0) return;
+  var name = nv.slice(0, eq).trim();
+  var value = nv.slice(eq + 1).trim();
+  var domain = h;
+  var expired = false;
+  for (var i = 1; i < parts.length; i++) {
+    var seg = parts[i].trim();
+    var sm = /^domain\s*=\s*(.+)$/i.exec(seg);
+    if (sm) domain = sm[1].trim().toLowerCase().replace(/^\./, '');
+    if (/^expires\s*=/i.test(seg)) {
+      var t = Date.parse(seg.split('=')[1] || '');
+      if (!isNaN(t) && t < Date.now()) expired = true;
+    }
+    var mm = /^max-age\s*=\s*(-?\d+)/i.exec(seg);
+    if (mm && Number(mm[1]) <= 0) expired = true;
+  }
+  if (!store[domain]) store[domain] = {};
+  if (expired || value === '') delete store[domain][name];
+  else store[domain][name] = value;
+  if (!Object.keys(store[domain]).length) delete store[domain];
+  __hkCookieSave(store);
+}
+function __hkCookieFeed(url, headers) {
+  if (!headers) return;
+  for (var k in headers) {
+    if (k.toLowerCase() === 'cookie') {
+      var host = __hkCookieHost(url);
+      var pairs = String(headers[k]).split(';');
+      for (var i = 0; i < pairs.length; i++) {
+        var p = pairs[i].trim();
+        if (p.indexOf('=') > 0) __hkCookieStore(host, p);
+      }
+    }
+  }
+}
+function __hkCookieHeader(url) {
+  var host = __hkCookieHost(url);
+  if (!host) return '';
+  var store = __hkCookieLoad();
+  var out = [];
+  for (var d in store) {
+    if (host === d || host.slice(-d.length - 1) === '.' + d) {
+      for (var n in store[d]) out.push(n + '=' + store[d][n]);
+    }
+  }
+  return out.join('; ');
+}
+function __hkAttachCookies(url, headers) {
+  var jar = __hkCookieHeader(url);
+  if (!jar) return headers;
+  var out = {};
+  for (var k in headers) {
+    if (Object.prototype.hasOwnProperty.call(headers, k)) out[k] = headers[k];
+  }
+  var hasCookie = false;
+  for (var k2 in out) {
+    if (k2.toLowerCase() === 'cookie') {
+      hasCookie = true;
+      // 显式 Cookie 头优先：同名以规则写的为准，罐里其余名补上。
+      var seen = {};
+      var exist = String(out[k2]).split(';');
+      for (var i = 0; i < exist.length; i++) {
+        var e = exist[i].trim();
+        if (e.indexOf('=') > 0) seen[e.slice(0, e.indexOf('=')).trim()] = true;
+      }
+      var add = [];
+      var jp = jar.split(';');
+      for (var j = 0; j < jp.length; j++) {
+        var pp = jp[j].trim();
+        if (pp.indexOf('=') > 0 && !seen[pp.slice(0, pp.indexOf('=')).trim()]) add.push(pp);
+      }
+      if (add.length) out[k2] = String(out[k2]) + '; ' + add.join('; ');
+    }
+  }
+  if (!hasCookie) out['Cookie'] = jar;
+  return out;
+}
+// getCookie(url)/setCookie(url, cookie)：运行页同款签名（Dart 侧
+// /__cookie + HaikuoCookieJar 的客户端等价物，见上）。
+getCookie = function (url) {
+  return __hkCookieHeader(url || (typeof MY_URL !== 'undefined' ? MY_URL : ''));
+};
+setCookie = function (url, cookie) {
+  __hkCookieStore(__hkCookieHost(url || (typeof MY_URL !== 'undefined' ? MY_URL : '')), cookie || '');
+};
 function __hkRequest(url, options) {
   options = options || {};
   var target = typeof url === 'object' && url !== null ? String(url.url || '') : String(url || '');
@@ -369,6 +727,11 @@ function __hkRequest(url, options) {
     if (options.url) target = String(options.url);
   }
   target = __hkSubstituteFetchUrl(target);
+  // ;get;UTF-8/GBK;{...} 取数链：先解析（方法/编码/头/体），再发网；
+  // 不解析时整串原样发原生，站方直接回 404/错误页。
+  var __hkSuf = __hkParseUrlSuffix(target, options);
+  target = __hkSuf.url;
+  options = __hkSuf.opt;
   // hiker:// 系地址本地处理（官方 fetch0：先走 fetchByHiker，
   // 不发网——`hiker://page/*`、`hiker://files/*`、`file://*` 都
   // 在这里消化；其它 hiker:// 地址回 ''，同样不发网）。
@@ -380,6 +743,8 @@ function __hkRequest(url, options) {
     return local;
   }
   var __hkHeaders = __hkMergeHeaders(options.headers || {});
+  // Cookie 罐：按域带上已存 Cookie（规则显式 Cookie 头同名优先）。
+  __hkHeaders = __hkAttachCookies(target, __hkHeaders);
   var body = __HK_NATIVE.request({
     url: target,
     method: String(options.method || 'GET').toUpperCase(),
@@ -474,10 +839,33 @@ post = function (url, body, options) {
   }
   return __hkGuardBlocked(__hkRequest(url, { method: 'POST', headers: headers, body: body }));
 };
+// sleep：同步忙等（运行页同口径，上限 10 秒；悦读 menu 页循环即调）。
+// java.lang.Thread.sleep 见 java 对象字面量，同函数。
+sleep = function (ms) {
+  var end = Date.now() + Math.min(Math.max(Number(ms) || 0, 0), 10000);
+  while (Date.now() < end) {}
+};
+// setTimeout/setInterval（桥接检查缺口 13）：QuickJS 核心无事件循环，
+// 单次求值模型下无真定时器。口径：同步忙等（与 sleep 同帽 10 秒）后
+// 立即执行回调；setInterval 同口径只执行一次（周期执行在单次求值
+// 内无意义，记为已知差异，不静默丢回调）。
+setTimeout = function (fn, ms) {
+  sleep(ms);
+  try {
+    if (typeof fn === 'function') fn();
+    else (0, eval)(String(fn));
+  } catch (e) {}
+  return 0;
+};
+setInterval = function (fn, ms) { return setTimeout(fn, ms); };
+clearTimeout = function () {};
+clearInterval = function () {};
 
 // ---------- 变量存储 ----------
-// putVar/getVar：进程内 varMap（`__HK_VARS`），Dart 侧按老口径经信封
-// 回传持久化（与本次改动无关的行为，保持不动）。
+// putVar/getVar：口径（12.83「都要」）内存 + 落盘双份。进程内 varMap
+// （`__HK_VARS`）是内存面，Dart 侧经信封回传后由 `HaikuoVarsStore`
+// 按规则一份文件落盘；下次求值内存先从落盘载入（getVar 先读内存、
+// 内存没有读落盘；重启后落盘值仍在）。
 // putMyVar/getMyVar：官方是同一 varMap 里 `<标题>@<键>` 的另一把钥匙，
 // 进程内有效、重启即失；咱们按票据隔离：每条规则（program）一把
 // MY_TICKET，myVar 表由 Dart 侧按票据在进程内存里保管（`__HK_MY_VARS`），
@@ -810,6 +1198,14 @@ if (typeof window.atob !== 'function') {
 // ---------- $ 工具箱（常用子集） ----------
 var $ = function (selector, headers) {
   var base = typeof selector === 'string' ? selector : '';
+  // .select(fn) 的选项来源（X5 桥与运行页同款）：首参是数组时取数组作选项，
+  // 第二参数字是列数、第三参字符串是标题；非数组首参包成单选项。
+  var selectOptions = null; var selectCol; var selectTitle;
+  if (Array.isArray(selector)) {
+    selectOptions = selector.map(function (v) { return String(v); });
+    if (typeof headers === 'number') selectCol = headers;
+    if (typeof arguments[2] === 'string') selectTitle = arguments[2];
+  }
   var chain = Object.create($);
   chain.rule = function (fn) { return base + '@rule=.js:(' + String(fn) + ')()'; };
   chain.lazyRule = function (fn) {
@@ -831,6 +1227,17 @@ var $ = function (selector, headers) {
   // .confirm(fn)：回 confirm://<base>.js:(fn)() 串（一期同口径）。
   chain.confirm = function (fn) {
     return 'confirm://' + base + '.js:(' + String(fn) + ')()';
+  };
+  // .select(fn)：弹选项列表（官方 ev 口径；X5 桥与运行页同款实现，某聚合即用）。
+  // 回 select://{options, js, title?, col?} 串，壳点选时弹对话框，选中后
+  // 以选中文本为 input 求值回调（回调形参名不用，读 input，与规则写法一致）。
+  chain.select = function (fn) {
+    var args = [];
+    for (var i = 1; i < arguments.length; i++) args.push(__hkSerializeArg(arguments[i]));
+    var cfg = { options: selectOptions ? selectOptions.slice() : [base], js: '(' + String(fn) + ')(' + args.join(',') + ')' };
+    if (selectTitle !== undefined) cfg.title = selectTitle;
+    if (typeof selectCol === 'number') cfg.col = selectCol;
+    return 'select://' + JSON.stringify(cfg);
   };
   // .b64()：链式恒等（一期窄口径：唯一用例不依赖线上编码格式）。
   chain.b64 = function () { return chain; };
@@ -964,11 +1371,52 @@ function getParam(key, fallback) {
 }
 // setItem/getItem：规则级持久键值，走 vars 仓落盘（'__hk_item__' 前缀
 // 与规则 putVar 的键空间隔开，避免互相踩）。
+// 官方上限（桥接检查缺口 11 尾）：单值/键 >512KB 或整份 >1MB 抛错。
+function __hkStoreSize(prefix) {
+  var n = 0;
+  for (var k in __HK_VARS) {
+    if (k.indexOf(prefix) === 0) n += String(__HK_VARS[k]).length;
+  }
+  return n;
+}
 function setItem(key, value) {
-  __HK_VARS['__hk_item__' + String(key)] = value == null ? '' : String(value);
+  var k = String(key);
+  var v = value == null ? '' : String(value);
+  if (k.length > 512 * 1024 || v.length > 512 * 1024) throw new Error('setItem 超过 512KB 上限');
+  var old = __HK_VARS['__hk_item__' + k];
+  var total = __hkStoreSize('__hk_item__') - (old ? String(old).length : 0) + v.length;
+  if (total > 1024 * 1024) throw new Error('setItem 整份超过 1MB 上限');
+  __HK_VARS['__hk_item__' + k] = v;
 }
 function getItem(key, fallback) {
   var k = '__hk_item__' + String(key);
+  if (Object.prototype.hasOwnProperty.call(__HK_VARS, k)) {
+    return __HK_VARS[k];
+  }
+  return fallback === undefined ? '' : fallback;
+}
+function clearItem(key) {
+  if (key === undefined || key === null || key === '') {
+    for (var k in __HK_VARS) {
+      if (k.indexOf('__hk_item__') === 0) delete __HK_VARS[k];
+    }
+  } else {
+    delete __HK_VARS['__hk_item__' + String(key)];
+  }
+}
+// getPublicItem/setPublicItem：公共存储（运行页同款；客户端侧与
+// setItem 同仓不同前缀，同一 512KB/1MB 上限口径）。
+function setPublicItem(key, value) {
+  var k = String(key);
+  var v = value == null ? '' : String(value);
+  if (k.length > 512 * 1024 || v.length > 512 * 1024) throw new Error('setPublicItem 超过 512KB 上限');
+  var old = __HK_VARS['__hk_public__' + k];
+  var total = __hkStoreSize('__hk_public__') - (old ? String(old).length : 0) + v.length;
+  if (total > 1024 * 1024) throw new Error('setPublicItem 整份超过 1MB 上限');
+  __HK_VARS['__hk_public__' + k] = v;
+}
+function getPublicItem(key, fallback) {
+  var k = '__hk_public__' + String(key);
   if (Object.prototype.hasOwnProperty.call(__HK_VARS, k)) {
     return __HK_VARS[k];
   }
@@ -1106,6 +1554,34 @@ getPath = function (path) {
     if (/^file:\/\//i.test(p)) return p;
     return 'file://' + p;
   } catch (e) { return ''; }
+};
+// downloadFile/saveImage/writeHexFile（桥接检查缺口 8）：运行页走
+// native 下载/存图；客户端无下载通道，口径是取回写进文件仓
+// （与 saveFile 同仓，规则后继 readFile 可读；真落盘是壳内下载
+// 体系的事，不在这里伪造路径）。
+downloadFile = function (url, dest, headers) {
+  try {
+    var t = fetch(url, headers ? { headers: headers } : {});
+    if (t) writeFile(dest, t);
+  } catch (e) {}
+  return String(dest || '');
+};
+saveImage = function (urls, dest) {
+  try {
+    var list = Array.isArray(urls) ? urls : [urls];
+    if (list.length) downloadFile(list[0], dest);
+  } catch (e) {}
+  return true;
+};
+writeHexFile = function (path, hex) {
+  try {
+    var s = String(hex || '').replace(/\s+/g, '');
+    var out = '';
+    for (var i = 0; i + 1 < s.length; i += 2) {
+      out += String.fromCharCode(parseInt(s.substring(i, i + 2), 16));
+    }
+    return writeFile(path, out);
+  } catch (e) { return false; }
 };
 fileExist = function (path) {
   try {
@@ -1760,6 +2236,7 @@ var java = {
   },
   lang: {
     Byte: { TYPE: 'byte' },
+    Thread: { sleep: function (ms) { sleep(ms); } },
     reflect: {
       Array: {
         newInstance: function (type, n) {
@@ -1833,6 +2310,9 @@ String buildHaikuoEvalScript({
   required int page,
   required String cls,
   String keyword = '',
+  // MY_TYPE：宿主全局，运行页口径 home（列表）/ search（搜索）；客户端缺省 home，
+  // 搜索调用方传 search。Hanime1 子页规则读 MY_TYPE == 'home' 分支，缺了即炸。
+  String type = 'home',
   required Map<String, dynamic> rule,
   String ua = '',
   String preRule = '',
@@ -1891,6 +2371,7 @@ String buildHaikuoEvalScript({
     ..writeln(haikuoJsPrelude)
     ..writeln('var MY_URL = ${jsonEncode(myUrl)};')
     ..writeln('var MY_PAGE = $page;')
+    ..writeln('var MY_TYPE = ${jsonEncode(type)};')
     ..writeln('var MY_KEYWORD = ${jsonEncode(keyword)};')
     ..writeln('var MY_RULE = ${jsonEncode(rule)};')
     ..writeln('const MY_TICKET = ${jsonEncode(resolvedTicket)};')
@@ -1908,8 +2389,16 @@ String buildHaikuoEvalScript({
     ..writeln('var config = {};')
     ..writeln('try { var __hkCfg = require("hiker://page/config"); '
         'if (__hkCfg && typeof __hkCfg === "object") config = __hkCfg; } catch (e) {}');
+  // preRule 单独间接 eval（聚BT 缺口）：官方 preRule 与 find_rule
+  // 是两次求值，各自顶层 let/const 不共享——preRule 里 `let datas`
+  // 与 find_rule 里 `let datas` 在官方不冲突；壳内原来把两者拼进
+  // 同一支脚本，顶层重声明直接 SyntaxError 整页打不开。改成
+  // (0, eval)(pre) 后：var 与函数声明仍进全局（find_rule 可见，
+  // 与官方一致），let/const 只活在本次 eval 词法环境里。
+  // MY_PRE_LINE 照常计 head 行数（pre 只占一行），主脚本行号
+  // 换算不受影响。
   final pre = stripHaikuoJsPrefix(preRule);
-  if (pre.isNotEmpty) head.writeln(pre);
+  if (pre.isNotEmpty) head.writeln('(0, eval)(${jsonEncode(pre)});');
   final userPart = StringBuffer();
   if (lazyCode.isNotEmpty) {
     final scope = scopeScript.trim();
@@ -1976,10 +2465,16 @@ const Set<String> _haikuoScopeReserved = {
   'input',
   'MY_URL',
   'MY_PAGE',
+  'MY_TYPE',
+  'MY_UA',
+  'MOBILE_UA',
+  'PC_UA',
   'MY_KEYWORD',
   'MY_RULE',
   'MY_TICKET',
   'MY_PRE_LINE',
+  'config',
+  '__hkCfg',
   'fyclass',
   'fyarea',
   'fyyear',
@@ -2017,6 +2512,9 @@ const Set<String> _haikuoScopeReserved = {
   'globalThis',
   '__HK_NATIVE',
   '__HK_VARS',
+  '__HK_MY_VARS',
+  '__HK_MOBILE_UA',
+  '__HK_PC_UA',
   '__HK_UA',
   '__HK_CTX',
   '__HK_PAGES',

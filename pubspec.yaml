@@ -146,6 +146,14 @@ flutter:
     - assets/actress_library.html
     - assets/site_library/
     - assets/builtin_sites/
+    # 海阔内置规则包（145 条，v16）：海阔页首次打开时播种进本地规则库。
+    # 12.82 构建产物里漏了它，全新安装播种 0 条——此声明即修复。
+    - assets/haikuo_builtin_rules.json
+    # 海阔预置模块（26 个文件）与清单：运行页 $.require 经清单解析加载
+    # （Jav精品的 7MMTV、Tnaflix/Xvideos/YouPorn 的 Apollo 引擎）。
+    # 12.82 树与构建产物里同样缺失，运行页读不到清单直接回空，模块加载失败。
+    - assets/haikuo_modules/
+    - assets/haikuo_modules_manifest.json
     - assets/config/filter.json
     # 逆向 LeeHikeView 的规则兼容脚本（只增不改）：Acorn + LegacyDeclarations。
     # 运行时页面按需从本地服务 /__rt/ 取，用来把老规则里 V8 会报语法错的

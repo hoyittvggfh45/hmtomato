@@ -1429,6 +1429,8 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
     required int page,
     required String cls,
     String keyword = '',
+    // MY_TYPE：运行页口径 home/search；缺省 home，search() 传 search。
+    String type = 'home',
     String lazyCode = '',
     String lazyInput = '',
     String area = '',
@@ -1447,6 +1449,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
       page: page,
       cls: cls,
       keyword: keyword,
+      type: type,
       rule: rule.raw,
       ua: rule.ua,
       preRule: rule.preRule,
@@ -1964,6 +1967,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         page: 1,
         cls: '',
         keyword: query,
+        type: 'search',
       );
     } else if (haikuoIsJsScript(rule.searchFind)) {
       envelope = await _runScript(
@@ -1972,6 +1976,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         page: 1,
         cls: '',
         keyword: query,
+        type: 'search',
       );
     } else if (rule.searchFind.isNotEmpty) {
       envelope = await _runScript(
@@ -1980,6 +1985,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         page: 1,
         cls: '',
         keyword: query,
+        type: 'search',
       );
     } else if (rule.findRuleIsSelector) {
       envelope = await _runScript(
@@ -1988,6 +1994,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         page: 1,
         cls: '',
         keyword: query,
+        type: 'search',
       );
     } else {
       envelope = await _runScript(
@@ -1996,6 +2003,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         page: 1,
         cls: '',
         keyword: query,
+        type: 'search',
       );
     }
     _checkSearchTicket(ticket);

@@ -12,6 +12,8 @@ import '../../services/library_store.dart';
 import '../../services/long_press_seek.dart';
 import '../../services/local_media_proxy.dart';
 import '../../services/native_player.dart';
+import '../../services/nonvideo_play.dart'
+    show PlayUrlKind, classifyPlayUrl;
 import '../../services/pip_window.dart';
 import '../../services/playback_resume.dart';
 import '../../services/player_enhance.dart';
@@ -53,6 +55,7 @@ class FilmInlinePlayer extends StatefulWidget {
     this.onOpenEpisodes,
     this.onEpisodeChanged,
     this.onTheaterChanged,
+    this.onNonVideoEpisode,
   });
 
   /// 剧 id：历史存档与取流共用这一份。
@@ -92,6 +95,12 @@ class FilmInlinePlayer extends StatefulWidget {
   /// 剧场模式开关变化（批7）：父级据此放开钉顶播放器的限高，
   /// 播放区放大沉浸、详情压到下方；关掉恢复 16:9。
   final ValueChanged<bool>? onTheaterChanged;
+
+  /// 非视频章节分流回调：海阔小说/漫画/听书类规则的章节取流是 novel:// /
+  /// pics:// / 音频直链，不能进视频播放器；判定为非视频时由宿主
+  /// （详情页）接管进阅读器/看图/听书，播放器本身不激活、不报错。
+  /// 未设置时走旧行为（取流失败由内核报错）。
+  final void Function(int index, PlayUrlKind kind)? onNonVideoEpisode;
 
   @override
   State<FilmInlinePlayer> createState() => FilmInlinePlayerState();
@@ -144,6 +153,28 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
   bool _autoFullscreenBusy = false;
 
   InlineVideoPlayback get session => _session;
+
+  /// 按集判过的形态缓存（键是集 itemId，目录换源后 itemId 不变则
+  /// 复用；取流失败不缓存，下次再判）。
+  final Map<String, PlayUrlKind> _episodeKindCache = {};
+
+  /// 一集的播放形态：取流响应的原始地址经 [classifyPlayUrl] 定性。
+  /// novel:// → 小说、pics:// → 漫画、音频直链 → 听书，其余 video。
+  /// 取流失败回 null（不定性，调用方走旧路）。宿主（详情页）用它
+  /// 在自动播/点集之前先分流，不为「判形态」白等一次取流——缓存
+  /// 在播放器里，[playEpisode] 内部判定直接命中，不重复取流。
+  Future<PlayUrlKind?> classifyEpisode(int index) async {
+    if (widget.episodes.isEmpty) return null;
+    final target = index.clamp(0, widget.episodes.length - 1);
+    final episode = widget.episodes[target];
+    final cached = _episodeKindCache[episode.itemId];
+    if (cached != null) return cached;
+    final raw = await _session.resolveRawPlayUrl(episode);
+    if (raw == null) return null;
+    final kind = classifyPlayUrl(raw);
+    _episodeKindCache[episode.itemId] = kind;
+    return kind;
+  }
 
   @override
   void initState() {
@@ -367,6 +398,19 @@ class FilmInlinePlayerState extends State<FilmInlinePlayer>
     await _stopPip();
     final target = index.clamp(0, widget.episodes.length - 1);
     final generation = ++_generation;
+    // 非视频章节不进视频播放器：小说/漫画/听书类海阔规则的章节取流
+    // 是 novel:// / pics:// / 音频直链，硬送视频会话只会在取流校验
+    // 里抛「获取播放地址失败」。判出来且宿主接了分流就交出去，播放器
+    // 本身不激活、不报错；宿主没接（或取流失败判不出）走旧路。
+    final kind = await classifyEpisode(target);
+    if (!mounted || generation != _generation) return;
+    if (kind != null && kind != PlayUrlKind.video) {
+      final divert = widget.onNonVideoEpisode;
+      if (divert != null) {
+        divert(target, kind);
+        return;
+      }
+    }
     setState(() {
       _started = true;
       _starting = true;

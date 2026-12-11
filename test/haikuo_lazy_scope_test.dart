@@ -207,6 +207,36 @@ function good(id) { return id; }
       expect(scope, contains('function good('));
     });
 
+    test('组装脚本自身全局名跳过：config/MY_TYPE/UA 系/__HK_ 系', () {
+      // 1283 补：组装脚本头里已有 var config / var MY_TYPE /
+      // var MY_UA / var MOBILE_UA / var PC_UA / var __HK_MY_VARS /
+      // var __HK_MOBILE_UA / var __HK_PC_UA——子页再抽出同名 let
+      // 会与头拼进同一支脚本报重声明（首评 SyntaxError，靠兜底
+      // 重跑才播得出）。按抽取器自有口径（与自身全局重名即跳过），
+      // 这些名一律不进作用域；config 由头里的 require(config 子页)
+      // 绑定，规则侧拿到的仍是正牌 config。
+      final scope = extractHaikuoTopLevelScope([
+        'let config = {a: 1};',
+        'let MY_TYPE = "home";',
+        'let MY_UA = {};',
+        'let MOBILE_UA = "x";',
+        'let PC_UA = "x";',
+        'let __HK_MY_VARS = {};',
+        'let __HK_MOBILE_UA = "x";',
+        'let __HK_PC_UA = "x";',
+        'let DUP = 2;',
+      ]);
+      expect(scope, isNot(contains('config')));
+      expect(scope, isNot(contains('MY_TYPE')));
+      expect(scope, isNot(contains('MY_UA')));
+      expect(scope, isNot(contains('MOBILE_UA')));
+      expect(scope, isNot(contains('PC_UA')));
+      expect(scope, isNot(contains('__HK_MY_VARS')));
+      expect(scope, isNot(contains('__HK_MOBILE_UA')));
+      expect(scope, isNot(contains('__HK_PC_UA')));
+      expect(scope, contains('let DUP = 2;'));
+    });
+
     test('选择器链与空脚本抽不到东西', () {
       expect(extractHaikuoTopLevelScope(['body&&.vod-list&&a']), isEmpty);
       expect(extractHaikuoTopLevelScope(['', 'js:']), isEmpty);
@@ -584,16 +614,16 @@ setResult([{title: '第1集', url: 'https://play.example.com/x@lazyRule=.js:(fun
       );
     });
 
-    test('作用域中毒兜底：抽取器漏网的解析期冲突退回无作用域重跑', () async {
-      // 冲突只在 lazy 求值时出现：preRule 的 let DUP 与某子页
-      // 的 let DUP 在组装脚本里撞名——抽取器管不到 preRule，
-      // 首评 SyntaxError，兜底重跑（自包含 lazy）仍回地址；
-      // 断言跑了两次 lazy 求值、第二次不带作用域。
+    test('preRule 隔离后不再中毒：preRule 的 let 与子页的 let 不再撞名', () async {
+      // 1283 回归：preRule 改成单独间接 eval 后，preRule 的顶层 let
+      // 活在本次 eval 的词法环境里，不再与子页抽出的作用域拼进同一支
+      // 脚本——旧口径下这里首评 SyntaxError、靠兜底重跑；新口径下
+      // 一次求值即回地址，不再触发兜底。断言一次 lazy 求值、作用域仍在。
       const listScript = '''
 setResult([{title: '第1集', url: 'https://play.example.com/x@lazyRule=.js:(function(){ return "https://cdn.example.com/self.m3u8"; })()', col_type: 'text_2'}]);
 ''';
       final raw = {
-        'title': '兜底测试',
+        'title': '隔离测试',
         'url': 'https://play.example.com/',
         'find_rule': 'js:$listScript',
         'preRule': 'let DUP = 1;',
@@ -607,6 +637,60 @@ setResult([{title: '第1集', url: 'https://play.example.com/x@lazyRule=.js:(fun
       final captured = <String>[];
       Future<dynamic> eval(String script, {int timeoutMs = 30000}) async {
         captured.add(script);
+        return _nodeEval(script);
+      }
+
+      final client = HaikuoSiteContentClient(
+        program: program,
+        rule: HaikuoRuleData.tryParse(program)!,
+        evalFn: eval,
+        varsStore: HaikuoVarsStore(),
+      );
+      final page = await client.catalog('all', 1);
+      expect(page.items, hasLength(1));
+      final source = await client.playSource(
+        DramaSiteEpisode(videoId: page.items.first.id, title: '第1集'),
+      );
+      expect(source.url, 'https://cdn.example.com/self.m3u8');
+      final lazyScripts = captured
+          .where((s) => s.contains('__HK_LAZY_SET = false'))
+          .toList();
+      expect(lazyScripts, hasLength(1));
+      expect(lazyScripts.first, contains('\nlet DUP = 2;\n'));
+    });
+
+    test('作用域中毒兜底：首评报解析错时退回无作用域重跑', () async {
+      // 兜底机制本身的钉死（与具体毒声明解耦）：首评 lazy 脚本抛
+      // SyntaxError（模拟抽取器漏网的解析期冲突），客户端须退回
+      // 无作用域重跑一次、自包含 lazy 仍回地址；断言跑了两次 lazy
+      // 求值、第二次不带作用域。首评抛错不经过 node（脚本本身无毒，
+      // 是注入的错），重跑走 node 真跑。
+      const listScript = '''
+setResult([{title: '第1集', url: 'https://play.example.com/x@lazyRule=.js:(function(){ return "https://cdn.example.com/self.m3u8"; })()', col_type: 'text_2'}]);
+''';
+      final raw = {
+        'title': '兜底测试',
+        'url': 'https://play.example.com/',
+        'find_rule': 'js:$listScript',
+        'pages': jsonEncode([
+          {'path': 'Other.js', 'rule': 'let DUP = 2;'},
+        ]),
+        'class_name': '全部',
+        'class_url': '全部',
+      };
+      final program = HaikuoCodec.parseText(jsonEncode(raw)).single;
+      final captured = <String>[];
+      var lazyCalls = 0;
+      Future<dynamic> eval(String script, {int timeoutMs = 30000}) async {
+        captured.add(script);
+        if (script.contains('__HK_LAZY_SET = false')) {
+          lazyCalls++;
+          if (lazyCalls == 1) {
+            throw Exception(
+              "SyntaxError: Identifier 'DUP' has already been declared",
+            );
+          }
+        }
         return _nodeEval(script);
       }
 
