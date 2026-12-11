@@ -38,6 +38,11 @@ Future<void> settle([int turns = 80]) async {
   }
 }
 
+/// 试验台明确开刮削：生产默认是关（2026-12-11 手动启动批），
+/// 试验台不跟默认走（同 manual_start 批的 opt-in 口径）。
+PanScrapeSettings _testSettings() =>
+    PanScrapeDefaults.settings.copyWith(autoScrape: true);
+
 CloudDriveFile folderFile(String id, String name) => CloudDriveFile(
   id: id,
   name: name,
@@ -165,7 +170,7 @@ void main() {
 
     PanScrapeAutoQueue buildQueue({required int savedEpoch}) {
       final service = PanScrapeService(
-        settings: PanScrapeDefaults.settings,
+        settings: _testSettings(),
         adapters: {'tmdb': tmdb},
         cache: cache,
         actressMatcher: folderMatcher(),
@@ -370,7 +375,7 @@ void main() {
 
     PanScrapeService buildService({PanActressNameMatcher? matcher}) {
       return PanScrapeService(
-        settings: PanScrapeDefaults.settings,
+        settings: _testSettings(),
         adapters: {'local': localAdapter, 'tmdb': tmdb},
         cache: cache,
         actressMatcher: matcher ?? testMatcher(),
@@ -541,7 +546,7 @@ void main() {
         reason: '演员库查不到',
       );
       final service = PanScrapeService(
-        settings: PanScrapeDefaults.settings,
+        settings: _testSettings(),
         adapters: {'local': localAdapter, 'tmdb': tmdb},
         cache: cache,
         actressMatcher: testMatcher(),
