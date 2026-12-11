@@ -602,8 +602,11 @@ void main() {
         total += grouped[group.id]!.length;
       }
       expect(total, panScrapeSiteSpecs.length);
-      expect(grouped['coded']!.length, 28); // MDCx 26 + r18dev + thejavdb
-      expect(grouped['uncensored']!.length, 5);
+      // 1283 演员库新增站 111：coded 组 28 + 109（zwwm/xx01
+      // 归无码组）、无码组 5 + 2（zwwm/xx01；missav 主组有码、
+      // 兼属无码，不重复计）。
+      expect(grouped['coded']!.length, 137);
+      expect(grouped['uncensored']!.length, 7);
       expect(grouped['fc2']!.length, 4);
       expect(grouped['domestic']!.length, 3);
     });
