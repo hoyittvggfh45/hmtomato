@@ -325,7 +325,10 @@ abstract final class PanScrapeDefaults {
     'mdtv',
   };
 
-  /// 默认勾选分类：定稿 12 类全开（用户可在设置里关）。
+  /// 默认勾选分类：定稿 13 类全开（用户可在设置里关）。12.85 集成补：
+  /// c83b7ce（1281 网盘页清理）在归档表加第 13 类「女优作品」时
+  /// 同步把它放进默认勾选；回退批只带了归档表、漏了这一行，
+  /// 这里按 12.84 口径补齐。
   static const Set<String> defaultEnabledCategories = {
     'movie',
     'tv',
@@ -338,6 +341,7 @@ abstract final class PanScrapeDefaults {
     'domestic_adult',
     'western',
     'amateur',
+    'actress',
     'unidentified',
   };
 
