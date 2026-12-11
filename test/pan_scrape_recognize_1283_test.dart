@@ -366,4 +366,253 @@ void main() {
       );
     });
   });
+
+  group('广告域名文件名（2026-12-11 xuu62.com.mp4 报障）', () {
+    test('根因钉死：域名剥完剩空、提不到码、落 film，旧评分单信号不判', () {
+      // 提码路只剥域名不拦文件：剥完剩 '.mp4'，提不到番号。
+      expect(panStripAdDomains('xuu62.com.mp4'), '.mp4');
+      expect(pan115ExtractCode('xuu62.com.mp4'), isNull);
+      // 识别路：无码无 cid，落 film 型（不是广告型）。
+      expect(panIdentify('xuu62.com.mp4').kind, PanScrapeKind.film);
+      // 旧疑似评分要名字＋大小/时长两个信号：大小未知或偏大时
+      // 名字 1 分也判不出——这就是它混进剧集第 1 集的原因。
+      expect(
+        scoreAdVideo(name: 'xuu62.com.mp4', sizeBytes: 0).suspected,
+        isFalse,
+      );
+      expect(
+        scoreAdVideo(name: 'xuu62.com.mp4', sizeBytes: 100 * 1024 * 1024)
+            .suspected,
+        isFalse,
+      );
+    });
+
+    test('xuu62.com.mp4 类域名文件命中，各种写法都算', () {
+      expect(panNameIsAdDomainFile('xuu62.com.mp4'), isTrue);
+      expect(panNameIsAdDomainFile('www.xuu62.com.mp4'), isTrue);
+      expect(panNameIsAdDomainFile('XUU62.COM.MP4'), isTrue);
+      expect(panNameIsAdDomainFile('xuu62.com.cn.mp4'), isTrue);
+      expect(panNameIsAdDomainFile('xuu62.com.xyz.mkv'), isTrue);
+      expect(panNameIsAdDomainFile('xuu62.com'), isTrue);
+    });
+
+    test('正片保留：番号片、@域名正片、域名前缀真番号都不命中', () {
+      expect(panNameIsAdDomainFile('same-044.mp4'), isFalse);
+      expect(panNameIsAdDomainFile('SAME-044.mp4'), isFalse);
+      expect(panNameIsAdDomainFile('odnbt.com@OFJE588.mp4'), isFalse);
+      expect(panNameIsAdDomainFile('javkok.com@SNOS-397.mp4'), isFalse);
+      expect(
+        panNameIsAdDomainFile('madoubt.com 386839.xyz KAM-279.mp4'),
+        isFalse,
+      );
+      expect(panNameIsAdDomainFile('棋逢对手.2023.1080p.mkv'), isFalse);
+      expect(panNameIsAdDomainFile('my.movie.mp4'), isFalse);
+      expect(panNameIsAdDomainFile('com.mp4'), isFalse);
+      expect(panNameIsAdDomainFile('192.168.1.1.mp4'), isFalse);
+      // 提码口径不回退：@域名正片仍提得到码。
+      expect(pan115ExtractCode('odnbt.com@OFJE588.mp4'), 'OFJE-588');
+      expect(pan115ExtractCode('javkok.com@SNOS-397.mp4'), 'SNOS-397');
+    });
+
+    test('开元棋牌旧口径不回退：关键词路仍判，域名路不抢', () {
+      expect(panNameHasAdKeyword('開元棋牌.mp4'), isTrue);
+      expect(panNameIsAdDomainFile('開元棋牌.mp4'), isFalse);
+    });
+
+    test('墙上域名文件条目进广告组，正片同夹保留', () {
+      final wall = buildPanMediaWall(
+        records: {
+          'stub|ad2': const PanScrapeCacheRecord(
+            atMs: 3,
+            identityKey: 'film:xuu62.com.mp4',
+            fileName: 'xuu62.com.mp4',
+          ),
+          'stub|ad1': const PanScrapeCacheRecord(
+            atMs: 2,
+            identityKey: 'film:開元棋牌',
+            fileName: '開元棋牌.mp4',
+          ),
+          'stub|v1': const PanScrapeCacheRecord(
+            atMs: 1,
+            identityKey: 'code:SAME-044',
+            meta: PanScrapedMeta(title: 'SAME-044', cover: 'c', poster: 'p'),
+            fileName: 'same-044.mp4',
+          ),
+        },
+        providerScope: {'stub'},
+      );
+      expect(
+        wall.ads.map((e) => e.itemKey),
+        containsAll(['stub|ad2', 'stub|ad1']),
+      );
+      expect(
+        wall.groups.expand((g) => g.entries).map((e) => e.itemKey),
+        isNot(contains('stub|ad2')),
+      );
+      expect(wall.unidentified.map((e) => e.itemKey), isNot(contains('stub|ad2')));
+      expect(
+        wall.groups.expand((g) => g.entries).map((e) => e.itemKey),
+        contains('stub|v1'),
+      );
+    });
+
+    test('SAME-044 文件夹详情：域名广告 mp4 不进剧集，正片只剩 1 集', () async {
+      final dir = await Directory.systemTemp.createTemp('scrape_admp4_a_');
+      // 50MB：旧评分名字 1 分＋大小 1 分仍不到 2 分，旧门拦不住，
+      // 新域名门必须拦。
+      const ad = CloudDriveFile(
+        id: 'ad1',
+        name: 'xuu62.com.mp4',
+        isFolder: false,
+        kind: CloudFileKind.video,
+        sizeBytes: 50000000,
+      );
+      const main = CloudDriveFile(
+        id: 's1',
+        name: 'same-044.mp4',
+        isFolder: false,
+        kind: CloudFileKind.video,
+        sizeBytes: 1500000000,
+      );
+      final provider = _StubProvider()
+        ..folders['folder:SAME-044'] = [ad, main];
+      final engine = await _engine(provider, dir);
+      engine.seedFileEntry(
+        'stub',
+        const CloudDriveFile(
+          id: 'folder:SAME-044',
+          name: 'SAME-044',
+          isFolder: true,
+          kind: CloudFileKind.folder,
+        ),
+      );
+      const drama = Drama(
+        id: 'stub:folder:SAME-044',
+        source: 'cloud:stub',
+        title: 'SAME-044',
+        kind: 'folder',
+      );
+      final detail = await engine.detail(drama);
+      expect(detail.episodes, hasLength(1));
+      expect(detail.episodes.single.id, 's1');
+      expect(detail.episodes.single.title, 'same-044.mp4');
+      await dir.delete(recursive: true);
+    });
+  });
+
+  group('广告类扩展名与非视频分流（2026-12-11 txt/html/apk 报障）', () {
+    test('txt/html/apk/exe 进广告组，不论有没有 meta', () {
+      final wall = buildPanMediaWall(
+        records: {
+          'stub|t1': const PanScrapeCacheRecord(
+            atMs: 4,
+            identityKey: 'film:game-promo',
+            meta: PanScrapedMeta(title: '游戏推广', cover: 'c', poster: 'p'),
+            fileName: 'game-promo.txt',
+          ),
+          'stub|t2': const PanScrapeCacheRecord(
+            atMs: 3,
+            identityKey: 'film:promo-page',
+            fileName: 'promo-page.html',
+          ),
+          'stub|t3': const PanScrapeCacheRecord(
+            atMs: 2,
+            identityKey: 'film:game-apk',
+            meta: PanScrapedMeta(title: '游戏', cover: 'c', poster: 'p'),
+            fileName: 'game.apk',
+          ),
+          'stub|t4': const PanScrapeCacheRecord(
+            atMs: 1,
+            identityKey: 'film:setup',
+            fileName: 'setup.exe',
+          ),
+          'stub|v1': const PanScrapeCacheRecord(
+            atMs: 5,
+            identityKey: 'code:SAME-044',
+            meta: PanScrapedMeta(title: 'SAME-044', cover: 'c', poster: 'p'),
+            fileName: 'same-044.mp4',
+          ),
+        },
+        providerScope: {'stub'},
+      );
+      final filmKeys =
+          wall.groups.expand((g) => g.entries).map((e) => e.itemKey);
+      expect(
+        wall.ads.map((e) => e.itemKey),
+        containsAll(['stub|t1', 'stub|t2', 'stub|t3', 'stub|t4']),
+      );
+      for (final key in ['stub|t1', 'stub|t2', 'stub|t3', 'stub|t4']) {
+        expect(filmKeys, isNot(contains(key)));
+        expect(wall.unidentified.map((e) => e.itemKey), isNot(contains(key)));
+      }
+      expect(filmKeys, contains('stub|v1'));
+    });
+
+    test('字幕/音频不是广告也不是影片，进其他组；文件夹原口径不动', () {
+      final wall = buildPanMediaWall(
+        records: {
+          'stub|s1': const PanScrapeCacheRecord(
+            atMs: 3,
+            identityKey: 'code:SAME-044',
+            meta: PanScrapedMeta(title: 'SAME-044', cover: 'c', poster: 'p'),
+            fileName: 'SAME-044.srt',
+          ),
+          'stub|a1': const PanScrapeCacheRecord(
+            atMs: 2,
+            identityKey: 'film:song',
+            meta: PanScrapedMeta(title: '歌', cover: 'c', poster: 'p'),
+            fileName: 'song.mp3',
+          ),
+          'stub|f1': const PanScrapeCacheRecord(
+            atMs: 1,
+            identityKey: 'code:BAB-188',
+            meta: PanScrapedMeta(title: 'BAB-188', cover: 'c', poster: 'p'),
+            fileName: 'BAB-188',
+          ),
+        },
+        providerScope: {'stub'},
+      );
+      final filmGroups =
+          wall.groups.where((g) => g.id != panMediaWallOtherGroupId);
+      final filmKeys =
+          filmGroups.expand((g) => g.entries).map((e) => e.itemKey);
+      final other = wall.groups
+          .where((g) => g.id == panMediaWallOtherGroupId)
+          .expand((g) => g.entries)
+          .map((e) => e.itemKey);
+      expect(other, containsAll(['stub|s1', 'stub|a1']));
+      expect(wall.ads.map((e) => e.itemKey), isNot(contains('stub|s1')));
+      expect(wall.ads.map((e) => e.itemKey), isNot(contains('stub|a1')));
+      expect(filmKeys, isNot(contains('stub|s1')));
+      expect(filmKeys, isNot(contains('stub|a1')));
+      // 文件夹（无扩展名）原口径：仍进影视分组。
+      expect(filmKeys, contains('stub|f1'));
+    });
+
+    test('同钥匙撞上：新字幕不顶掉旧正片，影视分组留正片', () {
+      final wall = buildPanMediaWall(
+        records: {
+          'stub|v1': const PanScrapeCacheRecord(
+            atMs: 1,
+            identityKey: 'code:SAME-044',
+            meta: PanScrapedMeta(title: 'SAME-044', cover: 'c', poster: 'p'),
+            fileName: 'same-044.mp4',
+          ),
+          'stub|s1': const PanScrapeCacheRecord(
+            atMs: 9,
+            identityKey: 'code:SAME-044',
+            meta: PanScrapedMeta(title: 'SAME-044', cover: 'c', poster: 'p'),
+            fileName: 'SAME-044.srt',
+          ),
+        },
+        providerScope: {'stub'},
+      );
+      final filmGroups =
+          wall.groups.where((g) => g.id != panMediaWallOtherGroupId);
+      final filmKeys =
+          filmGroups.expand((g) => g.entries).map((e) => e.itemKey);
+      expect(filmKeys, contains('stub|v1'));
+      expect(filmKeys, isNot(contains('stub|s1')));
+    });
+  });
 }
