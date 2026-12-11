@@ -10,6 +10,7 @@ import 'package:fqapp/cloud_drive/cloud_drive_client.dart';
 import 'package:fqapp/cloud_drive/cloud_drive_types.dart';
 import 'package:fqapp/cloud_drive/cloud_drive_models.dart';
 import 'package:fqapp/cloud_drive/cloud_multimedia_body.dart';
+import 'package:fqapp/cloud_drive/pan_scrape_adapter.dart';
 import 'package:fqapp/cloud_drive/pan_scrape_settings.dart';
 import 'package:fqapp/cloud_drive/pan_scrape_settings_page.dart';
 import 'package:fqapp/services/source_registry.dart';
@@ -254,6 +255,99 @@ void main() {
       loaded = await store.load();
       expect(loaded.enabledSites, contains('fc2'));
       expect(loaded.enabledSites, isNot(contains('fc2ppvdb')));
+    });
+
+    testWidgets('全选：一点全勾、再点全不勾，均落盘', (tester) async {
+      tester.view.physicalSize = const Size(390, 20000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      SharedPreferences.setMockInitialValues({});
+      final store = PanScrapeSettingsStore();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PanScrapeSettingsPage(
+            initial: PanScrapeDefaults.settings,
+            store: store,
+          ),
+        ),
+      );
+      await _settle(tester);
+      final allIds = panGroupedSiteSpecs().values
+          .expand((specs) => specs)
+          .map((spec) => spec.id)
+          .toSet();
+      expect(allIds.length, greaterThan(100));
+      CheckboxListTile selectAll() => tester.widget<CheckboxListTile>(
+        find.byKey(const ValueKey('pan-setting-site-select-all')),
+      );
+      CheckboxListTile tileOf(String key) =>
+          tester.widget<CheckboxListTile>(find.byKey(ValueKey(key)));
+      // 默认有冷门站未勾，全选框不勾。
+      expect(selectAll().value, isFalse);
+      expect(tileOf('pan-setting-site-xcity').value, isFalse);
+      // 点全选：全部站点勾上并落盘。
+      await tester.tap(
+        find.byKey(const ValueKey('pan-setting-site-select-all')),
+      );
+      await _settle(tester);
+      expect(selectAll().value, isTrue);
+      expect(tileOf('pan-setting-site-xcity').value, isTrue);
+      var loaded = await store.load();
+      expect(loaded.enabledSites, containsAll(allIds));
+      // 再点取消全选：全部站点不勾并落盘。
+      await tester.tap(
+        find.byKey(const ValueKey('pan-setting-site-select-all')),
+      );
+      await _settle(tester);
+      expect(selectAll().value, isFalse);
+      expect(tileOf('pan-setting-site-xcity').value, isFalse);
+      expect(tileOf('pan-setting-site-local').value, isFalse);
+      loaded = await store.load();
+      expect(
+        loaded.enabledSites.intersection(allIds),
+        isEmpty,
+      );
+    });
+
+    testWidgets('全选双向同步：逐个勾满自动变勾、取消一个自动变不勾', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(390, 20000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      SharedPreferences.setMockInitialValues({});
+      final store = PanScrapeSettingsStore();
+      final allIds = panGroupedSiteSpecs().values
+          .expand((specs) => specs)
+          .map((spec) => spec.id)
+          .toSet();
+      // 只差 xcity 一站未勾。
+      final initial = PanScrapeDefaults.settings.copyWith(
+        enabledSites: allIds.difference({'xcity'}),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PanScrapeSettingsPage(initial: initial, store: store),
+        ),
+      );
+      await _settle(tester);
+      CheckboxListTile selectAll() => tester.widget<CheckboxListTile>(
+        find.byKey(const ValueKey('pan-setting-site-select-all')),
+      );
+      expect(selectAll().value, isFalse);
+      // 勾上最后一站，全选框自动变勾。
+      await tester.tap(find.byKey(const ValueKey('pan-setting-site-xcity')));
+      await _settle(tester);
+      expect(selectAll().value, isTrue);
+      var loaded = await store.load();
+      expect(loaded.enabledSites, containsAll(allIds));
+      // 取消其中一站，全选框自动变不勾。
+      await tester.tap(find.byKey(const ValueKey('pan-setting-site-local')));
+      await _settle(tester);
+      expect(selectAll().value, isFalse);
+      loaded = await store.load();
+      expect(loaded.enabledSites, isNot(contains('local')));
+      expect(loaded.enabledSites, contains('xcity'));
     });
 
     testWidgets('勾选改动落盘、恢复默认回到预置档', (tester) async {

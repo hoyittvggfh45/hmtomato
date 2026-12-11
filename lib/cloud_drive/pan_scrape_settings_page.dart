@@ -167,6 +167,7 @@ class _PanScrapeSettingsPageState extends State<PanScrapeSettingsPage> {
                 },
               ),
             _sectionTitle('站点（按类型自动分组，组级可整组启停）'),
+            _selectAllTile(),
             for (final group in panSiteGroups) ...[
               _groupHeader(group),
               for (final spec in panGroupedSiteSpecs()[group.id]!)
@@ -186,6 +187,39 @@ class _PanScrapeSettingsPageState extends State<PanScrapeSettingsPage> {
           ],
         ),
       ),
+    );
+  }
+
+  /// 全选：覆盖当前列表全部站点（所有组）。值每次 build 从
+  /// 当前勾选集现算——全部勾上才算勾，逐个勾满后自动变勾、
+  /// 取消其中一个后自动变不勾；点一下全勾、再点全不勾。
+  /// 只改当前勾选状态，不动新站默认不勾的口径——新登记
+  /// 的站仍默认不勾，下次进设置页不会自动全选。
+  Widget _selectAllTile() {
+    final all = panGroupedSiteSpecs().values
+        .expand((specs) => specs)
+        .toList();
+    if (all.isEmpty) return const SizedBox.shrink();
+    final enabledCount = all
+        .where((spec) => _settings.enabledSites.contains(spec.id))
+        .length;
+    final allEnabled = enabledCount == all.length;
+    return CheckboxListTile(
+      key: const ValueKey('pan-setting-site-select-all'),
+      title: Text(
+        '全选（$enabledCount/${all.length} 站）',
+        style: const TextStyle(fontWeight: FontWeight.bold),
+      ),
+      value: allEnabled,
+      onChanged: (v) {
+        final next = Set<String>.from(_settings.enabledSites);
+        if (v ?? false) {
+          next.addAll(all.map((spec) => spec.id));
+        } else {
+          next.removeAll(all.map((spec) => spec.id));
+        }
+        _apply(_settings.copyWith(enabledSites: next));
+      },
     );
   }
 
