@@ -284,7 +284,10 @@ def application_metadata(badging: str) -> dict:
 
 
 def certificate_digests(output: str) -> list[str]:
-    values = re.findall(r"^Signer #\d+ certificate SHA-256 digest:\s*([0-9a-fA-F:]+)\s*$",
+    # apksigner prints single-signer v2 packages as "Signer #1 ...", and
+    # rotation (v3/v3.1) packages as "Signer (minSdkVersion=.., ...) ..."
+    # one line per SDK-range signer. Both forms carry the same digest.
+    values = re.findall(r"^Signer (?:#\d+|\([^)]*\)) certificate SHA-256 digest:\s*([0-9a-fA-F:]+)\s*$",
                         output, re.MULTILINE)
     digests = sorted({value.replace(":", "").lower() for value in values})
     if not digests or any(re.fullmatch(r"[0-9a-f]{64}", value) is None for value in digests):
@@ -325,6 +328,14 @@ def sha256_argument(value: str) -> str:
     if re.fullmatch(r"[0-9a-f]{64}", digest) is None:
         raise argparse.ArgumentTypeError("Expected a 64-digit SHA-256 certificate digest")
     return digest
+
+
+def sha256_list_argument(value: str) -> list[str]:
+    parts = [part for part in value.split(",") if part.strip()]
+    if len(parts) < 2:
+        raise argparse.ArgumentTypeError(
+            "--expected-signers-sha256 needs at least two digests (old + new)")
+    return [sha256_argument(part) for part in parts]
 
 
 def version_name_argument(value: str) -> str:
@@ -457,6 +468,16 @@ def verify(args: argparse.Namespace, report_dir: Path, report: dict) -> None:
         if signer_digests != [args.expected_signer_sha256]:
             raise VerificationError("APK is not signed exclusively by the expected certificate")
         report["checks"]["expected_signer"] = "passed"
+    elif args.expected_signers_sha256 is not None:
+        # Signing rotation: the package carries the old (first) and the new
+        # signer, one per SDK range in v3/v3.1, plus the lineage attesting
+        # old -> new. Require exactly that set, nothing more, nothing less.
+        report["signature"]["expected_certificate_sha256"] = args.expected_signers_sha256
+        if sorted(signer_digests) != sorted(args.expected_signers_sha256):
+            raise VerificationError(
+                "APK signers do not match the expected rotation set "
+                f"(got {signer_digests}, want {sorted(args.expected_signers_sha256)})")
+        report["checks"]["expected_signer"] = "passed"
     elif not signer_digests:
         print("APK carries no signature; verified as an unsigned inspection build.",
               flush=True)
@@ -489,6 +510,11 @@ def main() -> int:
     parser.add_argument("--report-dir", required=True, help="Directory for verification logs, JSON, and extracted libraries")
     parser.add_argument("--expected-signer-sha256", type=sha256_argument,
                         help="Require the APK's sole signing certificate to have this SHA-256 digest")
+    parser.add_argument("--expected-signers-sha256", type=sha256_list_argument,
+                        help="Comma-separated SHA-256 digests for a signing rotation: "
+                             "require the APK to carry exactly this set of signing "
+                             "certificates (old first signer + new signer, with lineage). "
+                             "Mutually exclusive with --expected-signer-sha256.")
     parser.add_argument("--expected-version-name", type=version_name_argument,
                         help=("Require the APK versionName to equal this semver triple, e.g. 1.2.3. "
                               "Tag builds pass the tag name with the leading v stripped; "
@@ -502,6 +528,13 @@ def main() -> int:
     if args.allow_unsigned and args.expected_signer_sha256 is not None:
         parser.error("--allow-unsigned contradicts --expected-signer-sha256: "
                      "a pinned certificate requires a signature")
+    if args.allow_unsigned and args.expected_signers_sha256 is not None:
+        parser.error("--allow-unsigned contradicts --expected-signers-sha256: "
+                     "a pinned rotation set requires a signature")
+    if (args.expected_signer_sha256 is not None
+            and args.expected_signers_sha256 is not None):
+        parser.error("--expected-signer-sha256 contradicts "
+                     "--expected-signers-sha256: pass one or the other")
     report_dir = Path(args.report_dir).expanduser().resolve()
     # An arbitrary input name could otherwise collide with a log/report name.
     # Keeping the original APK outside the output tree makes that impossible.
