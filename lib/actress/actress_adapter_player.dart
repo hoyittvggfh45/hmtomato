@@ -56,7 +56,17 @@ Future<T?> pushPlayer<T>(
     final index = chapters.indexWhere((c) => c.itemId == chapter.itemId);
     final episode = index >= 0 ? episodes[index] : episodes[safeIndex];
     final plan = await _resolveEpisode(repository, detail, episode);
-    return {'video_url': plan.url, 'key_hex': ''};
+    // plan.headers 一并带上：EpisodeSource.fromResponse 据此填
+    // headers（播放地址弹窗展示 + MPV/MDK 核直发头）。直链分支
+    // 的头真正由本地代理带（见 resolve），这里不丢头只为不把
+    // plan.headers 静默丢掉——此前只回 video_url/key_hex，头在
+    // 这一跳也被丢了（115 f=3 直链 403 的另一处断点）。
+    return {
+      'video_url': plan.url,
+      'key_hex': '',
+      if (plan.headers.isNotEmpty) 'headers': plan.headers,
+      if (plan.originalUrl.isNotEmpty) 'original_url': plan.originalUrl,
+    };
   }
 
   // initialPosition（火蚁同名参数，秒）：>0 时作显式起播点传

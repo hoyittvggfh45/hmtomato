@@ -320,9 +320,24 @@ class XiuxianAppRepository extends AppRepository {
     // 直接回 plan，不碰站客户端（只走数据库令）。
     final direct = _directUrlOf(episode);
     if (direct != null) {
+      final headers = _headersOf(episode.raw);
+      // 带请求头的直链（115 f=3 直链：取链 UA 为空 + 下载会话
+      // Cookie）必须经本地代理带头播：播放器核（EXO 的 create
+      // 通道）根本没有 headers 参数，直链原样进播放器就是播放器
+      // 自己的默认 UA、无 Cookie，115 CDN 按 f=3 校验直接回
+      // 403（SSIS-419 实报：等待首帧 403、错误码 2004，三次重
+      // 试同一条链）。站内集同款口径见下面的 _proxyIfNeeded，
+      // 直链分支此前漏了这一跳。代理关着/起不来时 register 原
+      // 样回原地址，不拦播放。
+      final url = headers.isEmpty
+          ? direct
+          : await LocalMediaProxy.instance.register(
+              targetUrl: direct,
+              headers: headers,
+            );
       return PlaybackPlan(
-        url: direct,
-        headers: _headersOf(episode.raw),
+        url: url,
+        headers: headers,
         needsParse: false,
       );
     }
