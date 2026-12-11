@@ -7,6 +7,7 @@ import 'package:enough_convert/enough_convert.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
@@ -2298,10 +2299,22 @@ class _HaikuoRunnerPageState extends State<HaikuoRunnerPage>
 
   /// E33：`/__vars` 会话变量端点。GET 回整表快照 `{vars:{...}}`；
   /// POST `{op, key?, value?}` 写表（set/clear/clearAll），回 `{ok}`。
+  /// 口径（12.83「都要」）：内存 + 落盘双份——首次处理前绑定落盘文件
+  /// （`site_vars/_session.json`，与客户端每规则一份的 vars 文件同目录）
+  /// 并从落盘载入内存；此后每次写操作同时写内存与落盘。
   Future<void> _handleVars(HttpRequest request) async {
     final response = request.response;
     response.headers.contentType = ContentType.json;
     try {
+      try {
+        final root = await _store.root;
+        _sessionVars.bindFile(
+          File(p.join(root.path, 'site_vars', '_session.json')),
+        );
+      } catch (_) {
+        // 落盘文件绑不上只影响重启复活，内存语义照常。
+      }
+      await _sessionVars.ensureLoaded();
       if (request.method == 'POST') {
         final bytes = await request.fold<BytesBuilder>(
           BytesBuilder(copy: false),

@@ -1363,6 +1363,11 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
   // 仍由 resCode 变量内部维护（rawHttpEx 副作用），无其它裸读取者。
   function getResCode() { try { return fetchPageHtml(); } catch (e) { return ''; } }
   function getUrl() { return MY_URL; }
+  // getUaObject：客户端垫片早有，运行页缺失（桥接检查缺口 15）——
+  // 规则在运行页调 getUaObject() 会抛错。回 {mobileUa, pcUa} JSON 串。
+  function getUaObject() {
+    return JSON.stringify({ mobileUa: MOBILE_UA, pcUa: PC_UA });
+  }
   function setPageTitle(title) { pageTitle = title || pageTitle; titleEl.textContent = pageTitle; }
   function getPageTitle() { return pageTitle; }
   function log() { say(Array.prototype.slice.call(arguments).join(' ')); }
@@ -5038,12 +5043,14 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
   function download(url, dest) {
     native({ type: 'download', url: String(url || ''), title: String(dest || '') });
   }
-  // ---------- putVar/getVar 会话存储（E33，指南：重启软件后失效） ----------
+  // ---------- putVar/getVar 会话存储（E33，口径 12.83「都要」：内存 + 落盘双份） ----------
   // 旧实现写 localStorage `v_` 键：跨重启残留（同端口）或偶然丢失
   // （换端口换起源），两种行为都与指南语义无关。现改 Dart 侧进程内
-  // 静态表 + 页内镜像：启动时一次同步 XHR 填充镜像，put/clear 写穿；
-  // XHR 失败只更新镜像、不抛错。无迁移：旧 localStorage `v_` 键是
-  // 会话垃圾，不再读写、绝不搬进会话存储（过期通行证不得复活）。
+  // 静态表 + 页内镜像 + 落盘文件（`site_vars/_session.json`，见
+  // `HaikuoSessionVars`）：启动时一次同步 XHR 填充镜像（快照已含
+  // 落盘值，重启复活），put/clear 写穿；XHR 失败只更新镜像、不抛错。
+  // 无迁移：旧 localStorage `v_` 键是会话垃圾，不再读写、绝不搬进
+  // 会话存储（过期通行证不得复活）。
   var sessionVars = {};
   var sessionVarsLoaded = false;
   function ensureSessionVars() {
@@ -5713,7 +5720,11 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
       localStorage.setItem(cacheKeyFor(url), JSON.stringify({ at: Date.now(), text: text }));
     } catch (e) {}
   }
-  function fetchCache(url, hours, opts) {
+  // 注意：名字不要叫 fetchCache——405 行已有同名 GET 响应缓存对象
+  // `var fetchCache = {}`；同名函数声明会被那行赋值盖成对象，
+  // requireCache 调它即报 fetchCache is not a function（海角网/蘑菇视频
+  // 打不开的根因）。函数改名 fetchRemoteCache，API 导出仍挂 fetchCache 名。
+  function fetchRemoteCache(url, hours, opts) {
     var cached = readRemoteCache(url, hours);
     if (cached !== null) return cached;
     var text = fetch(url, opts || {});
@@ -5721,7 +5732,7 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
     return text;
   }
   function requireCache(url, hours) {
-    var text = fetchCache(url, hours);
+    var text = fetchRemoteCache(url, hours);
     if (text) {
       try { (0, eval)(text); } catch (e) { say('远程模块执行失败：' + e); }
     }
@@ -6343,6 +6354,11 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
   var MY_TITLE = currentRuleTitle();
   var MY_PAGE = 1;
   var MY_TYPE = 'home';
+  // relyfile：12.82 只在客户端垫片给了初值，运行页没有——聚影√/
+  // 聚阅√ 走运行页时 $.require 前的裸赋值会抛未定义错（桥接检查
+  // 缺口 15）。与客户端垫片同口径：裸赋值 ''（不用 var，子页
+  // let relyfile 重声明会报 SyntaxError）。
+  relyfile = '';
   var MY_PARAMS = {};
   var MY_NAME = '魔蚁box';
   var MY_CLASS_URL = '';
@@ -10045,8 +10061,9 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
     writeHexFile: writeHexFile, http: http, storage0: storage0,
     require: requireForRule, requireCache: requireCache, rc: requireCache,
     evalPrivateJS: evalPrivateJSStub,
-    fetchCache: fetchCache, fc: fetchCache, deleteCache: deleteCache,
+    fetchCache: fetchRemoteCache, fc: fetchRemoteCache, deleteCache: deleteCache,
     getPageTitle: getPageTitle, setPageTitle: setPageTitle, getUrl: getUrl,
+    getUaObject: getUaObject,
     getParam: getParam, getHome: getHome, getRule: getRule,
     setError: setError, error: setError, getColTypes: getColTypes,
     back: back, copy: copyFn,

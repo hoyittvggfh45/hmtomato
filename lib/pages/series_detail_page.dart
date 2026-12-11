@@ -56,6 +56,7 @@ import '../services/review_aggregate.dart' show ShortReview;
 import '../services/hongguo_seasons.dart';
 import '../services/library_store.dart';
 import '../services/native_player.dart' show NativePlayer;
+import '../services/nonvideo_play.dart' show PlayUrlKind;
 import '../services/player_history.dart';
 import '../services/shelf_store.dart';
 import '../services/watched_episodes.dart' show WatchedEpisodes, watchedIndexes;
@@ -317,6 +318,11 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   bool _hasProgress = false;
   bool _shelfBusy = false;
   int _currentIndex = 0;
+
+  /// 当前集已判出的播放形态（null = 还没判过）：海阔小说/漫画/听书类
+  /// 规则的章节不是视频，刷剧入口与自动播都要避开它（见
+  /// [_shuajuAvailable]、[_autoPlayInline]）。视频集起播时置回 video。
+  PlayUrlKind? _currentEpisodeKind;
   Map<String, dynamic>? _savedHistory;
   Set<String> _watchedIds = {};
   Set<int> _watched = {};
@@ -1131,8 +1137,22 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
         target = _episodes.indexWhere((episode) => !episode.disabled);
         if (target < 0) return;
       }
-      _playInline(target);
+      unawaited(_autoPlayInline(target));
     });
+  }
+
+  /// 进页自动播的形态分流：先判当前集形态，非视频（小说/漫画/听书
+  /// 章节）不起播——停在详情页看简介与目录，点章节再进阅读器；
+  /// 视频集才走 [_playInline] 内联起播。取流失败判不出时走旧路
+  /// （内联起播，失败由播放器报错）。
+  Future<void> _autoPlayInline(int target) async {
+    final kind = await _inlinePlayerKey.currentState?.classifyEpisode(target);
+    if (!mounted) return;
+    if (kind != null && kind != PlayUrlKind.video) {
+      setState(() => _currentEpisodeKind = kind);
+      return;
+    }
+    _playInline(target);
   }
 
   /// 影视区选集点按：不在这里推整页播放器，改由顶部内联播放器起播
@@ -1151,7 +1171,31 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
           .showSnackBar(const SnackBar(content: Text('该剧集暂不可播放')));
       return;
     }
-    setState(() => _currentIndex = target);
+    unawaited(_playInlineClassified(target));
+  }
+
+  /// 选集点按的形态分流：先判该集形态，非视频章节（novel:// /
+  /// pics:// / 音频直链）不进内联播放器，改走 [_play] 整页分流进
+  /// 阅读器/看图/听书；视频集才内联起播。取流失败判不出时走旧路
+  /// （内联起播，失败由播放器报错）。判定走播放器内的缓存，
+  /// [_playInline] 与 [FilmInlinePlayerState.playEpisode] 各判一次
+  /// 也只取一次流。
+  Future<void> _playInlineClassified(int target) async {
+    final kind = await _inlinePlayerKey.currentState?.classifyEpisode(target);
+    if (!mounted) return;
+    if (kind != null &&
+        kind != PlayUrlKind.video &&
+        widget.onPlaySelection != null) {
+      if (target == _currentIndex) {
+        setState(() => _currentEpisodeKind = kind);
+      }
+      _play(target);
+      return;
+    }
+    setState(() {
+      _currentIndex = target;
+      _currentEpisodeKind = PlayUrlKind.video;
+    });
     _scrollToPlayer();
     unawaited(_inlinePlayerKey.currentState?.playEpisode(target));
   }
@@ -1170,13 +1214,18 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   }
 
   /// 刷剧入口可见：影视区内联播放链完整（有目录、有可播集、取流口在）。
-  /// 短剧/小说/漫画/听书不走这条路（它们没有内联播放器 + 站取流链）。
+  /// 短剧/小说/漫画/听书不走这条路（它们没有内联播放器 + 站取流链）；
+  /// 当前集已判成非视频（小说/漫画/听书章节）时也不出现——刷剧页是
+  /// 视频连播，章节进去了只会取流失败。
   bool get _shuajuAvailable =>
       _isFilmSite &&
       widget.inlineVideoPlayback &&
       widget.contentLoader != null &&
       _episodes.isNotEmpty &&
-      _episodes.any((episode) => !episode.disabled);
+      _episodes.any((episode) => !episode.disabled) &&
+      _currentEpisodeKind != PlayUrlKind.novel &&
+      _currentEpisodeKind != PlayUrlKind.pics &&
+      _currentEpisodeKind != PlayUrlKind.audio;
 
   /// 进刷剧：内嵌会话先挂起（存档 + 销毁播放器，免得两台 ExoPlayer
   /// 并存抢解码器；与全屏钮同一条交接，见 [_openInlineFullscreen]），
@@ -1840,6 +1889,17 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     playerFactory: widget.playerFactory,
     onBack: () => Navigator.of(context).maybePop(),
     onFullscreen: _openInlineFullscreen,
+    onNonVideoEpisode: (index, kind) {
+      // 播放器内入口（海报播放钮/重试/暂停后重播）的分流：播放器已判
+      // 过形态，这里只接管路由，不再重复取流；走 [_play] 整页分流进
+      // 阅读器/看图/听书。没接 onPlaySelection 的页（无整页分流可走）
+      // 不分流，留旧行为。
+      if (widget.onPlaySelection == null) return;
+      if (index == _currentIndex && mounted) {
+        setState(() => _currentEpisodeKind = kind);
+      }
+      _play(index);
+    },
     onTheaterChanged: (theater) {
       if (mounted && theater != _theaterMode) {
         setState(() => _theaterMode = theater);

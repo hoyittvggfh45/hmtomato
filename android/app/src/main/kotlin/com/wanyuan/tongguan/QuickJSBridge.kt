@@ -5,6 +5,9 @@ import android.os.Looper
 import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -52,8 +55,41 @@ class QuickJSBridge {
             return loaded
         }
 
+        // Cookie 罐（桥接检查缺口 2 的原生侧一半）：内存罐，进程内有效。
+        // 没有它时 Set-Cookie 不存不发，会话跨次调用全丢。规则侧
+        // Cookie（setCookie/;get;{Cookie@...}）另由垫片 Cookie 罐
+        // （__HK_VARS['__hk_cookies__']，随信封持久化）带上，两路互补。
+        // 注意：本文件在本环境无 Android SDK，未编译验证，需 CI 构建验证。
+        private val cookieJar = object : CookieJar {
+            private val store = LinkedHashMap<String, MutableList<Cookie>>()
+
+            override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+                val host = url.host
+                val now = System.currentTimeMillis()
+                val kept = (store[host] ?: mutableListOf())
+                    .filter { old -> cookies.none { it.name == old.name } }
+                    .filter { it.expiresAt > now }
+                    .toMutableList()
+                kept.addAll(cookies.filter { it.expiresAt > now })
+                if (kept.isEmpty()) store.remove(host) else store[host] = kept
+            }
+
+            override fun loadForRequest(url: HttpUrl): List<Cookie> {
+                val host = url.host
+                val now = System.currentTimeMillis()
+                val out = mutableListOf<Cookie>()
+                for ((domain, list) in store) {
+                    if (host == domain || host.endsWith(".$domain")) {
+                        out.addAll(list.filter { it.expiresAt > now && it.matches(url) })
+                    }
+                }
+                return out
+            }
+        }
+
         private val httpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
+                .cookieJar(cookieJar)
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(15, TimeUnit.SECONDS)
                 .build()

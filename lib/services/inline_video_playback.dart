@@ -950,6 +950,29 @@ class InlineVideoPlayback {
     await player.seek(clamped);
   }
 
+  /// 一集取流响应的原始播放地址（不经 [EpisodeSource.fromResponse]
+  /// 校验）：小说/漫画/听书类海阔规则的章节取流是 novel:// / pics:// /
+  /// 音频直链，fromResponse 只认 http(s)、会直接抛「获取播放地址失败」；
+  /// 形态判定必须在校验之前拿到原始地址。取流失败或取不到地址回 null，
+  /// 由调用方走旧路（激活时再按原流程报错），不替调用方定性。
+  /// 取址口径与 fromResponse 的首步一致（`video_url` / `main_url`，
+  /// 顶层或 `data` 下），不走 `_extractVideoUrl` 兜底——兜底只认
+  /// http(s) 串，认出来的也只会判成 video，与回 null 走旧路同效。
+  Future<String?> resolveRawPlayUrl(Chapter episode) async {
+    try {
+      final response = await _content(episode.itemId);
+      final data = response['data'] is Map
+          ? Map<String, dynamic>.from(response['data'] as Map)
+          : response;
+      final raw = (data['video_url'] ?? data['main_url'] ?? '')
+          .toString()
+          .trim();
+      return raw.isEmpty ? null : raw;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 听书页的取流入口：离线优先，在线走会话的取流
   /// 缓存——与全页播放页 `_resolveSource` 同构。失败返回 null，由听书页
   /// 呈现错误态，不抛穿。
