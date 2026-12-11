@@ -29,6 +29,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../services/fair_memory.dart';
 import '../tmdb/tmdb_config.dart';
 import 'cloud_drive_engine.dart';
 import 'cloud_drive_factory.dart';
@@ -877,9 +878,20 @@ class PanScrapeAutoQueue {
 
   /// 全应用共用一份刮削缓存实例：队列与多媒体页的服务同
   /// 写同读一份，免得两个 PrefsCache 实例整表互覆。
+  /// 首次创建时把缓存的退出刷盘登记进 FairMemoryService：
+  /// KILL 广播／桌面退出前把 trailing 写落盘（写节流把
+  /// 122 次全表重写压到几次，尾写不刷盘就可能丢在杀进程时）。
   static PanScrapeCache? _sharedCache;
-  static PanScrapeCache sharedCacheFor(PanScrapeSettings settings) =>
-      _sharedCache ??= PanScrapePrefsCache(maxEntries: settings.maxCacheEntries);
+  static bool _sharedCacheFlushRegistered = false;
+  static PanScrapeCache sharedCacheFor(PanScrapeSettings settings) {
+    final cache =
+        _sharedCache ??= PanScrapePrefsCache(maxEntries: settings.maxCacheEntries);
+    if (!_sharedCacheFlushRegistered && cache is PanScrapePrefsCache) {
+      _sharedCacheFlushRegistered = true;
+      FairMemoryService.instance.registerFlushHandler(cache.flush);
+    }
+    return cache;
+  }
 
   // -------------------------------------------------------------------------
   // 生命周期
@@ -898,7 +910,19 @@ class PanScrapeAutoQueue {
       _pending.addAll(state.pending);
       _disposals.addAll(state.disposals);
       _organizes.addAll(state.organizes);
-      if (state.epoch == kPanScrapeRecognitionEpoch) {
+      // 缓存判损坏（见 PanScrapeCache.loadFailed）时已办账也整批
+      // 失效：落盘 JSON 截断后缓存读作空，已办账若还留着，队列会
+      // 按指纹跳过、墙永不恢复——与代际失效同口径，下一轮发现重
+      // 喂一次（缓存本身不动，正记录走缓存不打站）。
+      var cacheBroken = false;
+      try {
+        await _service.cache.allRecords();
+        cacheBroken = _service.cache.loadFailed;
+      } catch (_) {
+        // 缓存读不到时不拿已办账冒险：丢掉重喂比墙永久空着强。
+        cacheBroken = true;
+      }
+      if (state.epoch == kPanScrapeRecognitionEpoch && !cacheBroken) {
         _doneFp.addAll(state.done);
       }
     } catch (_) {

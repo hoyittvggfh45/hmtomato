@@ -253,7 +253,23 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     }
     if (_drives.isNotEmpty) unawaited(_load());
     if (_drives.isNotEmpty) unawaited(_loadWall());
-    if (!_fakePipeline) unawaited(_attachAutoQueue());
+    if (!_fakePipeline) {
+      // 2026-12-11 重启丢失批：initState 时 drives 为空（注册表
+      // 刷新还没填表）就先不读墙／不读列表，等后台队列挂上后再复
+      // 核一次——由空变非空就补调 _load() 与 _loadWall()，不另起
+      // 定时器轮询。_load() 与 _loadWall() 开头都自带 _syncDrives()。
+      final drivesWereEmpty = _drives.isEmpty;
+      unawaited(
+        _attachAutoQueue().then((_) {
+          if (!mounted || !drivesWereEmpty) return;
+          _syncDrives();
+          if (_drives.isNotEmpty) {
+            unawaited(_load());
+            unawaited(_loadWall());
+          }
+        }),
+      );
+    }
   }
 
   /// 挂上后台自动队列：起单例（首开本页时装配）、订阅处置
@@ -740,7 +756,12 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
   /// 读刮削缓存组墙：范围＝选中网盘（或全部已登录盘），
   /// 虚拟集中键摘去广告组。缓存读不到时保留旧墙、不报错
   /// （墙是呈现层，失败静默与全页补数口径一致）。
+  /// 2026-12-11 重启丢失批：先重同步 drives 再读——冷启动
+  /// 时注册表刷新还没填表，墙开头就因 drives 为空 return、
+  /// 之后又没有任何路径补读，刮好的视频一直在缓存里、墙
+  /// 就是不显示。_syncDrives 是同步纯函数，调用成本可忽略。
   Future<void> _loadWall() async {
+    _syncDrives();
     if (_drives.isEmpty) return;
     if (mounted) setState(() => _wallLoading = true);
     try {
