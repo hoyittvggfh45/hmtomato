@@ -152,7 +152,10 @@ def cf_fetch(url, headers_json="{}", method="GET", body=""):
             url,
             headers,
             data=data,
-            timeout=15,
+            # 2026-12-11 鉴黄师定根：r.jina.ai 这类中转首字节 routinely
+            # 8–21 秒（实测），15 秒正卡在悬崖边；与 Kotlin 桥 30 秒
+            # 对齐（火蚁同款取数默认 30 秒）。
+            timeout=30,
         )
     except Exception as error:
         return json.dumps(

@@ -1904,6 +1904,10 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
       sort: sort,
     );
     final Map<String, dynamic> envelope;
+    // 2026-12-11 鉴黄师定根：首页取数预算 30 秒不够——规则经
+    // r.jina.ai 这类慢中转取数，单次首字节就 8–21 秒、两次取数
+    // 常超 30 秒，求值中途被杀、页面空白。详情/子页路径早就是
+    // 45 秒，首页四路统一成 45 秒。
     if (rule.isLinkForm) {
       envelope = await _runScript(
         script: '__hkRunLinkPage(${jsonEncode(rule.url)})',
@@ -1913,6 +1917,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         area: area,
         year: year,
         sort: sort,
+        timeoutMs: 45000,
       );
     } else if (rule.isPagesForm) {
       envelope = await _runScript(
@@ -1923,6 +1928,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         area: area,
         year: year,
         sort: sort,
+        timeoutMs: 45000,
       );
     } else if (rule.findRuleIsSelector) {
       envelope = await _runScript(
@@ -1933,6 +1939,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         area: area,
         year: year,
         sort: sort,
+        timeoutMs: 45000,
       );
     } else {
       envelope = await _runScript(
@@ -1943,6 +1950,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
         area: area,
         year: year,
         sort: sort,
+        timeoutMs: 45000,
       );
     }
     _checkCatalogTicket(ticket);

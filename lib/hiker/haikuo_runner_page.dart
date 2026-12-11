@@ -3345,11 +3345,45 @@ class _HaikuoRunnerPageState extends State<HaikuoRunnerPage>
         hexBody: hexBody,
         charset: charset,
       );
+      // 2026-12-11 鉴黄师真机定根：r.jina.ai 这类中转对匿名请求限流
+      // （实测约 1/4 的请求回 429，带 retry-after: 2/3）。429 是
+      // “慢一点”不是“中转死了”：先按 Retry-After 等一等重取同一
+      // 个地址，拿到了就直接用；只有重取也失败才走下面的上游直连。
+      // 原来 429 直接判坏、转去直连 javrate（国内直连基本不通，
+      // 白烧 15–30 秒），规则的立即重试又落在限流窗口里，结果就
+      // 是 0 条、页面空白。
+      if ((result['code'] as num?)?.toInt() == 429) {
+        final wait = haikuoRetryAfterSeconds(
+          (result['headers'] as Map?)?.map(
+            (key, value) => MapEntry(
+              '$key',
+              value is List
+                  ? value.map((item) => '$item').toList()
+                  : <String>['$value'],
+            ),
+          ) ??
+          const <String, List<String>>{},
+        );
+        await Future<void>.delayed(Duration(seconds: wait));
+        result = await _proxySend(
+          uri: uri,
+          method: method,
+          body: body,
+          headers: merged,
+          timeout: timeout,
+          followRedirects: followRedirects,
+          onlyHeaders: onlyHeaders,
+          hexBody: hexBody,
+          charset: charset,
+        );
+      }
       // 规则把地址拼在第三方取页中转上（如 r.jina.ai）：中转本身挂了
       // （401/403/空体）就自动直连真实目标，再交给下面的盾判定。
       // 这样中转换了规矩也不用逐条改规则。
       final upstream = _unwrapUpstreamProxy(target);
-      if (upstream != null && _looksUpstreamBroken(result)) {
+      if (upstream != null &&
+          (_looksUpstreamBroken(result) ||
+              haikuoLooksLikeJinaMarkdown(target, merged, result))) {
         final direct = Uri.tryParse(upstream);
         if (direct != null) {
           uri = direct;
@@ -3744,4 +3778,50 @@ class _HaikuoWebPageState extends State<HaikuoWebPage> {
     ),
     body: WebViewWidget(controller: _controller),
   );
+}
+
+/// 429 限流重试要等几秒：读响应头 `Retry-After`（秒），没有或
+/// 不合法默认 2 秒，夹在 1–10 秒之间。2026-12-11 鉴黄师定根：
+/// r.jina.ai 匿名请求约 1/4 回 429，响应头带 retry-after: 2/3；
+/// 立即重试仍落在限流窗口里，只有按头等一等再取才拿得到正文。
+int haikuoRetryAfterSeconds(Map<String, List<String>> headers) {
+  for (final entry in headers.entries) {
+    if (entry.key.toLowerCase() != 'retry-after') continue;
+    for (final value in entry.value) {
+      final seconds = int.tryParse(value.trim());
+      if (seconds != null) return seconds.clamp(1, 10);
+    }
+  }
+  return 2;
+}
+
+/// 中转是不是回了“要 HTML 却给了 markdown”：规则经 r.jina.ai
+/// 取数时发了 `X-Return-Format: html`，中转正常应回 HTML；回
+/// markdown（`Title: … / URL Source: … / Markdown Content: …`）
+/// 说明头丢了或中转没按要求回，正文里的 `<div …>` 一个都匹配
+/// 不到，规则必然 0 条。按坏响应处理，走上游兜底，不当成功页。
+bool haikuoLooksLikeJinaMarkdown(
+  String target,
+  Map<String, String> requestHeaders,
+  Map<String, dynamic> result,
+) {
+  if (!target.startsWith('https://r.jina.ai/') &&
+      !target.startsWith('http://r.jina.ai/')) {
+    return false;
+  }
+  var wantsHtml = false;
+  for (final entry in requestHeaders.entries) {
+    if (entry.key.toLowerCase() == 'x-return-format' &&
+        entry.value.trim().toLowerCase() == 'html') {
+      wantsHtml = true;
+      break;
+    }
+  }
+  if (!wantsHtml) return false;
+  final body = '${result['body'] ?? ''}';
+  if (body.length < 200) return false;
+  final head = body.substring(0, body.length < 600 ? body.length : 600);
+  return body.startsWith('Title: ') &&
+      head.contains('URL Source:') &&
+      head.contains('Markdown Content:');
 }

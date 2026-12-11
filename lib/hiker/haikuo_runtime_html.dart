@@ -128,6 +128,7 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
   .ep.chip .lbl { padding: 10px 8px; }
   .d-text { padding: 8px 2px; font-size: 13px; color: #D9CDEF; line-height: 1.6; }
   .empty, .error { padding: 26px 10px; text-align: center; color: #B4A5CE; font-size: 13px; }
+  .empty .empty-cause { margin-top: 8px; font-size: 12px; color: #FF9BC8; }
   .error { color: #FF9BC8; text-align: left; white-space: pre-wrap;
     font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11.5px; }
   .empty .big { font-size: 34px; margin-bottom: 10px; }
@@ -250,7 +251,7 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
   <button id="reloadBtn" class="hbtn" type="button" title="刷新">↻</button>
   <span class="badge" id="badge">海阔</span>
 </header>
-<main id="list"></main>
+<main id="list"><div class="empty"><div class="big">⏳</div>正在加载…</div></main>
 <div id="status"></div>
 <div id="playLoading" class="play-loading"><div class="box"><div class="spin"></div>正在解析…</div></div>
 <script>
@@ -411,6 +412,14 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
     return method + '\n' + url + '\n' + JSON.stringify(headers || {});
   }
   var lastResponseHeaders = {};
+  // 最近一次取数失败的原因（供空态显示）：取数成功即清掉。规则
+  // 把失败吞成空串时，页面不再全黑无提示——空态里带真实原因。
+  // 2026-12-11 鉴黄师：中转 429/断网时页面空白、无任何提示。
+  var lastFetchError = '';
+  function emptyCauseHtml() {
+    if (!lastFetchError) return '';
+    return '<div class="empty-cause">' + escapeHtml(lastFetchError) + '</div>';
+  }
   function fetchCacheGet(key) {
     var hit = fetchCache[key];
     if (!hit) return null;
@@ -668,10 +677,12 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
       xhr.open('GET', query, false);
       xhr.send(null);
     } catch (e) {
+      lastFetchError = '取数失败：网络异常，稍后重试';
       say('请求失败：' + url + '\n' + e);
       return { body: '', code: 0, headers: {}, url: url };
     }
     if (xhr.status !== 200) {
+      lastFetchError = '取数失败（HTTP ' + xhr.status + '），稍后重试';
       say('请求失败：HTTP ' + xhr.status + '\n' + url);
       return { body: '', code: 0, headers: {}, url: url };
     }
@@ -681,6 +692,15 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
       if (parsed && typeof parsed === 'object' && 'body' in parsed) {
         resCode = parsed.code || 0;
         lastResponseHeaders = parsed.headers || {};
+        if (resCode >= 200 && resCode < 300 && parsed.body) {
+          lastFetchError = '';
+        } else if (resCode === 0) {
+          lastFetchError = '取数失败：网络异常，稍后重试';
+        } else if (resCode === 429) {
+          lastFetchError = '取数失败：中转限流（429），稍后重试';
+        } else if (resCode >= 400) {
+          lastFetchError = '取数失败（HTTP ' + resCode + '），稍后重试';
+        }
         var out = parsed.body == null ? '' : String(parsed.body);
         if (opt.toHex) out = base64ToHex(out);
         if (cacheKey) fetchCachePut(cacheKey, resCode, out, lastResponseHeaders);
@@ -4185,7 +4205,7 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
     if (isDetail) { renderDetail(items); return; }
     var rowsHtml = categoryRowsHtml();
     if (!items.length) {
-      listEl.innerHTML = rowsHtml + '<div class="empty"><div class="big">🍃</div>这个页面没有返回内容</div>';
+      listEl.innerHTML = rowsHtml + '<div class="empty"><div class="big">🍃</div>这个页面没有返回内容' + emptyCauseHtml() + '</div>';
       return;
     }
     // 按有效 col_type 分段：连续同版式的条目画成一组，条目级
@@ -4765,7 +4785,7 @@ const String haikuoRuntimeHtml = r'''<!doctype html>
     // 故与 render 各自在入口重置；经 render 进来时会重置两次，无害）。
     x5RenderBegin();
     if (!items.length) {
-      listEl.innerHTML = '<div class="empty"><div class="big">🍃</div>这个页面没有返回内容</div>';
+      listEl.innerHTML = '<div class="empty"><div class="big">🍃</div>这个页面没有返回内容' + emptyCauseHtml() + '</div>';
       return;
     }
     // 头项：第一条带图、且不是选集/正文行的条目。
