@@ -52,6 +52,7 @@ import 'pan_scrape_ad_disposal.dart';
 import 'pan_scrape_archiver.dart';
 import 'pan_scrape_auto_queue.dart';
 import 'pan_scrape_move_executor.dart';
+import 'pan_scrape_user_move.dart';
 import 'pan_media_wall.dart';
 import 'pan_scrape_adapters_impl.dart';
 import 'pan_scrape_archive.dart';
@@ -914,6 +915,368 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     _showRescrapeResult(outcome);
   }
 
+  // --------------------------------------------------------------------------
+  // 手动移动（2026-12-11 补用户入口批）：长按操作单 →
+  // 选目标目录 → 引擎 moveDriveFileToFolderById（各家
+  // provider.moveFile）→ 成功同步刮削记录位置并刷新当
+  // 前列表。移动接口本体不动，只加这一层入口与同步。
+  // --------------------------------------------------------------------------
+
+  /// 墙上条目长按：操作单（重新刮削／移动到…）。来源位
+  /// 置取刮削记录的 folderId（老记录没记过＝未知，不拦）。
+  Future<void> _showWallEntryActions(PanMediaWallEntry entry) async {
+    final record = await _service.cache.byItem(entry.itemKey);
+    await _showEntryActions(
+      providerId: entry.providerId,
+      itemKey: entry.itemKey,
+      fileId: _wallFileIdOf(entry.itemId),
+      title: entry.title,
+      isFolder: entry.isFolder,
+      sourceFolderId: record?.folderId ?? '',
+      sourceFolderPath: record?.folderPath ?? '',
+      sourceKnown: record != null && record.folderId.isNotEmpty,
+      onRescrape: () => _rescrapeWallEntry(entry),
+    );
+  }
+
+  /// 文件夹视图条目长按：操作单（重新刮削／移动到…）。
+  /// 来源位置就是当前下钻到的文件夹（没下钻＝根目录，
+  /// 位置已知）。聚合虚拟夹（folder:__all__）不是真文件
+  /// 夹，不给移动、只保留重刮。
+  Future<void> _showFolderEntryActions(_PanEntry entry) async {
+    if (entry.isAggregateFolder) {
+      await _rescrapeEntry(entry);
+      return;
+    }
+    final currentPath = _drillStack
+        .where((level) => level.providerId == entry.providerId)
+        .map((level) => level.title)
+        .join('/');
+    await _showEntryActions(
+      providerId: entry.providerId,
+      itemKey: entry.key,
+      fileId: CloudDriveEngine.fileIdOf(entry.item.id),
+      title: _displayOf(entry).title,
+      isFolder: entry.isFolder,
+      sourceFolderId: _currentFolderIdOf(entry.providerId),
+      sourceFolderPath: currentPath,
+      sourceKnown: true,
+      onRescrape: () => _rescrapeEntry(entry),
+    );
+  }
+
+  /// 长按操作单：重新刮削（既有行为）与移动到…（新增）。
+  Future<void> _showEntryActions({
+    required String providerId,
+    required String itemKey,
+    required String fileId,
+    required String title,
+    required bool isFolder,
+    required String sourceFolderId,
+    required String sourceFolderPath,
+    required bool sourceKnown,
+    required Future<void> Function() onRescrape,
+  }) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            ListTile(
+              key: const ValueKey('pan-entry-action-rescrape'),
+              leading: const Icon(Icons.refresh),
+              title: const Text('重新刮削'),
+              onTap: () => Navigator.of(context).pop('rescrape'),
+            ),
+            ListTile(
+              key: const ValueKey('pan-entry-action-move'),
+              leading: const Icon(Icons.drive_file_move_outlined),
+              title: const Text('移动到…'),
+              onTap: () => Navigator.of(context).pop('move'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (action == null || !mounted) return;
+    if (action == 'rescrape') {
+      await onRescrape();
+      return;
+    }
+    await _moveEntry(
+      providerId: providerId,
+      itemKey: itemKey,
+      fileId: fileId,
+      isFolder: isFolder,
+      sourceFolderId: sourceFolderId,
+      sourceFolderPath: sourceFolderPath,
+      sourceKnown: sourceKnown,
+    );
+  }
+
+  /// 手动移动全程：选目标夹 → 编排器执行＋同步记录位
+  /// 置 → 成功刷新当前列表（墙重组墙、文件夹视图重拉
+  /// 列表），失败只报原因、原记录与条目都不动。
+  Future<void> _moveEntry({
+    required String providerId,
+    required String itemKey,
+    required String fileId,
+    required bool isFolder,
+    required String sourceFolderId,
+    required String sourceFolderPath,
+    required bool sourceKnown,
+  }) async {
+    final engine = await CloudDriveFactory.engine();
+    final rootId = engine.driveRootFolderId(providerId);
+    // 来源已知时空串＝根目录，归一到真根 id（各家根 id
+    // 形态不一：'0'/'root'/'/'/''，只认引擎的口径）；
+    // 来源未知（墙上老记录没记过位置）时不归一、不拦。
+    final effectiveSource = sourceKnown
+        ? (sourceFolderId.isEmpty ? rootId : sourceFolderId)
+        : '';
+    final start = PanMoveTargetFolder(
+      folderId: sourceKnown ? effectiveSource : rootId,
+      folderPath: sourceKnown ? sourceFolderPath : '',
+      name: sourceKnown && sourceFolderPath.isNotEmpty
+          ? sourceFolderPath.split('/').last
+          : '根目录',
+    );
+    final target = await _pickMoveTarget(
+      providerId: providerId,
+      engine: engine,
+      start: start,
+      sourceFolderId: effectiveSource,
+      excludeFolderId: isFolder ? fileId : '',
+    );
+    if (target == null || !mounted) return;
+    final mover = PanScrapeUserMove(
+      cache: _service.cache,
+      moveFile:
+          ({
+            required String providerId,
+            required String fileId,
+            required String targetFolderId,
+          }) => engine.moveDriveFileToFolderById(
+            providerId: providerId,
+            fileId: fileId,
+            targetFolderId: targetFolderId,
+          ),
+    );
+    final result = await mover.move(
+      providerId: providerId,
+      itemKey: itemKey,
+      fileId: fileId,
+      targetFolderId: target.folderId,
+      targetFolderPath: target.folderPath,
+      sourceFolderId: effectiveSource,
+    );
+    if (!mounted) return;
+    if (result.moved) {
+      _showWallNotice(
+        '已移入「${target.folderPath.isEmpty ? '根目录' : target.folderPath}」',
+      );
+      if (_showWall) {
+        unawaited(_loadWall());
+      } else {
+        unawaited(_load(dropCache: true));
+      }
+    } else {
+      _showWallNotice(result.reason);
+    }
+  }
+
+  /// 选目标文件夹：从 [start] 夹起列子文件夹（只列夹、
+  /// 最多翻 3 页），点夹名下钻、左上返回上一级，底部
+  /// 「移入当前文件夹」即选当前夹。移文件夹时自身不列
+  /// 出（进不去自己的子孙，不会把夹移进自己肚子里）；
+  /// 当前夹就是来源夹时移入按钮置灰（编排器同夹守卫的
+  /// 界面侧对应）。取消回 null。
+  Future<PanMoveTargetFolder?> _pickMoveTarget({
+    required String providerId,
+    required CloudDriveEngine engine,
+    required PanMoveTargetFolder start,
+    required String sourceFolderId,
+    required String excludeFolderId,
+  }) async {
+    return showDialog<PanMoveTargetFolder>(
+      context: context,
+      builder: (dialogContext) {
+        final trail = <PanMoveTargetFolder>[start];
+        var folders = <PanMoveTargetFolder>[];
+        var loading = false;
+        var error = '';
+        var started = false;
+        late StateSetter setDialogState;
+
+        Future<void> loadFolders(PanMoveTargetFolder folder) async {
+          setDialogState(() {
+            loading = true;
+            error = '';
+          });
+          try {
+            final found = <PanMoveTargetFolder>[];
+            for (var page = 1; page <= 3; page++) {
+              final result = await engine.listDriveFolderFiles(
+                providerId,
+                folder.folderId,
+                page,
+              );
+              for (final file in result.files) {
+                if (!file.isFolder || file.id == excludeFolderId) continue;
+                final path = folder.folderPath.isEmpty
+                    ? file.name
+                    : '${folder.folderPath}/${file.name}';
+                found.add(
+                  PanMoveTargetFolder(
+                    folderId: file.id,
+                    folderPath: path,
+                    name: file.name,
+                  ),
+                );
+              }
+              if (!result.hasMore) break;
+            }
+            if (dialogContext.mounted) {
+              setDialogState(() {
+                folders = found;
+                loading = false;
+              });
+            }
+          } catch (e) {
+            if (dialogContext.mounted) {
+              setDialogState(() {
+                error = '文件夹列表拉不到：$e';
+                loading = false;
+              });
+            }
+          }
+        }
+
+        return StatefulBuilder(
+          builder: (context, setState) {
+            setDialogState = setState;
+            if (!started) {
+              started = true;
+              unawaited(loadFolders(trail.last));
+            }
+            final current = trail.last;
+            final isSource =
+                sourceFolderId.isNotEmpty &&
+                current.folderId == sourceFolderId;
+            return AlertDialog(
+              title: const Text('移动到…'),
+              content: SizedBox(
+                width: double.maxFinite,
+                height: 360,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        if (trail.length > 1)
+                          IconButton(
+                            key: const ValueKey('pan-move-target-back'),
+                            icon: const Icon(Icons.arrow_back),
+                            tooltip: '返回上一级',
+                            onPressed: () {
+                              setDialogState(() => trail.removeLast());
+                              unawaited(loadFolders(trail.last));
+                            },
+                          ),
+                        Expanded(
+                          child: Text(
+                            trail.map((f) => f.name).join(' / '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: loading
+                          ? const Center(
+                              child: CircularProgressIndicator(),
+                            )
+                          : error.isNotEmpty
+                          ? Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(error, textAlign: TextAlign.center),
+                                  const SizedBox(height: 12),
+                                  FilledButton(
+                                    onPressed: () =>
+                                        unawaited(loadFolders(current)),
+                                    child: const Text('重试'),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : folders.isEmpty
+                          ? const Center(
+                              child: Text('这里没有子文件夹，可直接移入当前文件夹'),
+                            )
+                          : ListView.builder(
+                              itemCount: folders.length,
+                              itemBuilder: (context, index) {
+                                final folder = folders[index];
+                                return ListTile(
+                                  key: ValueKey(
+                                    'pan-move-target-${folder.folderId}',
+                                  ),
+                                  leading: const Icon(Icons.folder_outlined),
+                                  title: Text(folder.name),
+                                  trailing: const Icon(
+                                    Icons.chevron_right,
+                                  ),
+                                  onTap: () {
+                                    setDialogState(
+                                      () => trail.add(folder),
+                                    );
+                                    unawaited(loadFolders(folder));
+                                  },
+                                );
+                              },
+                            ),
+                    ),
+                    if (isSource)
+                      const Text(
+                        '已经在这个文件夹里了',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  key: const ValueKey('pan-move-target-confirm'),
+                  onPressed: isSource
+                      ? null
+                      : () => Navigator.of(context).pop(current),
+                  child: const Text('移入当前文件夹'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   /// 组头「全部 ›」：切文件夹视图并套对应分类筛选（筛选
   /// chip 在当前设置下不可见时只切视图、不套筛选，免得
   /// 筛了却没地方取消）。空串＝最近更新组，不筛选。
@@ -1354,7 +1717,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     return PanMediaWallView(
       data: data,
       onTapEntry: _onTapWallEntry,
-      onLongPressEntry: (entry) => unawaited(_rescrapeWallEntry(entry)),
+      onLongPressEntry: (entry) => unawaited(_showWallEntryActions(entry)),
       onSeeAllGroup: _onWallSeeAll,
       onTapContinue: _onTapContinueWatching,
       providerNameOf: _driveName,
@@ -1433,7 +1796,7 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
             return GestureDetector(
               key: ValueKey('pan-media-wrap-${entry.key}'),
               behavior: HitTestBehavior.deferToChild,
-              onLongPress: () => unawaited(_rescrapeEntry(entry)),
+              onLongPress: () => unawaited(_showFolderEntryActions(entry)),
               child: HomeMediaCard(
                 key: ValueKey('pan-media-${entry.key}'),
                 item: MediaItem(
