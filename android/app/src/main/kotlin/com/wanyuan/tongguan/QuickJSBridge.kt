@@ -90,8 +90,12 @@ class QuickJSBridge {
         private val httpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .cookieJar(cookieJar)
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
+                // 2026-12-11 鉴黄师定根：r.jina.ai 这类中转首字节 routinely
+                // 8–21 秒（实测），15 秒读超时正卡在悬崖边；火蚁同款
+                // 取数默认 30 秒。连接 10→20 秒、读 15→30 秒，与火蚁
+                // 取数口径对齐。
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
                 .build()
         }
 
@@ -266,12 +270,13 @@ class QuickJSBridge {
         /// 一次直连取页：正文 + 状态码，连不上回 null。
         /// [requestJson] 的直连段，与 [fetchDirect] 同口径（8MB 上限、
         /// 按响应声明的字符集解码），区别是带规则给的请求头、可 POST。
+        /// 回 (正文, 状态码, Retry-After 秒数)：429 重试要读这个头。
         private fun requestDirect(
             url: String,
             method: String,
             headers: Map<String, String>,
             bodyText: String,
-        ): Pair<String, Int>? {
+        ): Triple<String, Int, Int>? {
             return try {
                 val builder = Request.Builder().url(url)
                     .header("User-Agent", USER_AGENT)
@@ -310,7 +315,13 @@ class QuickJSBridge {
                 httpClient.newCall(request).execute().use { response ->
                     val bytes = response.body?.bytes() ?: return null
                     if (bytes.size > 8 * 1024 * 1024) return null
-                    decodeBody(bytes, response.header("Content-Type")) to response.code
+                    val retryAfter = response.header("Retry-After")
+                        ?.trim()?.toIntOrNull()?.coerceIn(0, 10) ?: 0
+                    Triple(
+                        decodeBody(bytes, response.header("Content-Type")),
+                        response.code,
+                        retryAfter,
+                    )
                 }
             } catch (error: Throwable) {
                 null
@@ -374,6 +385,34 @@ class QuickJSBridge {
                 head.contains("Unauthorized")
         }
 
+        /** 中转是不是回了“要 HTML 却给了 markdown”：规则经 r.jina.ai
+         *  取数时发了 `X-Return-Format: html`，中转正常应回 HTML；
+         *  回 markdown（`Title: … / URL Source: … / Markdown Content: …`）
+         *  说明头丢了或中转没按要求回，正文里的 `<div …>` 一个都匹配
+         *  不到，规则必然 0 条。按坏响应处理，走上游兜底，不当成功页。
+         *  与运行页 `haikuoLooksLikeJinaMarkdown` 同口径。 */
+        private fun looksLikeJinaMarkdown(
+            url: String,
+            headers: Map<String, String>,
+            body: String?,
+        ): Boolean {
+            if (!url.startsWith("https://r.jina.ai/") &&
+                !url.startsWith("http://r.jina.ai/")
+            ) {
+                return false
+            }
+            val wantsHtml = headers.entries.any {
+                it.key.equals("X-Return-Format", ignoreCase = true) &&
+                    it.value.trim().equals("html", ignoreCase = true)
+            }
+            if (!wantsHtml) return false
+            if (body == null || body.length < 200) return false
+            val head = body.take(600)
+            return body.startsWith("Title: ") &&
+                head.contains("URL Source:") &&
+                head.contains("Markdown Content:")
+        }
+
         @JvmStatic
         fun requestJson(arg: String): String {
             return try {
@@ -392,13 +431,29 @@ class QuickJSBridge {
                 val host = hostOf(url)
                 val knownDisguise = host.isNotEmpty() && disguiseHosts.contains(host)
 
-                var direct: Pair<String, Int>? = null
+                var direct: Triple<String, Int, Int>? = null
                 var blocked = false
                 if (!knownDisguise) {
                     direct = requestDirect(url, method, headerMap, bodyText)
+                    // 2026-12-11 鉴黄师定根：r.jina.ai 匿名请求约 1/4 回
+                    // 429（带 retry-after: 2/3）。429 是“慢一点”不是
+                    // “中转死了”：按头等一等重取同一个地址；只有重取也
+                    // 失败才继续往下走伪装/上游链。原来直接判坏转直连
+                    // javrate（国内基本不通），规则的立即重试又落在
+                    // 限流窗口里，结果就是 0 条、页面空白。
+                    if (direct != null && direct.second == 429) {
+                        val waitSec = direct.third.coerceIn(2, 10)
+                        try {
+                            Thread.sleep(waitSec * 1000L)
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                        }
+                        direct = requestDirect(url, method, headerMap, bodyText)
+                    }
                     blocked = direct != null && looksLikeCfChallenge(direct.first, direct.second)
                     if (direct != null && direct.second in 200..299 && !blocked &&
-                        direct.first.isNotBlank()
+                        direct.first.isNotBlank() &&
+                        !looksLikeJinaMarkdown(url, headerMap, direct.first)
                     ) {
                         return direct.first
                     }
@@ -428,7 +483,10 @@ class QuickJSBridge {
                 // 中转兜底（同 fetch）：带规则头的请求写死在中转上时，
                 // 中转失效就直连真实目标再取一次。
                 val upstream = unwrapUpstreamProxy(url)
-                if (upstream != null && looksLikeUpstreamBroken(direct?.first ?: "")) {
+                val directBody = direct?.first ?: ""
+                val directBroken = looksLikeUpstreamBroken(directBody) ||
+                    looksLikeJinaMarkdown(url, headerMap, directBody)
+                if (upstream != null && directBroken) {
                     val retry = requestDirect(upstream, method, headerMap, bodyText)
                     if (retry != null && retry.second in 200..299 &&
                         retry.first.length >= 800
@@ -445,6 +503,9 @@ class QuickJSBridge {
                         }
                     }
                 }
+                // 非 2xx 的错误体（429 限流文案之类）不当正文回：规则拿
+                // 它去正则必然 0 条，还不如回空串让规则按空处理。
+                if (direct != null && direct.second !in 200..299) return ""
                 direct?.first ?: ""
             } catch (error: Throwable) {
                 ""
