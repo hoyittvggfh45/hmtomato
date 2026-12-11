@@ -65,7 +65,7 @@ env:
   # this, so a package signed with the wrong key -- or not signed at all --
   # fails here instead of being published. The matching keystore is stored
   # as a repository secret.
-  # 2026-12-10: renamed to 万源同观 (com.wanyuan.tongguan) with a new release
+  # 2026-12-10: renamed to 鸿蒙视界 (com.hongmeng.fanqie) with a new release
   # key (8da4a353…4e72f2). The old value (0e8a2779…415b, the 鸿蒙视界 key
   # every published build since 2026.12.16 used) is retired: the secret
   # RELEASE_KEYSTORE_BASE64 must hold the new keystore, or this step aborts
@@ -641,7 +641,7 @@ jobs:
             notes_file="$RUNNER_TEMP/release-notes.md"
             if [ -f ./RELEASE_NOTES.md ]; then cp ./RELEASE_NOTES.md "$notes_file"; else printf 'App commit: %s. 与前轮同一签名，可覆盖安装。\n' "$GITHUB_SHA" > "$notes_file"; fi
             gh release create "$GITHUB_REF_NAME" \
-              --title "万源同观 ${GITHUB_REF_NAME}" \
+              --title "鸿蒙视界 ${GITHUB_REF_NAME}" \
               --notes-file "$notes_file" \
               "$release_dir/$apk_name" "$release_dir/$apk_name.sha256" \
               "$release_dir/build-info.txt"

@@ -25,7 +25,7 @@ const String kAuthFeedRepoUrl =
 const String kAuthFeedCfUrl = 'https://hmauth.ystv.top/feed.txt';
 
 /// 官方包名。四壳同步时只改这一行。
-const String kAuthOfficialPackage = 'com.wanyuan.tongguan';
+const String kAuthOfficialPackage = 'com.hongmeng.shijie';
 
 /// 允许的发布钥数量上限（帖里可以写「签名：」「签名2：」… 多把，
 /// 本地构建钥与云端构建钥各自对号，两把都对不上才闪退）。

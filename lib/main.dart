@@ -654,7 +654,7 @@ class _FqAppState extends State<FqApp> {
                       child: framed,
                     );
                   },
-                  title: '万源同观',
+                  title: '鸿蒙视界',
                   debugShowCheckedModeBanner: false,
                   // OLED 纯黑只在深色下生效（浅色时 createTheme 直接忽略）。
                   theme: _theme(

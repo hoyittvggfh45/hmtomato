@@ -86,7 +86,7 @@ void main() {
 
     test('包名不符（共存版）→ 闪退', () async {
       final decision = await run(
-        packageName: 'com.wanyuan.tongguan.g',
+        packageName: 'com.hongmeng.shijie.g',
         repoFeed: AuthFeed(
           status: AuthStatus.ok,
           signature: cloudSig,

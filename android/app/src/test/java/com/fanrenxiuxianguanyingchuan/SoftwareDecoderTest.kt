@@ -1,4 +1,4 @@
-package com.wanyuan.tongguan
+package com.hongmeng.fanqie
 
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
