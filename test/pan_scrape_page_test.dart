@@ -77,6 +77,11 @@ void main() {
               driveEntries: () => [_drive('pan115', '115网盘')],
               clientFactory: (id) =>
                   CloudDriveContentClient(providerId: id, gateway: gateway),
+              // 2026-12-11 手动启动批：生产默认不自动刮，本用例
+              // 验进页自动补封面/标题，显式开刮削、不跟默认走。
+              scrapeSettings: PanScrapeDefaults.settings.copyWith(
+                autoScrape: true,
+              ),
               coverFetcher: (code) async =>
                   code == 'ABC-123' ? 'https://img.example/ABC-123.jpg' : '',
               metadataFetcher:
@@ -202,7 +207,9 @@ void main() {
       await _settle(tester);
       CheckboxListTile tileOf(String key) =>
           tester.widget<CheckboxListTile>(find.byKey(ValueKey(key)));
-      expect(tileOf('pan-setting-auto').value, isTrue);
+      // 2026-12-11 手动启动批：启动刮削默认关（原「自动刮削」
+      // 改名，生产默认关）。
+      expect(tileOf('pan-setting-start-scrape').value, isFalse);
       expect(tileOf('pan-setting-adult').value, isTrue);
       // 2026-11-28 补移动批：五家引擎建夹/移动点亮后默认开。
       expect(tileOf('pan-setting-real-move').value, isTrue);
@@ -370,7 +377,8 @@ void main() {
       await _settle(tester);
       loaded = await store.load();
       expect(loaded.enabledSites, isNot(contains('xcity')));
-      expect(loaded.autoScrape, isTrue);
+      // 2026-12-11 手动启动批：恢复默认后启动刮削仍是关。
+      expect(loaded.autoScrape, isFalse);
     });
   });
 }

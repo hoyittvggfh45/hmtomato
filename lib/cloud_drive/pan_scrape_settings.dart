@@ -1,10 +1,12 @@
 /// 网盘刮削默认设置档（出厂预置，用户 2026-11-28 20:10 令
 /// 「刮削设置你帮我设置好」）：全部取值按站点刮削开源调查
 /// （xiuxian_scraper_survey_20261128/REPORT.md）口径预置，开
-/// 箱即用——自动刮削默认开、成人链默认开、主链站点默认全
-/// 勾、冷门站默认不勾、TMDB 中文。用户在设置页的勾选/排序/
-/// 开关改动落 SharedPreferences 覆盖默认值，「恢复默认」一
-/// 键回到本档。每一项的依据写在字段注释里（调查报告条目）。
+/// 箱即用——成人链默认开、主链站点默认全勾、冷门站默认不勾、
+/// TMDB 中文。2026-12-11 用户令「不要自动刮」：自动刮削默认
+/// 关，刮削只由设置页「启动刮削」开关手动启动（打开即从头
+/// 重刮一遍）。用户在设置页的勾选/排序/开关改动落
+/// SharedPreferences 覆盖默认值，「恢复默认」一键回到本档。
+/// 每一项的依据写在字段注释里（调查报告条目）。
 ///
 /// 本文件只放「值」：站点链与启停、字段优先级、各站限速/
 /// 重试、缓存时长、成功门槛、分类文件夹与归档口径。执行逻
@@ -40,11 +42,28 @@ class PanScrapeSettings {
     required this.archiveViewEnabled,
     required this.realMoveEnabled,
     this.autoOrganize = true,
+    // 2026-12-11 手动启动批：启动开关版本标记（见
+    // [scrapeStartVersion]），新档默认 1。
+    this.scrapeStartVersion = 1,
   });
 
   /// 进文件夹后台增量自动刮（不挡浏览/播放）。调查 §4.6：
   /// 刮削与播放解耦、后台进行。
+  ///
+  /// 2026-12-11 用户令「不要自动刮」：出厂默认关（见
+  /// [PanScrapeDefaults]），设置页的开关改叫「启动刮削」——
+  /// 打开即开始刮削（从头重刮一遍），关掉即停；进网盘页不
+  /// 再自动开始。开关本身就是本字段，队列与多媒体页的门
+  /// 控口径不变（关＝只认缓存、不发新请求、不新起轮）。
   final bool autoScrape;
+
+  /// 启动开关版本标记（2026-12-11 手动启动批引入）：
+  /// 0＝老存档（没有本标记），1＝手动启动版。
+  /// 老存档一次性迁移见 [PanScrapeSettings.fromJson]：
+  /// 无标记的档自动刮削强制关掉，只动这一个开关，其余勾
+  /// 选/链序/分类原样保留；用户亲手打开开关后落盘带标记
+  /// 1，不再重复迁移。
+  final int scrapeStartVersion;
 
   /// 成人（番号）链总开关。默认开：网盘主场就是番号作品。
   final bool adultChainEnabled;
@@ -169,6 +188,7 @@ class PanScrapeSettings {
     bool? archiveViewEnabled,
     bool? realMoveEnabled,
     bool? autoOrganize,
+    int? scrapeStartVersion,
   }) {
     return PanScrapeSettings(
       autoScrape: autoScrape ?? this.autoScrape,
@@ -192,11 +212,13 @@ class PanScrapeSettings {
       archiveViewEnabled: archiveViewEnabled ?? this.archiveViewEnabled,
       realMoveEnabled: realMoveEnabled ?? this.realMoveEnabled,
       autoOrganize: autoOrganize ?? this.autoOrganize,
+      scrapeStartVersion: scrapeStartVersion ?? this.scrapeStartVersion,
     );
   }
 
   Map<String, dynamic> toJson() => {
     'autoScrape': autoScrape,
+    'scrapeStartVersion': scrapeStartVersion,
     'adultChainEnabled': adultChainEnabled,
     'chains': chains,
     'enabledSites': enabledSites.toList(),
@@ -238,8 +260,18 @@ class PanScrapeSettings {
       return out;
     }
 
+    // 2026-12-11 手动启动批一次性迁移：老存档没有
+    // scrapeStartVersion 标记（读作 0），自动刮削强制关掉——
+    // 下一版起默认不自动刮，只动这一个开关，其余勾选/链序/
+    // 分类原样保留；落盘时写标记 1，之后按存档值走，不再
+    // 重复迁移。
+    final storedVersion = json['scrapeStartVersion'] as int? ?? 0;
+    final migratedAutoScrape = storedVersion < 1
+        ? false
+        : (json['autoScrape'] as bool? ?? defaults.autoScrape);
     return defaults.copyWith(
-      autoScrape: json['autoScrape'] as bool? ?? defaults.autoScrape,
+      autoScrape: migratedAutoScrape,
+      scrapeStartVersion: 1,
       adultChainEnabled:
           json['adultChainEnabled'] as bool? ?? defaults.adultChainEnabled,
       chains: chainsOf(json['chains']),
@@ -309,7 +341,10 @@ abstract final class PanScrapeDefaults {
   };
 
   static const PanScrapeSettings settings = PanScrapeSettings(
-    autoScrape: true,
+    // 2026-12-11 用户令「不要自动刮」：出厂默认关，刮削只由
+    // 设置页「启动刮削」开关手动启动；老存档一次性迁移同口
+    // 径（见 fromJson 的 scrapeStartVersion）。
+    autoScrape: false,
     adultChainEnabled: true,
     chains: {
       // 有码主链：本地→JavDB→DMM→JavBus→JavLibrary（调查

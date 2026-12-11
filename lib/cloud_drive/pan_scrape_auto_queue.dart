@@ -800,6 +800,125 @@ class PanScrapeAutoQueue {
   /// 封控休息态（网盘id → 休息截止毫秒／本段休息分钟数）。
   final _restingUntil = <String, int>{};
   final _restMinutes = <String, int>{};
+  /// 待处理的全量重刮请求（2026-12-11 手动启动批）：开关
+  /// 打开时由 [requestRescrape] 置位；已登录盘当场消费，
+  /// 还没登录盘时留到登录时由 [onLoggedInProviders] 补消费，
+  /// 只消费一次。进程内有效，不落盘——开关状态本身已落盘，
+  /// 杀进程重进后开关仍开着但重刮请求不补跑（已重刮过的
+  /// 不必再重刮）。
+  var _rescanPending = false;
+
+  /// 正在走全量重刮的网盘 id（2026-12-11 手动启动批）：
+  /// [prepareRescrape] 置位，本轮发现到的条目一律首跑绕
+  /// 缓存——只靠重喂集不够：负缓存顶住、等待次数未满、仍
+  /// 在待刮队里的条目不在已办账也不在掉队账，重刮轮不强
+  /// 制就会被 6 小时负记录继续顶住。轮尾由 [startRound]
+  /// 的 finally（代号守卫）清掉；重刮时恰有旧轮在跑，旗
+  /// 子会留到下一轮才清——多强制一轮而已，仍是重刮口径，
+  /// 不是错。
+  final _rescanProviders = <String>{};
+
+  /// 手动启动全量重刮（设置页「启动刮削」开关打开时调）：
+  /// 清已办指纹账、把已办键挪进重喂集（首跑强制绕缓存）、
+  /// 回退未识别处置，再为每个已登录网盘起新轮。旧结果不
+  /// 先清：重刮写回时按 put 口径覆盖（钥匙不变时归档标记
+  /// 与位置保留），负记录 6h 期限由 force 绕过；广告类仍
+  /// 按原口径跳过、不占刮削次数。开关没开时不做任何事；
+  /// 还没登录盘时只记下请求，登录时补消费。
+  void requestRescrape() {
+    if (!_service.settings.autoScrape) return;
+    _rescanPending = true;
+    if (_loggedIn.isEmpty) return;
+    _rescanPending = false;
+    unawaited(_rescan(_loggedIn.toSet()));
+  }
+
+  /// 全量重刮的执行步（异步）：先同步准备（杀轮、清已办账、
+  /// 置重刮旗），再回退未识别处置，最后为每个已登录网盘起
+  /// 新轮。回退与起轮必须串行——起轮发现前文件须已移回原
+  /// 夹，否则发现轮到不了它（「广告·未识别」夹不进发现）。
+  Future<void> _rescan(Set<String> providerIds) async {
+    prepareRescrape(providerIds);
+    await _restoreUnidentified(providerIds);
+    for (final providerId in providerIds) {
+      if (_loggedIn.contains(providerId)) {
+        unawaited(startRound(providerId));
+      }
+    }
+  }
+
+  /// 回退本轮重刮范围内的未识别处置（2026-12-11 手动启动
+  /// 批）：链跑完落空的条目处置时被移进「广告·未识别」夹、
+  /// 发现轮不到，不回退就永远重刮不到——而未识别正是用户
+  /// 要重刮的那堆。只回退 reason == 'unidentified' 的；
+  /// 'type'（类型直判的广告文件）不动，广告仍是广告。走现
+  /// 成的 [restoreDisposed]：真移的移回原夹、虚拟的只销账，
+  /// 销账后清已办，本轮发现到就重刮。移不回来的（回退失败）
+  /// 留在处置账里，本轮跳过，下次重刮再试。
+  Future<void> _restoreUnidentified(Set<String> providerIds) async {
+    final List<PanAdDisposalRecord> records;
+    try {
+      records = await disposalStore.all();
+    } catch (_) {
+      return;
+    }
+    for (final record in records) {
+      if (record.restored) continue;
+      if (record.reason != 'unidentified') continue;
+      if (!providerIds.contains(record.providerId)) continue;
+      await restoreDisposed(record.itemKey);
+    }
+  }
+
+  /// 全量重刮的准备步（同步，不新起轮）：杀掉在跑的发现轮（代
+  /// 号+1，旧轮在页边界自停；其 finally 因代号不符不再清
+  /// 理 _discovering，这里手动移除）、置重刮旗、清已办指纹
+  /// 账、把已办键挪进重喂集、清计数与首轮账、落盘。供 [_rescan]
+  /// 调用（回退未识别处置与起轮在 _rescan 里串行接上）。
+  void prepareRescrape(Set<String> providerIds) {
+    for (final providerId in providerIds) {
+      _discoveryGen[providerId] = (_discoveryGen[providerId] ?? 0) + 1;
+      _discovering.remove(providerId);
+      _rescanProviders.add(providerId);
+      final done = _doneFp.keys
+          .where((key) => key.startsWith('$providerId|'))
+          .toList();
+      _refeedKeys.addAll(done);
+      for (final key in done) {
+        _doneFp.remove(key);
+      }
+      _firstRunDone.removeWhere((key) => key.startsWith('$providerId|'));
+      _scrapeDoneCount.remove(providerId);
+      _discoveredCount.remove(providerId);
+      _discoveryCapped.remove(providerId);
+    }
+    unawaited(_persist());
+    _emitProgress();
+  }
+
+  /// 撞限流停下的网盘 id 集合（2026-12-11 起）：停下后
+  /// 只等用户手动继续，30 秒定时器与 resumeUnfinished
+  /// 不自动续跑；登出清队时一并清掉。
+  final _rateLimited = <String>{};
+
+  /// 撞限流停下的网盘 id（只读快照，进度条/页面据此显
+  /// 停下态与「继续」入口）。
+  Set<String> get rateLimitedProviders => Set.unmodifiable(_rateLimited);
+
+  /// 手动继续：清掉某家网盘的限流停下标志、起新一轮从
+  /// 根重列（已办件靠指纹跳过，不重复刮）。只由用户点
+  /// 「继续」调，不许定时器/后台路径调。
+  void resumeRateLimited(String providerId) {
+    if (!_rateLimited.remove(providerId)) return;
+    _emitProgress();
+    unawaited(startRound(providerId));
+  }
+
+  /// 记一笔限流停下：标志落集合、进度如实显停下态。
+  void _markRateLimited(String providerId) {
+    _rateLimited.add(providerId);
+    _emitProgress();
+  }
 
   /// 页单位等待者：发现轮等本页刮削任务首轮跑完／本页带
   /// 出的处置办完，才许进休息或发下一页请求。等待在任务
@@ -888,7 +1007,16 @@ class PanScrapeAutoQueue {
     for (final providerId in removed) {
       _purgeProvider(providerId);
     }
+    if (_rescanPending && added.isNotEmpty) {
+      // 开关打开时还没登录盘：登录补消费重刮请求（清已办账、
+      // 回退未识别、重喂强制首跑），只消费一次；起轮由 _rescan
+      // 负责——重刮旗在 _rescan 同步准备步里已置位，下面循环
+      // 认得出来、跳过这些网盘，不重复起轮。
+      _rescanPending = false;
+      unawaited(_rescan(added));
+    }
     for (final providerId in added) {
+      if (_rescanProviders.contains(providerId)) continue;
       unawaited(startRound(providerId));
     }
     _emitProgress();
@@ -1100,6 +1228,9 @@ class PanScrapeAutoQueue {
         _discovering.remove(providerId);
         // 本轮没喂到的重喂键（文件已不在）清掉，不留 futile 账。
         _refeedKeys.removeWhere((k) => k.startsWith('$providerId|'));
+        // 重刮轮结束：本轮旗子清掉，后续轮次恢复正常口径
+        // （只重喂集里的键强制绕缓存）。
+        _rescanProviders.remove(providerId);
         _emitProgress();
       }
     }
@@ -1364,6 +1495,17 @@ class PanScrapeAutoQueue {
         job.ranChain = false;
         job.nextAtMs = 0;
       }
+      if (_rescanProviders.contains(providerId)) {
+        // 重刮轮又喂到已在队里的条目：同样强制首跑绕缓存、
+        // 立即跑——否则负缓存顶住的条目要等退避耗尽才重刮，
+        // 重刮就不是「从头重刮一遍」。
+        job.forceFirst = true;
+        job.attempts = 0;
+        job.errorStreak = 0;
+        job.waitStreak = 0;
+        job.ranChain = false;
+        job.nextAtMs = 0;
+      }
       return true;
     }
     // 掉队重喂：本轮重喂集里的键，首跑强制绕缓存——上次
@@ -1383,10 +1525,13 @@ class PanScrapeAutoQueue {
         durationSeconds: file.durationSeconds,
         // 已办账里有旧指纹、这次指纹变了（改名/换内容）：
         // 首跑强制绕缓存——刮削钥匙是文件名，旧结果作废。
+        // 重刮轮：本轮发现到的条目一律首跑绕缓存（见
+        // _rescanProviders）。
         forceFirst:
             (_doneFp.containsKey(itemKey) &&
                 _doneFp[itemKey] != fingerprint) ||
-            forceDropped,
+            forceDropped ||
+            _rescanProviders.contains(providerId),
       ),
     );
     return true;
@@ -1905,6 +2050,17 @@ class PanScrapeAutoBootstrap {
   static PanScrapeAutoQueue? get queueOrNull => _queue;
 
   static Future<PanScrapeAutoQueue> start() => _starting ??= _start();
+
+  /// 设置页「启动刮削」开关打开时调：确保队列已启动，再发
+  /// 起全量重刮。队列启动本身不挡设置页（失败静默，开关状
+  /// 态已落盘，下次进网盘页起轮时再跑；开关没开则
+  /// [PanScrapeAutoQueue.requestRescrape] 自身是空操作）。
+  static Future<void> startScrape() async {
+    try {
+      final queue = await start();
+      queue.requestRescrape();
+    } catch (_) {}
+  }
 
   /// 测试复位：停 30 秒定时器、清单例（下次 start 重建）。
   /// 与 ProxySettingsStore.resetForTest 同款口径——泵了真实

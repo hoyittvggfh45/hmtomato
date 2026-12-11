@@ -3,8 +3,11 @@
 /// （主链全勾、冷门不勾），不是空设置等用户填。
 ///
 /// 结构：
-/// - 开关区（勾选式）：自动刮削、成人链、分类视图、真实
-///   移动（默认关＋防误移说明）、JavDB 无水印图通道；
+/// - 开关区（勾选式）：启动刮削（2026-12-11 手动启动批：
+///   原「自动刮削」改名，默认关；打开即开始刮削、从头重刮
+///   一遍，关掉即停；进网盘页不再自动刮削）、成人链、分类
+///   视图、真实移动（默认关＋防误移说明）、JavDB 无水印图
+///   通道；
 /// - JavDB Cookie 输入（网页版无码内容用，可空）；
 /// - 分类文件夹区：定稿 12 类逐个勾选；
 /// - 站点区两组勾选：番号链组（本地/JavDB/DMM/JavBus/
@@ -15,17 +18,35 @@
 /// 带回多媒体页即时生效。
 library;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'pan_scrape_adapter.dart';
 import 'pan_scrape_archive.dart';
+import 'pan_scrape_auto_queue.dart';
 import 'pan_scrape_settings.dart';
 
 class PanScrapeSettingsPage extends StatefulWidget {
-  const PanScrapeSettingsPage({super.key, required this.initial, this.store});
+  const PanScrapeSettingsPage({
+    super.key,
+    required this.initial,
+    this.store,
+    this.onStartScrape,
+    this.progressOverride,
+  });
 
   final PanScrapeSettings initial;
   final PanScrapeSettingsStore? store;
+
+  /// 「启动刮削」开关由关变开时调（默认：确保后台队列已启
+  /// 动并发起全量重刮；测试可注入假回调断言触发）。关开关
+  /// 不调——关本身就是停（泵不取新任务、轮在页边界自停）。
+  final Future<void> Function()? onStartScrape;
+
+  /// 进行中状态的进度来源（默认：后台队列的 progress；队
+  /// 列还没启动时为空，副标题只显示静态说明）。测试可注入
+  /// 假进度断言「刮削中」副标题。
+  final ValueListenable<PanScrapeProgressSnapshot>? progressOverride;
 
   @override
   State<PanScrapeSettingsPage> createState() => _PanScrapeSettingsPageState();
@@ -38,6 +59,64 @@ class _PanScrapeSettingsPageState extends State<PanScrapeSettingsPage> {
     text: widget.initial.javdbCookie,
   );
 
+  /// 当前订阅的进度（队列还没启动时为空）。队列可能在开关
+  /// 打开后才启动（设置页从全局设置进、不经过网盘页时），
+  /// 每次落盘后都重新解析一次。
+  ValueListenable<PanScrapeProgressSnapshot>? _progress;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshProgress();
+  }
+
+  @override
+  void dispose() {
+    _progress?.removeListener(_onProgress);
+    _cookieController.dispose();
+    super.dispose();
+  }
+
+  void _onProgress() {
+    if (mounted) setState(() {});
+  }
+
+  void _refreshProgress() {
+    final next =
+        widget.progressOverride ??
+        PanScrapeAutoBootstrap.queueOrNull?.progress;
+    if (identical(next, _progress)) return;
+    _progress?.removeListener(_onProgress);
+    _progress = next;
+    _progress?.addListener(_onProgress);
+  }
+
+  /// 刮削中副标题：进度汇总 done/total；不跑时只显示静态
+  /// 说明。开关值本身就是进行中状态的另一半（开＝在跑或
+  /// 将跑，关＝停）。
+  String get _startSubtitle {
+    final progress = _progress?.value;
+    if (progress != null && progress.active) {
+      final aggregate = progress.aggregate;
+      return '刮削中：${aggregate.scrapeDone}/${aggregate.scrapeTotal}，'
+          '关掉即停';
+    }
+    return '打开后开始刮削（从头重刮一遍）；关掉即停；'
+        '进网盘页不再自动刮削';
+  }
+
+  Future<void> _apply(PanScrapeSettings next) async {
+    final wasOn = _settings.autoScrape;
+    setState(() => _settings = next);
+    await _store.save(next);
+    _refreshProgress();
+    if (next.autoScrape && !wasOn) {
+      // 由关变开：发起全量重刮（默认走后台队列启动点）。
+      await (widget.onStartScrape ?? PanScrapeAutoBootstrap.startScrape)();
+      _refreshProgress();
+    }
+  }
+
   static const _chainLabels = {
     'coded': '有码链',
     'uncensored': '无码链',
@@ -46,17 +125,6 @@ class _PanScrapeSettingsPageState extends State<PanScrapeSettingsPage> {
     'film': '普通影视链',
     'domestic': '国产成人链',
   };
-
-  @override
-  void dispose() {
-    _cookieController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _apply(PanScrapeSettings next) async {
-    setState(() => _settings = next);
-    await _store.save(next);
-  }
 
   Future<void> _resetDefaults() async {
     await _store.reset();
@@ -80,9 +148,9 @@ class _PanScrapeSettingsPageState extends State<PanScrapeSettingsPage> {
           children: [
             _sectionTitle('刮削开关'),
             CheckboxListTile(
-              key: const ValueKey('pan-setting-auto'),
-              title: const Text('自动刮削'),
-              subtitle: const Text('进文件夹后后台增量刮，不挡浏览和播放'),
+              key: const ValueKey('pan-setting-start-scrape'),
+              title: const Text('启动刮削'),
+              subtitle: Text(_startSubtitle),
               value: _settings.autoScrape,
               onChanged: (v) =>
                   _apply(_settings.copyWith(autoScrape: v ?? true)),

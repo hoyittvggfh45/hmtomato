@@ -66,8 +66,10 @@ void main() {
   group('出厂默认档（用户令：设置由我们预置，逐项钉死）', () {
     final s = PanScrapeDefaults.settings;
 
-    test('总开关：自动刮开、成人链开、分类视图开、真实移动开', () {
-      expect(s.autoScrape, isTrue);
+    test('总开关：启动刮削默认关、成人链开、分类视图开、真实移动开', () {
+      // 2026-12-11 用户令「不要自动刮」：出厂默认关，刮削只由
+      // 设置页「启动刮削」开关手动启动。
+      expect(s.autoScrape, isFalse);
       expect(s.adultChainEnabled, isTrue);
       expect(s.archiveViewEnabled, isTrue);
       // 2026-11-28 补移动批：五家引擎建夹/移动点亮后，

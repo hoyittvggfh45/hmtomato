@@ -132,8 +132,10 @@ Widget _body({required bool scraped}) {
       ],
       clientFactory: (id) =>
           CloudDriveContentClient(providerId: id, gateway: _gateway()),
+      // 2026-12-11 手动启动批：生产默认不自动刮，「已刮」态须
+      // 显式开刮削、不跟默认走；未刮态仍是关。
       scrapeSettings: scraped
-          ? PanScrapeDefaults.settings
+          ? PanScrapeDefaults.settings.copyWith(autoScrape: true)
           : PanScrapeDefaults.settings.copyWith(autoScrape: false),
       coverFetcher: (code) async =>
           code == 'SSIS-001' ? 'https://img.example/ssis001.jpg' : '',

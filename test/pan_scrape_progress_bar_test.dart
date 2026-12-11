@@ -42,7 +42,9 @@ PanScrapeAutoQueue _queue({
 }) {
   final d = PanScrapeDefaults.settings;
   final settings = PanScrapeSettings(
-    autoScrape: d.autoScrape,
+    // 进度条试验台明确开刮削：生产默认是关（2026-12-11 手动
+    // 启动批），试验台不跟默认走。
+    autoScrape: true,
     adultChainEnabled: d.adultChainEnabled,
     chains: const {
       'coded': ['fake'],

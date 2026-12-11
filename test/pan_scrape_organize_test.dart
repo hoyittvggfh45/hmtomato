@@ -606,7 +606,9 @@ class _FakeAdapter extends PanScrapeAdapter {
 PanScrapeSettings _testSettings() {
   final d = PanScrapeDefaults.settings;
   return PanScrapeSettings(
-    autoScrape: d.autoScrape,
+    // 整理试验台明确开刮削：生产默认是关（2026-12-11 手动
+    // 启动批），试验台不跟默认走。
+    autoScrape: true,
     adultChainEnabled: d.adultChainEnabled,
     chains: const {
       'coded': ['fake'],
