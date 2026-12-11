@@ -345,6 +345,27 @@ String _yearOf(PanScrapedMeta meta) {
   return int.tryParse(head) != null ? head : '';
 }
 
+/// 同一识别钥匙撞上时后一条是否顶掉前一条（去重档）。
+///
+/// 默认按时间新者胜；但视频文件优先于已知非视频文件
+/// （字幕/音频/图片/广告类扩展名——有扩展名且按扩展名
+/// 不是视频）：否则新刮到的字幕会把正片记录顶掉，墙里
+/// 只剩其他组、正片反而消失。文件夹与裸名文件（无扩展名）
+/// 不参与这一档，仍按时间新者胜。
+bool _wallRecordOutranks(PanScrapeCacheRecord next, PanScrapeCacheRecord prev) {
+  final nextVideo =
+      kindFromExtension(next.fileName) == CloudFileKind.video;
+  final prevVideo =
+      kindFromExtension(prev.fileName) == CloudFileKind.video;
+  final nextNonVideoFile =
+      fileExtension(next.fileName).isNotEmpty && !nextVideo;
+  final prevNonVideoFile =
+      fileExtension(prev.fileName).isNotEmpty && !prevVideo;
+  if (nextVideo && prevNonVideoFile) return true;
+  if (nextNonVideoFile && prevVideo) return false;
+  return next.atMs >= prev.atMs;
+}
+
 /// 组墙（纯函数）：缓存记录 → 海报墙数据。
 ///
 /// - [providerScope]：在范围内的网盘 id 集合（选中单盘＝
@@ -352,10 +373,13 @@ String _yearOf(PanScrapedMeta meta) {
 /// - [virtualDisposedKeys]：广告处置虚拟集中条目键——命
 ///   中的记录只进广告组，不进任何其他组；
 /// - 其余记录按 identityKey 去重（同作品多文件只留落缓
-///   存最新的一条，播放/强刮走那条），钥匙为空按条目键
+///   存最新的一条，播放/强刮走那条；视频文件优先于同钥匙
+///   的已知非视频文件），钥匙为空按条目键
 ///   各自成条；
 /// - 正记录按 panClassify 分组（组序照 13 类定稿序），
 ///   判未识别的正记录落「其他」组；负记录进未识别组；
+/// - 影视分组只收视频类：广告类扩展名（txt/html/apk/exe）
+///   进广告组，其它已知非视频类（字幕/音频/图片等）进其他组；
 /// - hero／最近更新按 atMs 倒序；组内同一口径倒序。
 PanMediaWallData buildPanMediaWall({
   required Map<String, PanScrapeCacheRecord> records,
@@ -435,7 +459,8 @@ PanMediaWallData buildPanMediaWall({
         ? 'id:${record.identityKey}'
         : 'item:$itemKey';
     final previous = deduped[dedupeKey];
-    if (previous == null || record.atMs >= previous.$2.atMs) {
+    if (previous == null ||
+        _wallRecordOutranks(record, previous.$2)) {
       deduped[dedupeKey] = (itemKey, record);
     }
   }
@@ -446,8 +471,10 @@ PanMediaWallData buildPanMediaWall({
     final split = itemKey.indexOf('|');
     final providerId = itemKey.substring(0, split);
     final itemId = itemKey.substring(split + 1);
-    if (panNameHasAdKeyword(record.fileName)) {
-      // 明确广告关键词（2026-12-11）：不进影视分组与未识别，
+    if (panNameHasAdKeyword(record.fileName) ||
+        panNameIsAdDomainFile(record.fileName)) {
+      // 明确广告关键词（2026-12-11）或文件名本身就是广告域名
+      // （2026-12-11 xuu62.com.mp4 报障）：不进影视分组与未识别，
       // 进广告组（与虚拟处置同一落点，文件本身不动）。
       ads.add(
         toEntry(
@@ -466,6 +493,53 @@ PanMediaWallData buildPanMediaWall({
                 ),
         ),
       );
+      continue;
+    }
+    final ext = fileExtension(record.fileName);
+    if (panAutoAdExtensions.contains(ext)) {
+      // 广告类扩展名（2026-12-11：txt/html/apk/exe 刮出来基本是
+      // 游戏推广广告）：不进影视分组与未识别，进广告组；不论有
+      // 没有 meta——扩展名本身就是判定依据。文件本身不动。
+      ads.add(
+        toEntry(
+          itemKey,
+          providerId,
+          itemId,
+          record,
+          record.meta == null
+              ? 'unidentified'
+              : panClassify(
+                  panIdentityFromStableKey(
+                    record.identityKey,
+                    meta: record.meta,
+                  ),
+                  record.meta,
+                ),
+        ),
+      );
+      continue;
+    }
+    if (ext.isNotEmpty &&
+        kindFromExtension(record.fileName) != CloudFileKind.video) {
+      // 影视分组只收视频类（2026-12-11）：字幕/音频/图片等已知
+      // 非视频类不是广告、也不是影片，进其他组。字幕附件与音频
+      // 自有去处（字幕按文件名配对挂播、音频走听书/音频区），
+      // 不删文件。无扩展名（文件夹、裸名文件）走原口径，不动。
+      if (record.meta == null) {
+        negatives.add(
+          toEntry(itemKey, providerId, itemId, record, 'unidentified'),
+        );
+      } else {
+        positives.add(
+          toEntry(
+            itemKey,
+            providerId,
+            itemId,
+            record,
+            panMediaWallOtherGroupId,
+          ),
+        );
+      }
       continue;
     }
     if (record.meta == null) {

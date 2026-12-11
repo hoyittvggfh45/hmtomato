@@ -296,12 +296,60 @@ final _adNamePatterns = <Pattern>[
 /// 刮削墙凭它把这类条目归广告组、不进影视分组）。
 const panAdKeywords = ['棋牌', '博彩', '赌场', '百家乐', '六合彩', '真人视讯', '体育投注'];
 
+/// 广告类文件扩展名（唯一来源：自动队列入队筛、
+/// 多媒体页重刮、刮削墙三处共用，别处不再另立表）。
+/// txt/html/apk/exe 刮出来基本是游戏推广广告（2026-12-11
+/// 用户令）：不进影视列表，归广告组；文件本身不动。
+const panAutoAdExtensions = {'exe', 'apk', 'html', 'txt'};
+
 /// 文件名是否含明确的广告/博彩关键词。
 bool panNameHasAdKeyword(String name) {
   for (final word in panAdKeywords) {
     if (name.contains(word)) return true;
   }
   return false;
+}
+
+/// 站点广告域名 TLD 表（与 [panStripAdDomains] 同表、唯一来源：
+/// cloud_115_offline.dart 的 _panAdDomainPattern 由此表拼出，
+/// 别处不再另立 TLD 表）。
+const panAdDomainTlds = <String>[
+  'com', 'net', 'org', 'cc', 'xyz', 'tv', 'la', 'app', 'club', 'site',
+  'info', 'io', 'me', 'co', 'top', 'vip', 'live', 'online',
+];
+
+/// 裸域名（域名段＋上面 TLD 表、可选 .cn 后缀）。
+final _panBareDomainPattern = RegExp(
+  '^[\\w-]+(?:\\.[\\w-]+)*\\.(?:${panAdDomainTlds.join('|')})(?:\\.cn)?\$',
+  caseSensitive: false,
+);
+
+/// 文件名本身就是广告域名＋媒体扩展名（2026-12-11 用户真机报障：
+/// 刮削出的 `xuu62.com.mp4` 是广告推广片，进了 SAME-044 的
+/// 第 1 集）。
+///
+/// 与疑似广告评分的区别：这是确定性判定，不靠大小/时长第二信号——
+/// 整文件名剥掉一层媒体扩展名后只剩一个裸域名，里面没有任何
+/// 番号、剧名、集号可认。`xuu62.com.mp4`、`www.xuu62.com.xyz.mkv`
+/// 命中；`same-044.mp4`（剥后 `same-044` 无点无 TLD）、
+/// `odnbt.com@OFJE588.mp4`（@ 后还有番号，1283 口径只剥 @ 域名
+/// 留正片）、`madoubt.com 386839.xyz KAM-279.mp4`（域名只是
+/// 前缀、后面有真番号）都不命中。
+bool panNameIsAdDomainFile(String name) {
+  var text = name.trim();
+  // 先剥一层尾部媒体扩展名（视频/音频/图片/字幕）；扩展名不
+  // 在媒体表里时不剥（`xuu62.com` 本身无媒体扩展名也照常判）。
+  final dot = text.lastIndexOf('.');
+  if (dot > 0) {
+    final ext = text.substring(dot + 1).toLowerCase();
+    if (_videoExtensions.contains(ext) ||
+        _audioExtensions.contains(ext) ||
+        _imageExtensions.contains(ext) ||
+        _subtitleExtensions.contains(ext)) {
+      text = text.substring(0, dot);
+    }
+  }
+  return _panBareDomainPattern.hasMatch(text);
 }
 
 /// 疑似广告视频的判定结果。

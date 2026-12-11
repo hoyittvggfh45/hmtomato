@@ -73,8 +73,10 @@ class _ScrapeRateLimited implements Exception {
   const _ScrapeRateLimited();
 }
 
-/// 番号夹内按类型直判广告的扩展名（用户原话点名四样）。
-const panAutoAdExtensions = {'exe', 'apk', 'html', 'txt'};
+/// 番号夹内按类型直判广告的扩展名（用户原话点名四样）：
+/// 广告类扩展名表在 cloud_drive_types.dart 的
+/// [panAutoAdExtensions]（自动队列、多媒体页、刮削墙三处
+/// 共用唯一来源，此处不再另立表）。
 
 /// 目录列取（注入点）：按页取一家网盘一个文件夹的原始文件页。
 typedef PanDriveFolderLister =
@@ -1115,9 +1117,10 @@ class PanScrapeAutoQueue {
         continue;
       }
       if (_doneFp[itemKey] == fingerprint) continue; // 指纹增量跳过
-      // 明确广告关键词（2026-12-11）：不入刮削队列、不占刮削
+      // 明确广告关键词（2026-12-11）或文件名本身就是广告域名
+      // （2026-12-11 xuu62.com.mp4 报障）：不入刮削队列、不占刮削
       // 次数；指纹记下，改名前不再反复入队。
-      if (panNameHasAdKeyword(file.name)) {
+      if (panNameHasAdKeyword(file.name) || panNameIsAdDomainFile(file.name)) {
         _doneFp[itemKey] = fingerprint;
         continue;
       }
