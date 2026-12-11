@@ -463,6 +463,58 @@ class FilmLibraryOpenResult {
 /// 影视库服务：打开绑定库、列表/筛选/计数、域名比对替换、现爬追加。
 /// 同时是兜底提供方（implements FilmDbFallbackProvider）：详情页/
 /// 播放兜底先查本库。
+///
+/// 工作库文件指纹（与 [SqfliteActressDatabase] 的 `_signatureOf`
+/// 同口径：文件字节数＋修改时间＋同名 -wal 字节数）：导入换库是
+/// 同路径改名顶替（.sql／.db 导入都把现库改名成 .bak、临时库改
+/// 名成工作库），路径不变、内容变了——只比路径的守卫认不出换
+/// 库，见 [filmDbNeedsReopen]。
+typedef FilmDbSignature = ({int length, int modifiedMs, int walLength});
+
+/// 取工作库文件指纹：文件不在／读不出回 null（调用方按“须重开”
+/// 处理，[open] 会如实报没导入／打不开）。
+FilmDbSignature? filmDbFileSignature(File file) {
+  try {
+    final stat = file.statSync();
+    // statSync 对不存在的文件不抛错，回 type == notFound、
+    // size == -1 的 FileStat——须显式判 notFound（与
+    // SqfliteActressDatabase.reloadIfChanged 同口径）。
+    if (stat.type == FileSystemEntityType.notFound) return null;
+    var walLength = 0;
+    try {
+      walLength = File('${file.path}-wal').lengthSync();
+    } catch (_) {
+      // 没有 -wal 文件就是 0（与 SqfliteActressDatabase 同口径）。
+    }
+    return (
+      length: stat.size,
+      modifiedMs: stat.modified.millisecondsSinceEpoch,
+      walLength: walLength,
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 换库判定（纯函数，单测钉死）：已开且路径与指纹都对得上才免重
+/// 开；任一对不上就重开——
+/// - 没开过 → 重开；
+/// - 路径变了 → 重开；
+/// - 同路径但指纹变了（导入换库同路径改名顶替）→ 重开；
+/// - 当前文件不在（指纹 null）→ 重开（open 会报没导入）。
+bool filmDbNeedsReopen({
+  required bool isOpen,
+  required String? openedPath,
+  required FilmDbSignature? openedSignature,
+  required String effectivePath,
+  required FilmDbSignature? currentSignature,
+}) {
+  if (!isOpen) return true;
+  if (openedPath != effectivePath) return true;
+  if (openedSignature == null || currentSignature == null) return true;
+  return openedSignature != currentSignature;
+}
+
 class FilmLibraryService implements FilmDbFallbackProvider {
   FilmLibraryService({required this.database, this.autoReplaceDomain = false});
 
@@ -479,6 +531,13 @@ class FilmLibraryService implements FilmDbFallbackProvider {
   String? _dbPath;
   String? _displayPath;
   FilmLibraryStateStore? _state;
+
+  /// 本次打开时工作库文件的指纹（[open] 成功收尾时记，
+  /// [close] 时清）：[_ensureFilmOpen] 拿它比对当前文件，
+  /// 指纹变了说明导入换了库（同路径改名顶替），须关掉手里
+  /// 那条旧连接重开——旧连接指着已改名成 .bak 的旧文件，
+  /// 继续用它只会读到换库前的数据。
+  FilmDbSignature? _openedSignature;
 
   /// 当前打开的是不是瘦身库（2026-11-29 新增并行格式）：
   /// open 时按 schema_meta 标记/结构探定（见
@@ -621,6 +680,10 @@ class FilmLibraryService implements FilmDbFallbackProvider {
         );
       }());
     }
+    // 成功收尾才记指纹（域名替换若改了文件，记的是替换后的
+    // 终态；下面任何一条早退 error 路都不记，_openedSignature
+    // 保持 null，下次 _ensureFilmOpen 必重开）。
+    _openedSignature = filmDbFileSignature(File(dbPath));
     return FilmLibraryOpenResult(
       dbPath: dbPath,
       displayPath: actressWorkingDbFileName,
@@ -638,6 +701,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
     _schema = null;
     _state = null;
     _isSlim = false;
+    _openedSignature = null;
     _filmActressNames = null;
     await db?.close();
   }
@@ -1999,10 +2063,28 @@ class FilmLibraryService implements FilmDbFallbackProvider {
   /// 探针，很重），并发调用还会互相关掉对方正在用的连接
   /// ——查询抛 database_closed 被上层吞成空列表（2026-
   /// 11-29 真机分类/列表时空时有的同源嫌疑）。
+  /// 只比路径还漏了另一半：.sql／.db 导入换库是同路径改名顶替
+  /// （现库→.bak、临时库→工作库），路径不变、内容变了——旧
+  /// 连接指着已改名成 .bak 的旧文件，SQLite 照旧从旧 inode
+  /// 读数，刮削于是永远读换库前的库、新导入的作品与女优全看
+  /// 不见（2026-12-11 用户令「演员库 db 和导入的 sql 也要接
+  /// 刮削」定根）。所以路径之外再比文件指纹（字节数＋修改时
+  /// 间＋-wal 大小，与 SqfliteActressDatabase._signatureOf
+  /// 同口径）：指纹变了就关旧连接重开；没变才免重开——正常
+  /// 刮削仍是一次 stat、不重开。
   Future<bool> _ensureFilmOpen() async {
     try {
       final effectivePath = await _effectiveDbPath();
-      if (isOpen && _dbPath == effectivePath) return true;
+      final currentSignature = filmDbFileSignature(File(effectivePath));
+      if (!filmDbNeedsReopen(
+        isOpen: isOpen,
+        openedPath: _dbPath,
+        openedSignature: _openedSignature,
+        effectivePath: effectivePath,
+        currentSignature: currentSignature,
+      )) {
+        return true;
+      }
       await close();
       final result = await open();
       return result.error == null;
