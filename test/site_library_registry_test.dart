@@ -8,7 +8,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/pages/source_management_page.dart';
 import 'package:fqapp/services/builtin_core_mode.dart';
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/idj_plugin_store.dart';
 import 'package:fqapp/services/site_library.dart';
 import 'package:fqapp/services/source_registry.dart';
@@ -403,27 +402,18 @@ void unimportedGroup() {
     expect(registry.custom, isEmpty);
   });
 
-  test(
-    'unimported_no_gate：未导入态番茄与红果都可达（无门禁）',
-    () async {
-      registry.debugSqlImportedOverride = false;
-      expect(await registry.clientFor('original'), isNotNull);
-      expect(await registry.clientFor('hongguo'), isNotNull);
-      expect(registry.hasDramaContentClient('hongguo'), isTrue);
-      registry.debugSqlImportedOverride = null;
-    },
-  );
-
-  testWidgets('unimported_page_render：管理页无未激活节、有顶部导入入口', (
-    tester,
-  ) async {
+  test('unimported_no_gate：未导入态番茄与红果都可达（无门禁）', () async {
     registry.debugSqlImportedOverride = false;
-    CultivationService.instance.snapshotNotifier.value =
-        const CultivationSnapshot(bonusXp: 99999);
+    expect(await registry.clientFor('original'), isNotNull);
+    expect(await registry.clientFor('hongguo'), isNotNull);
+    expect(registry.hasDramaContentClient('hongguo'), isTrue);
+    registry.debugSqlImportedOverride = null;
+  });
+
+  testWidgets('unimported_page_render：管理页无未激活节、有顶部导入入口', (tester) async {
+    registry.debugSqlImportedOverride = false;
     try {
-      await tester.pumpWidget(
-        const MaterialApp(home: SourceManagementPage()),
-      );
+      await tester.pumpWidget(const MaterialApp(home: SourceManagementPage()));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
       // 激活残留整套摘除：整页不得出现「未激活」字样与锁行。
@@ -446,20 +436,14 @@ void unimportedGroup() {
       expect(find.textContaining('Bad state'), findsNothing);
       expect(tester.takeException(), isNull);
     } finally {
-      CultivationService.instance.snapshotNotifier.value =
-          CultivationSnapshot.empty;
       registry.debugSqlImportedOverride = null;
     }
   });
 
-  testWidgets('section_collapse：分节头点收/展开、重进默认全展开', (
-    tester,
-  ) async {
+  testWidgets('section_collapse：分节头点收/展开、重进默认全展开', (tester) async {
     registry.debugSqlImportedOverride = false;
     try {
-      await tester.pumpWidget(
-        const MaterialApp(home: SourceManagementPage()),
-      );
+      await tester.pumpWidget(const MaterialApp(home: SourceManagementPage()));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
       // 用首节「导入」验折叠机制（各节同一套 _section 实现；
@@ -484,9 +468,7 @@ void unimportedGroup() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byKey(importKey), findsNothing);
       await tester.pumpWidget(const MaterialApp(home: SizedBox()));
-      await tester.pumpWidget(
-        const MaterialApp(home: SourceManagementPage()),
-      );
+      await tester.pumpWidget(const MaterialApp(home: SourceManagementPage()));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byKey(importKey), findsOneWidget);

@@ -14,6 +14,7 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'support/stripped_site_library.dart';
+
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -615,7 +616,7 @@ void main() {
       final dialog = await timed(
         'R3 videoZoneSiteEntries（弹窗组表）',
         () async =>
-            videoZoneSiteEntries(entries, 0, isBuiltinEnabled: (_) => true),
+            videoZoneSiteEntries(entries, isBuiltinEnabled: (_) => true),
       );
       bench('R3 组表条数', 0, '${dialog.length}');
     }, timeout: const Timeout(Duration(minutes: 10)));

@@ -9,7 +9,6 @@ import 'package:flutter/services.dart' show FontLoader;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/whos_local_library.dart';
 import 'package:fqapp/pages/live_page.dart';
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/platform_channel.dart';
 import 'package:fqapp/services/whos_live_bridge.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -82,8 +81,6 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    await CultivationService.instance.resetForTest();
-    await CultivationService.instance.ensureInitialized();
     playerEvents = StreamController<dynamic>.broadcast();
     PlatformChannels.invoke = (channel, method, args) async {
       if (method == 'create') {
@@ -121,7 +118,6 @@ void main() {
     PlatformChannels.invoke = null;
     PlatformChannels.events = null;
     whosLibTestLibrary = null;
-    await CultivationService.instance.resetForTest();
   });
 
   Future<bool> pumpUntil(
@@ -158,23 +154,14 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    CultivationService.instance.snapshotNotifier.value =
-        const CultivationSnapshot(
-      seconds: {CultivationCategory.novel: 6000.0},
-    );
     // 默认源已改成秀果（不再压内置片库大库）：先等解锁帧建出来，
     // 再从弹窗点选内置片库（注入的内存库），等第一页频道出来。
     expect(await pumpUntil(tester, find.byTooltip('切换直播源')), true);
     await tester.tap(find.byTooltip('切换直播源'));
     expect(await pumpUntil(tester, find.text('切换直播源')), true);
-    await tester.tap(
-      find.byKey(const ValueKey('site-picker-row-whos_lib')),
-    );
+    await tester.tap(find.byKey(const ValueKey('site-picker-row-whos_lib')));
     expect(
-      await pumpUntil(
-        tester,
-        find.byKey(const ValueKey('live-channel-0')),
-      ),
+      await pumpUntil(tester, find.byKey(const ValueKey('live-channel-0'))),
       true,
     );
   }
@@ -238,17 +225,12 @@ void main() {
       );
       await tester.pump();
     }
-    await tester.tap(
-      find.byKey(const ValueKey('site-picker-row-m3u_riben')),
-    );
+    await tester.tap(find.byKey(const ValueKey('site-picker-row-m3u_riben')));
     // 4.4MB 资产加载 + 解析是普通 Future，先给真时间再轮询。
     await tester.runAsync(() async {
       await Future<void>.delayed(const Duration(seconds: 8));
     });
-    expect(
-      await pumpUntil(tester, find.textContaining('CAWD-969')),
-      true,
-    );
+    expect(await pumpUntil(tester, find.textContaining('CAWD-969')), true);
     await tester.pumpAndSettle();
     expect(find.text('日本有码'), findsNothing);
     await _capture(tester, boundaryKey, 'live_riben_channels');

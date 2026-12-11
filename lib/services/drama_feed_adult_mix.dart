@@ -4,7 +4,7 @@ import 'dart:math';
 import '../models/media_item.dart';
 import '../pages/video_page.dart';
 import 'api_client.dart';
-import 'cultivation.dart';
+import 'site_id_utils.dart';
 import 'drama_playback.dart';
 import 'drama_site_content.dart';
 import 'drama_site_play.dart';
@@ -16,9 +16,8 @@ import 'source_registry.dart';
 /// 短剧首页「推荐」feed 里混入的成人站点推荐。
 ///
 /// 混入只发生在推荐 feed（`kChannelVideoFeed`）的轮播里，不是新开页签：
-/// 每次打开短剧页 / 下拉刷新时随机重挑，已解锁的成人站才进池子，取不到
-/// 时回落纯短剧。只读现有境界门禁状态（[visibleFilmZoneSites] 与
-/// [adultTierForSiteId]），绝不改门禁逻辑本身；境界不够的站完全不可见。
+/// 每次打开短剧页 / 下拉刷新时随机重挑，成人站进池子，取不到
+/// 时回落纯短剧（门禁已删，空壳版去游戏，2026-12-10）。
 ///
 /// 取数口径与推荐页「影视」区（`HomeFilmZone._fetchOne`）一致：每站先取
 /// 真实首分类再取第 1 页，单站超时跳过、不卡住整条 feed。进卡前多一道
@@ -83,20 +82,19 @@ class AdultMixEntry {
   final String keyHex;
 }
 
-/// 混入池：只留已解锁的成人视频站。
+/// 混入池：只留成人视频站。
 ///
-/// [sites] 是 `visibleFilmZoneSites(xp)` 的结果（门禁已在该函数里按修为
-/// 读过）；这里只做成人/视频筛选——在分档表里（`adultTierForSiteId` 非空）
-/// 的才是成人站，不在表里的视频站不进混入池。
+/// [sites] 是 `visibleFilmZoneSites()` 的结果；这里只做成人/视频筛选——
+/// 在成人登记表里（`isAdultVideoSiteId`）的才是成人站，不在表里的视频站
+/// 不进混入池。
 List<({String id, String name})> adultMixPool(
   List<({String id, String name, String kind})> sites,
 ) => !MidnightGate.activated.value
     ? const []
     : [
         for (final site in sites)
-    if (site.kind == 'video' &&
-        adultTierForSiteId(site.id, adultVideoSiteOrder) != null)
-          (id: site.id, name: site.name),
+          if (site.kind == 'video' && isAdultVideoSiteId(site.id))
+            (id: site.id, name: site.name),
       ];
 
 /// 把混入条目插进短剧列表：每 [stride] 条短剧后插 1 条。
@@ -134,7 +132,6 @@ List<MediaItem> interleaveAdultMix(
 /// 客户端）；`random` 为空时用默认随机源；`mapSource` 为空时走与详情页
 /// / 播放页同一套本地代理映射（测试传直通函数，避免起本地代理服务）。
 Future<List<AdultMixEntry>> fetchAdultMix({
-  required int xp,
   List<({String id, String name, String kind})>? sites,
   Future<DramaSiteContentClient?> Function(String siteId)? clientForSite,
   Random? random,
@@ -145,18 +142,20 @@ Future<List<AdultMixEntry>> fetchAdultMix({
   mapSource,
 }) async {
   try {
-    final pool = adultMixPool(sites ?? visibleFilmZoneSites(xp));
+    final pool = adultMixPool(sites ?? visibleFilmZoneSites());
     if (pool.isEmpty) return const [];
     final shuffled = pool.toList()..shuffle(random ?? Random());
     final map = mapSource ?? mapSitePlaySource;
     final entries = <AdultMixEntry>[];
     // 分波试站：每波最多 3 站并发，波内站全死/全空才开下一波；
     // 条数够了就停，不多试站。
-    for (var start = 0;
-        start < shuffled.length &&
-            start < adultMixSiteAttempts &&
-            entries.length < adultMixMaxEntries;
-        start += adultMixSiteCount) {
+    for (
+      var start = 0;
+      start < shuffled.length &&
+          start < adultMixSiteAttempts &&
+          entries.length < adultMixMaxEntries;
+      start += adultMixSiteCount
+    ) {
       final wave = shuffled.skip(start).take(adultMixSiteCount);
       final results = await Future.wait([
         for (final site in wave)
@@ -219,8 +218,7 @@ Future<List<AdultMixEntry>> _fetchOneSite(
       for (final item in candidates) _verifyItem(site, item, client, mapSource),
     ]);
     return [
-      for (final entry in verified.whereType<AdultMixEntry>())
-        entry,
+      for (final entry in verified.whereType<AdultMixEntry>()) entry,
     ].take(adultMixItemsPerSite).toList(growable: false);
   } catch (_) {
     return const [];

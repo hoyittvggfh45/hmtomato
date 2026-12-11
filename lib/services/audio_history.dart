@@ -26,9 +26,7 @@ class AudioHistory {
     // 读时统计留在等待链里、历史写之前：它是单次 Hive 写，不堵链；
     // save() 被 await 时统计必须已落盘，且统计写进行时历史快照尚未提交，
     // 清除才能拦住这条保存（见 history_clear_barrier_test）。
-    // 只有修为记账（CultivationService 的多轮 SharedPreferences 串行写）
-    // 走链外后台任务——它在测试假时钟下很慢，会把后面的进度保存全堵在
-    // 链上，之前因此丢了换章/切后台的存盘。
+    // 链外后台任务只走统计写本身（修为记账已随游戏摘除）。
     final write = previous.then((_) async {
       if (guard.canWriteReadTime &&
           listenedSeconds.isFinite &&

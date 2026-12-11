@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/pages/live_page.dart';
 import 'package:fqapp/pages/live_player_page.dart';
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/live_epg.dart';
 import 'package:fqapp/services/live_platform.dart';
 import 'package:fqapp/services/live_sources.dart';
@@ -35,7 +34,10 @@ void injectSqlLiveFixture() {
       name: '秀果',
       description: '主播直播 · 实时开播',
       protocol: LiveProtocol.pingtai,
-      endpoints: ['http://api.vipmisss.com:81/xcdsw', 'http://api.hclyz.com:81/mf'],
+      endpoints: [
+        'http://api.vipmisss.com:81/xcdsw',
+        'http://api.hclyz.com:81/mf',
+      ],
       adult: true,
     ),
     const LiveSource(
@@ -43,7 +45,10 @@ void injectSqlLiveFixture() {
       name: '欲火聚合',
       description: '欲火移植 · 平台动态聚合 · 实时开播',
       protocol: LiveProtocol.pingtai,
-      endpoints: ['http://api.maiyoux.com:81/mf', 'http://api.vipmisss.com:81/xcdsw'],
+      endpoints: [
+        'http://api.maiyoux.com:81/mf',
+        'http://api.vipmisss.com:81/xcdsw',
+      ],
       adult: true,
     ),
     const LiveSource(
@@ -98,8 +103,6 @@ void main() {
   setUp(() async {
     injectSqlLiveFixture();
     SharedPreferences.setMockInitialValues({});
-    await CultivationService.instance.resetForTest();
-    await CultivationService.instance.ensureInitialized();
     createdUrls.clear();
     playerEvents = StreamController<dynamic>.broadcast();
     PlatformChannels.invoke = (channel, method, args) async {
@@ -135,7 +138,6 @@ void main() {
     await playerEvents.close();
     PlatformChannels.invoke = null;
     PlatformChannels.events = null;
-    await CultivationService.instance.resetForTest();
   });
 
   Future<bool> pumpUntil(
@@ -157,10 +159,6 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: LivePage()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    CultivationService.instance.snapshotNotifier.value =
-        const CultivationSnapshot(
-          seconds: {CultivationCategory.novel: 6000.0},
-        );
   }
 
   Future<void> drainRetireTimer(WidgetTester tester) async {
@@ -213,32 +211,23 @@ void main() {
     // 两行小字：无节目单时回落频道标题口径（正在=当前频道、
     // 即将=下一条频道），不编节目名。
     expect(
-      tester
-          .widget<Text>(find.byKey(const ValueKey('live-epg-now')))
-          .data,
+      tester.widget<Text>(find.byKey(const ValueKey('live-epg-now'))).data,
       '正在播放：频道一',
     );
     expect(
-      tester
-          .widget<Text>(find.byKey(const ValueKey('live-epg-next')))
-          .data,
+      tester.widget<Text>(find.byKey(const ValueKey('live-epg-next'))).data,
       '即将播放：频道二',
     );
     // 顶栏已整个撤掉（魔蚁版式口径 2026-11-26）：频道名、分辨率
     // 读数、ⓘ 信息钮都不存在，视频区顶部干净。
     expect(find.byKey(const ValueKey('live-video-title')), findsNothing);
-    expect(
-      find.byKey(const ValueKey('live-video-resolution')),
-      findsNothing,
-    );
+    expect(find.byKey(const ValueKey('live-video-resolution')), findsNothing);
     expect(find.byKey(const ValueKey('live-video-info')), findsNothing);
     expect(find.textContaining('帧/秒'), findsNothing);
     await drainRetireTimer(tester);
   });
 
-  testWidgets('无节目单时点信息行中卡：不开任何弹层（信息单已撤）', (
-    tester,
-  ) async {
+  testWidgets('无节目单时点信息行中卡：不开任何弹层（信息单已撤）', (tester) async {
     liveChannelsFetcherForTest = (_, _) async => [channelOne(), channelTwo()];
     await pumpUnlocked(tester);
     expect(
@@ -276,10 +265,7 @@ void main() {
         '</tv>';
     liveEpgLoaderForTest = (_) async => parseXmltvGuide(xml);
     await pumpUnlocked(tester);
-    expect(
-      await pumpUntil(tester, find.text('正在播放：正在播的真节目')),
-      true,
-    );
+    expect(await pumpUntil(tester, find.text('正在播放：正在播的真节目')), true);
     expect(find.text('即将播放：接下来真节目'), findsOneWidget);
     await drainRetireTimer(tester);
   });

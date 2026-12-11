@@ -17,14 +17,12 @@ import '../pages/reader_page.dart';
 import '../pages/search_page.dart';
 import '../pages/series_detail_page.dart';
 import '../pages/site_browse_page.dart';
-import '../widgets/adult_entry_gate.dart';
-import 'cultivation.dart';
+import 'site_id_utils.dart';
 import 'drama_playback.dart';
 import 'drama_site_content.dart';
 import 'drama_site_search.dart';
 import 'drama_sites.dart';
 import 'engine_reading_store.dart';
-import 'game_service.dart';
 import 'hgtv_content.dart';
 import 'hongguo_danmaku.dart';
 import 'hongguo_seasons.dart';
@@ -620,19 +618,6 @@ Future<void> _openDramaSitePlayback(
     );
     return;
   }
-  if (isFilmSite) {
-    final playOutcome = await GameService.instance.tryChargeAdultFilm(
-      siteId,
-      seriesId: seriesId,
-      label: title,
-      source: 'play',
-    );
-    if (!context.mounted) return;
-    if (playOutcome.status == AdultEntryStatus.insufficient) {
-      await showAdultFilmBlockedDialog(context, playOutcome);
-      return;
-    }
-  }
   final entry = SourceRegistry.instance.customById(siteId);
   // 播放页收藏与详情页收藏同规则：按站点登记的内容类型定架子，
   // 未登记的站按当前内容定（视频 video、音频 audio）。
@@ -708,8 +693,9 @@ Future<void> _openDramaSitePlayback(
   if (resolvedEpisodes.isEmpty) {
     // 静默返回 = 用户点了没反应，看着像「书架打不开」。明说一句。
     if (context.mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('这本从站点拉回来是空目录，换一个源再试')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('这本从站点拉回来是空目录，换一个源再试')));
     }
     return;
   }
@@ -792,8 +778,9 @@ Future<void> _openDramaSitePlayback(
     unawaited(
       ShelfStore.instance.add(item).then((_) {
         if (context.mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(const SnackBar(content: Text('已加入书架')));
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('已加入书架')));
         }
       }),
     );
@@ -863,8 +850,9 @@ Future<void> _openDramaSitePlayback(
       (predictedKind == null || predictedKind == PlayUrlKind.video);
   if (wantResume) {
     try {
-      final savedHistory = await PlayerHistory(LibraryStore.instance)
-          .load(seriesId);
+      final savedHistory = await PlayerHistory(
+        LibraryStore.instance,
+      ).load(seriesId);
       final entry = PlaybackResume.shelfEntry(
         saved: savedHistory,
         episodes: chapters,
@@ -919,8 +907,9 @@ Future<void> _openDramaSitePlayback(
       final engineBookId = 'engine:$siteId:$seriesId';
       var readerStart = safeIndex;
       try {
-        final saved = await ReaderHistory(LibraryStore.instance)
-            .load(engineBookId);
+        final saved = await ReaderHistory(
+          LibraryStore.instance,
+        ).load(engineBookId);
         final chapterId = saved?['chapterId']?.toString();
         final episode = num.tryParse(saved?['episode']?.toString() ?? '');
         var historyIndex = chapterId == null
@@ -969,8 +958,9 @@ Future<void> _openDramaSitePlayback(
         ),
       );
       try {
-        final saved = await ReaderHistory(LibraryStore.instance)
-            .load(engineBookId);
+        final saved = await ReaderHistory(
+          LibraryStore.instance,
+        ).load(engineBookId);
         final chapterId = saved?['chapterId']?.toString();
         final episode = num.tryParse(saved?['episode']?.toString() ?? '');
         var historyIndex = chapterId == null
@@ -1322,29 +1312,6 @@ Future<void> _openDramaSiteItem(
       (entry != null &&
           entry.kind != SourceKind.customMaccms &&
           entry.kind != SourceKind.builtinDrama);
-  // 影视区看片扣费：点一部片子进详情页扣 20 元宝（不分档），进站不扣。
-  // 只对影视区成人站收：阅读站（小说/漫画/听书）与短剧站一律不扣。
-  // 同一部片子同一次进入里重复进详情页不再重复扣，换一部再扣 20；
-  // 余额不足 20 就进不了详情页，拦住并提示差多少、去哪赚元宝。
-  if (!isReadingSite) {
-    final filmSiteName = entry?.name.isNotEmpty == true
-        ? entry!.name
-        : (allDramaSites.any((site) => site.id == siteId)
-              ? dramaSiteById(siteId).name
-              : siteId);
-    if (!isShortDramaSite(adultSiteIdForUnifiedId(siteId), filmSiteName)) {
-      final filmOutcome = await GameService.instance.tryChargeAdultFilm(
-        siteId,
-        seriesId: item.id,
-        label: item.title,
-      );
-      if (!context.mounted) return;
-      if (filmOutcome.status == AdultEntryStatus.insufficient) {
-        await showAdultFilmBlockedDialog(context, filmOutcome);
-        return;
-      }
-    }
-  }
   DramaSiteDetail? cachedDetail;
   Future<DramaSiteDetail> loadSiteDetail() async {
     cachedDetail ??= await client.detail(item.id);
@@ -1709,8 +1676,9 @@ Future<bool> openOrphanedVideoShelfItem(
   if (!looksLikeSiteItem && title.isEmpty) {
     // 认不出来源、也没有标题可搜：明说，别静默什么都不发生。
     if (context.mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('这条收藏缺来源站信息，回影视区重新收藏')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('这条收藏缺来源站信息，回影视区重新收藏')));
     }
     return true;
   }

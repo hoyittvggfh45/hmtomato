@@ -47,34 +47,40 @@ const _custom = [
 
 void main() {
   group('videoZoneSiteEntries', () {
-    test('内置区按内容自动分类：成人 jar 进成人影视·Jar 组、成人种子站进成人影视·Python 组、非成人内置导入站进影视组；用户导入影视站进导入区·视频组', () {
-      final entries = videoZoneSiteEntries(_custom, 100000);
-      final byId = {for (final e in entries) e.id: e};
+    test(
+      '内置区按内容自动分类：成人 jar 进成人影视·Jar 组、成人种子站进成人影视·Python 组、非成人内置导入站进影视组；用户导入影视站进导入区·视频组',
+      () {
+        final entries = videoZoneSiteEntries(_custom);
+        final byId = {for (final e in entries) e.id: e};
 
-      expect(
-        byId.keys,
-        containsAll(['jar:zakatv:ZakaMissav', 'builtin-py', 'seed_missav']),
-      );
-      for (final id in [
-        'jar:zakatv:ZakaMissav',
-        'builtin-py',
-        'seed_missav',
-      ]) {
-        expect(byId[id]!.zone, SiteGridZone.builtin, reason: id);
-      }
-      // 2026-11-28 自动分类口径（原口径：三者一律进午夜组）：
-      // missav 是成人站——jar 行按来源归 Jar 组、种子行归 Python 组；
-      // builtin-py 无成人标记（不在分档表、非午夜 jar、无 isAdult），
-      // 归非成人「影视」组。
-      expect(byId['jar:zakatv:ZakaMissav']!.group, SiteGridGroup.adultFilmJar);
-      expect(byId['seed_missav']!.group, SiteGridGroup.adultFilmPy);
-      expect(byId['builtin-py']!.group, SiteGridGroup.film);
-      // 第四路：用户导入的影视站进导入区·视频组。
-      expect(byId['user-py']!.zone, SiteGridZone.import);
-      expect(byId['user-py']!.group, SiteGridGroup.video);
-      // 用户导入的短剧站（名字带「短剧」）仍不进表。
-      expect(byId.containsKey('user-duanju'), isFalse);
-    });
+        expect(
+          byId.keys,
+          containsAll(['jar:zakatv:ZakaMissav', 'builtin-py', 'seed_missav']),
+        );
+        for (final id in [
+          'jar:zakatv:ZakaMissav',
+          'builtin-py',
+          'seed_missav',
+        ]) {
+          expect(byId[id]!.zone, SiteGridZone.builtin, reason: id);
+        }
+        // 2026-11-28 自动分类口径（原口径：三者一律进午夜组）：
+        // missav 是成人站——jar 行按来源归 Jar 组、种子行归 Python 组；
+        // builtin-py 无成人标记（不在分档表、非午夜 jar、无 isAdult），
+        // 归非成人「影视」组。
+        expect(
+          byId['jar:zakatv:ZakaMissav']!.group,
+          SiteGridGroup.adultFilmJar,
+        );
+        expect(byId['seed_missav']!.group, SiteGridGroup.adultFilmPy);
+        expect(byId['builtin-py']!.group, SiteGridGroup.film);
+        // 第四路：用户导入的影视站进导入区·视频组。
+        expect(byId['user-py']!.zone, SiteGridZone.import);
+        expect(byId['user-py']!.group, SiteGridGroup.video);
+        // 用户导入的短剧站（名字带「短剧」）仍不进表。
+        expect(byId.containsKey('user-duanju'), isFalse);
+      },
+    );
 
     test('打包站点库行（sqlManaged+bundled）进内置区，无 bundled 的 SQL 行仍进导入区', () {
       final entries = videoZoneSiteEntries([
@@ -93,13 +99,9 @@ void main() {
           id: 'plain-sql-py',
           name: '普通站点库站',
           kind: SourceKind.pyImport,
-          extra: {
-            'builtin': false,
-            'sqlManaged': true,
-            'contentType': 'video',
-          },
+          extra: {'builtin': false, 'sqlManaged': true, 'contentType': 'video'},
         ),
-      ], 100000);
+      ]);
       final byId = {for (final e in entries) e.id: e};
 
       expect(byId['bundled-py']!.zone, SiteGridZone.builtin);
@@ -107,31 +109,28 @@ void main() {
     });
 
     test('打包站按库内 isAdult 标记分类：成人 py 进成人影视·Python 组、成人 jar 进 Jar 组、非成人进影视组', () {
-      SourceEntry bundled(
-        String id,
-        SourceKind kind, {
-        required bool adult,
-      }) => SourceEntry(
-        id: id,
-        name: id,
-        kind: kind,
-        extra: {
-          'builtin': false,
-          'sqlManaged': true,
-          'bundled': true,
-          'contentType': 'video',
-          'isAdult': adult,
-          // legado 站进统一表第四路要 hasExplore（buildSqlSiteEntries
-          // 给 legado 行恒带此标记）。
-          if (kind == SourceKind.legadoImport) 'hasExplore': true,
-        },
-      );
+      SourceEntry bundled(String id, SourceKind kind, {required bool adult}) =>
+          SourceEntry(
+            id: id,
+            name: id,
+            kind: kind,
+            extra: {
+              'builtin': false,
+              'sqlManaged': true,
+              'bundled': true,
+              'contentType': 'video',
+              'isAdult': adult,
+              // legado 站进统一表第四路要 hasExplore（buildSqlSiteEntries
+              // 给 legado 行恒带此标记）。
+              if (kind == SourceKind.legadoImport) 'hasExplore': true,
+            },
+          );
       final entries = videoZoneSiteEntries([
         bundled('sql-adult-py', SourceKind.pyImport, adult: true),
         bundled('sql-adult-jar', SourceKind.jarImport, adult: true),
         bundled('sql-adult-book', SourceKind.legadoImport, adult: true),
         bundled('sql-clean-py', SourceKind.pyImport, adult: false),
-      ], 100000);
+      ]);
       final byId = {for (final e in entries) e.id: e};
 
       expect(byId['sql-adult-py']!.group, SiteGridGroup.adultFilmPy);
@@ -154,7 +153,7 @@ void main() {
           kind: SourceKind.pyImport,
           extra: {'contentType': 'video'},
         ),
-      ], 100000);
+      ]);
       final byId = {for (final e in entries) e.id: e};
 
       expect(entries.where((e) => e.id == 'builtin-py').length, 1);
@@ -165,7 +164,6 @@ void main() {
     test('隐藏只认归一化后的核心站 id：jar 行与种子行同站一起藏', () {
       final entries = videoZoneSiteEntries(
         _custom,
-        100000,
         // missav 被关掉：jar 行（jar:zakatv:ZakaMissav）与种子行
         //（seed_missav）归一化后都是 missav，一起不再列出。
         isBuiltinEnabled: (id) => id != 'missav',
@@ -174,12 +172,15 @@ void main() {
       expect(entries.map((e) => e.id), ['builtin-py', 'user-py']);
     });
 
-    test('修为不到时成人站不列出', () {
-      final entries = videoZoneSiteEntries(_custom, 0);
-
-      // missav 是成人站，修为 0 时 jar 行与种子行都被分档拦下；
-      // 非成人内置导入行与用户导入行不受分档影响，仍在。
-      expect(entries.map((e) => e.id), ['builtin-py', 'user-py']);
+    test('成人站照常列出（门禁已删，空壳版去游戏，2026-12-10）', () {
+      final entries = videoZoneSiteEntries(_custom);
+      // 门禁已删：成人 jar 行与种子行不再被分档拦下，全部列出。
+      expect(entries.map((e) => e.id), [
+        'jar:zakatv:ZakaMissav',
+        'builtin-py',
+        'seed_missav',
+        'user-py',
+      ]);
     });
 
     test('用户导入的成人站不受分档门禁：归一化到分档表也修为 0 列出', () {
@@ -200,7 +201,7 @@ void main() {
           kind: SourceKind.pyImport,
           extra: {'contentType': 'video'},
         ),
-      ], 0);
+      ]);
 
       expect(entries.map((e) => e.id), ['user-missav', 'missav']);
       for (final e in entries) {
@@ -209,7 +210,7 @@ void main() {
     });
 
     test('删当前站回落首站：当前站不在表里时 resolveCurrentSiteId 取首站', () {
-      final entries = videoZoneSiteEntries(_custom, 100000);
+      final entries = videoZoneSiteEntries(_custom);
       final ids = [for (final entry in entries) entry.id];
 
       // 当前站还在表里就留着。
@@ -223,14 +224,12 @@ void main() {
 
   group('unifiedVideoZoneSites 用户导入路', () {
     test('用户导入影视站在内置三路之后、按登记顺序排', () {
-      final ids =
-          unifiedVideoZoneSites(_custom).map((site) => site.id).toList();
+      final ids = unifiedVideoZoneSites(
+        _custom,
+      ).map((site) => site.id).toList();
       expect(ids, contains('user-py'));
       expect(ids, isNot(contains('user-duanju')));
-      expect(
-        ids.indexOf('user-py'),
-        greaterThan(ids.indexOf('builtin-py')),
-      );
+      expect(ids.indexOf('user-py'), greaterThan(ids.indexOf('builtin-py')));
       expect(
         ids.indexOf('user-py'),
         greaterThan(ids.indexOf('jar:zakatv:ZakaMissav')),
@@ -252,8 +251,9 @@ void main() {
           extra: {'contentType': 'video'},
         ),
       ];
-      final ids =
-          unifiedVideoZoneSites(entries).map((site) => site.id).toList();
+      final ids = unifiedVideoZoneSites(
+        entries,
+      ).map((site) => site.id).toList();
       expect(ids, containsAll(['user-maccms', 'user-jar']));
     });
   });
@@ -268,7 +268,7 @@ void main() {
     // 站同一条路，见报告；真机终验再点真站走全程。
 
     testWidgets('点导入区里的用户导入站，弹窗返回该站 id', (tester) async {
-      final entries = videoZoneSiteEntries(_custom, 100000);
+      final entries = videoZoneSiteEntries(_custom);
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -306,7 +306,7 @@ void main() {
     });
 
     testWidgets('长按用户导入站确认删除，行摘掉、删除入口拿到该站 id', (tester) async {
-      final entries = videoZoneSiteEntries(_custom, 100000);
+      final entries = videoZoneSiteEntries(_custom);
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);

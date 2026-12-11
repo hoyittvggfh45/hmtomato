@@ -15,7 +15,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../services/cultivation.dart';
 import '../services/drama_site_content.dart';
 import '../services/drama_sites.dart';
 import '../services/reading_zone_sites.dart';
@@ -31,14 +30,12 @@ typedef LeekosComicCategoryLoader =
 Future<List<SiteGridEntry>> _defaultComicSites() async {
   try {
     await SourceRegistry.instance.load();
-    await CultivationService.instance.ensureInitialized();
   } catch (_) {
     // 取数失败时按空表走空态，不挡页。
   }
   return readingZoneSiteEntries(
     ReadingZone.comic,
     SourceRegistry.instance.custom,
-    CultivationService.instance.snapshot.totalXp,
   );
 }
 

@@ -15,9 +15,9 @@ const _previewDir =
     'build/previews/xiuxian_cancel_activation_20261128/previews';
 
 Future<void> _savePng(WidgetTester tester, String name) async {
-  final boundary = tester
-      .element(find.byType(RepaintBoundary).first)
-      .findRenderObject() as RenderRepaintBoundary;
+  final boundary =
+      tester.element(find.byType(RepaintBoundary).first).findRenderObject()
+          as RenderRepaintBoundary;
   final image = await boundary.toImage(pixelRatio: 2.0);
   final data = await image.toByteData(format: ui.ImageByteFormat.png);
   Directory(_previewDir).createSync(recursive: true);
@@ -59,12 +59,11 @@ void main() {
         extra: {'contentType': 'video'},
       ),
     ];
-    final entries = videoZoneSiteEntries(rows, 100000);
+    final entries = videoZoneSiteEntries(rows);
     final builtinCount = entries
         .where((e) => e.zone == SiteGridZone.builtin)
         .length;
-    expect(builtinCount, greaterThanOrEqualTo(6),
-        reason: '打包站应进内置区');
+    expect(builtinCount, greaterThanOrEqualTo(6), reason: '打包站应进内置区');
 
     await tester.runAsync(() async {
       await tester.pumpWidget(

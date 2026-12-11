@@ -148,7 +148,7 @@ class _Session {
             return response;
           },
           historyStore: store,
-          adultMixLoader: ({required int xp}) async => adultMixEntries,
+          adultMixLoader: () async => adultMixEntries,
           hotCommentsLoader: (seriesId) async =>
               hotComments.putIfAbsent(seriesId, () => const []),
           playerFactory: () {
@@ -873,10 +873,7 @@ void main() {
     );
     final sheet = tester.widget<BottomSheet>(find.byType(BottomSheet));
     expect(sheet.backgroundColor, const Color(0xFF1C1C1C));
-    expect(
-      tester.widget<Text>(find.text('倍速')).style?.color,
-      Colors.white,
-    );
+    expect(tester.widget<Text>(find.text('倍速')).style?.color, Colors.white);
     expect(tester.takeException(), isNull);
   });
 
@@ -1270,10 +1267,7 @@ void main() {
       await _swipeUp(tester);
     }
     final mixPlayer = session.players.last;
-    expect(
-      mixPlayer.calls,
-      contains('create:https://example.invalid/mix.mp4'),
-    );
+    expect(mixPlayer.calls, contains('create:https://example.invalid/mix.mp4'));
     expect(mixPlayer.calls, contains('play'));
     expect(mixPlayer.isPlaying, isTrue);
     // 混入卡没拿站方 id 去撞番茄目录/取流，也没拉番茄热评。

@@ -11,7 +11,6 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/drama_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/api_client.dart';
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/digg_store.dart';
 import 'package:fqapp/services/drama_adult_channel.dart';
 import 'package:fqapp/services/drama_channel_preferences.dart';
@@ -87,8 +86,6 @@ void main() {
   });
 
   tearDown(() async {
-    // 门禁总开关是进程级可写变量，关过的用例必须还原成默认开。
-    cultivationAdultTierGateDisabledForTesting = true;
     PlayerStyleConfig.instance = PlayerStyleConfig.defaults;
     await Hive.close().timeout(
       const Duration(seconds: 10),
@@ -115,34 +112,22 @@ void main() {
       DramaSite('aihi', '🔞AIHI短剧'),
     ];
 
-    test('keeps only adult sites when the gate is disabled (default)', () {
-      // 总开关默认关门禁（测试期），全档可见，xp 多少都不拦。
-      final pool = adultDramaPool(xp: 0, sites: sites);
+    test('keeps only adult sites (no tier gate)', () {
+      // 门禁已删（空壳版去游戏，2026-12-10）：成人站全部进池。
+      final pool = adultDramaPool(sites: sites);
       expect([for (final s in pool) s.id], ['hgdjv', 'hongluo', 'aihi']);
     });
 
-    test('gate on: tier thresholds filter by xp', () {
-      cultivationAdultTierGateDisabledForTesting = false;
-      // hgdjv 第 0 档（门槛 0）、hongluo 第 1 档（3000）、aihi 第 3 档
-      // （15000）——档位按 adultVideoSiteOrder 现行顺序实测（2026-12-04）。
+    test('no tier gate: all adult sites in pool', () {
+      // 门禁已删：三站不论档位全部进池。
       expect(
-        [for (final s in adultDramaPool(xp: 0, sites: sites)) s.id],
-        ['hgdjv'],
-      );
-      expect(
-        [for (final s in adultDramaPool(xp: 3000, sites: sites)) s.id],
-        ['hgdjv', 'hongluo'],
-      );
-      expect(
-        [for (final s in adultDramaPool(xp: 15000, sites: sites)) s.id],
+        [for (final s in adultDramaPool(sites: sites)) s.id],
         ['hgdjv', 'hongluo', 'aihi'],
       );
     });
 
-    test('gate on: a site outside the tier table is not locked', () {
-      cultivationAdultTierGateDisabledForTesting = false;
+    test('a site outside the tier table is included', () {
       final pool = adultDramaPool(
-        xp: 0,
         sites: const [DramaSite('user_drama_x', '🔞自导短剧')],
       );
       expect([for (final s in pool) s.id], ['user_drama_x']);
@@ -150,7 +135,6 @@ void main() {
 
     test('duplicate bare ids collapse to one row', () {
       final pool = adultDramaPool(
-        xp: 0,
         sites: const [
           DramaSite('hgdjv', '🔞黄果短剧'),
           DramaSite('hgdjv', '🔞黄果短剧·别名'),
@@ -160,7 +144,7 @@ void main() {
     });
 
     test('empty input stays empty', () {
-      expect(adultDramaPool(xp: 0, sites: const []), isEmpty);
+      expect(adultDramaPool(sites: const []), isEmpty);
     });
   });
 
@@ -193,10 +177,14 @@ void main() {
     test('local strip keeps the adult channel when the pool has sites', () {
       final gated = adultGatedChannels(dramaChannels, true);
       expect(identical(gated, dramaChannels), isTrue);
-      expect(
-        dramaChannels.map((c) => c.label),
-        ['推荐', '看剧', '漫剧', '成人', '最近', '收藏'],
-      );
+      expect(dramaChannels.map((c) => c.label), [
+        '推荐',
+        '看剧',
+        '漫剧',
+        '成人',
+        '最近',
+        '收藏',
+      ]);
     });
 
     test('empty pool removes the channel entirely', () {
@@ -210,12 +198,12 @@ void main() {
           if (c.source != DramaChannelSource.adult) c,
       ];
       final gated = adultGatedChannels(serverStyle, true);
-      expect(
-        gated.map((c) => c.label),
-        ['推荐', '看剧', '漫剧', '成人', '最近', '收藏'],
-      );
+      expect(gated.map((c) => c.label), ['推荐', '看剧', '漫剧', '成人', '最近', '收藏']);
       // 无成人档可插时（池子空）原样返回，不动服务端表。
-      expect(identical(adultGatedChannels(serverStyle, false), serverStyle), isTrue);
+      expect(
+        identical(adultGatedChannels(serverStyle, false), serverStyle),
+        isTrue,
+      );
     });
   });
 
@@ -227,7 +215,6 @@ void main() {
 
     test('dead sites are skipped, live items are capped per site', () async {
       final entries = await fetchAdultDramaMix(
-        xp: 0,
         sites: sites,
         clientForSite: (id) async {
           if (id == 'hgdjv') return _FakeDramaClient(throwCatalog: true);
@@ -249,7 +236,6 @@ void main() {
 
     test('two live sites interleave instead of stacking', () async {
       final entries = await fetchAdultDramaMix(
-        xp: 0,
         sites: sites,
         clientForSite: (id) async => _FakeDramaClient(
           items: [
@@ -265,48 +251,48 @@ void main() {
         expect(entries[i].siteId, isNot(entries[i - 1].siteId));
       }
       // 两站的第一条都排在最前两位（轮转从各站第一条开始）。
-      expect(
-        entries.take(2).map((e) => e.siteItem.id).toSet(),
-        {'hgdjv-v0', 'aisxpc-v0'},
-      );
+      expect(entries.take(2).map((e) => e.siteItem.id).toSet(), {
+        'hgdjv-v0',
+        'aisxpc-v0',
+      });
     });
 
-    test('first real category wins; categories failure falls back to all', () async {
-      final used = <String>[];
-      final entries = await fetchAdultDramaMix(
-        xp: 0,
-        sites: const [DramaSite('hgdjv', '🔞黄果短剧')],
-        clientForSite: (id) async => _FakeDramaClient(
-          categoryList: const [
-            DramaSiteCategory('all', '全部'),
-            DramaSiteCategory('new', '最新'),
-          ],
-          items: const [DramaSiteItem(id: 'v0', title: '片', cover: '')],
-          onCatalog: used.add,
-        ),
-        random: Random(1),
-      );
-      expect(entries, hasLength(1));
-      expect(used, ['new']);
+    test(
+      'first real category wins; categories failure falls back to all',
+      () async {
+        final used = <String>[];
+        final entries = await fetchAdultDramaMix(
+          sites: const [DramaSite('hgdjv', '🔞黄果短剧')],
+          clientForSite: (id) async => _FakeDramaClient(
+            categoryList: const [
+              DramaSiteCategory('all', '全部'),
+              DramaSiteCategory('new', '最新'),
+            ],
+            items: const [DramaSiteItem(id: 'v0', title: '片', cover: '')],
+            onCatalog: used.add,
+          ),
+          random: Random(1),
+        );
+        expect(entries, hasLength(1));
+        expect(used, ['new']);
 
-      used.clear();
-      final fallback = await fetchAdultDramaMix(
-        xp: 0,
-        sites: const [DramaSite('hgdjv', '🔞黄果短剧')],
-        clientForSite: (id) async => _FakeDramaClient(
-          throwCategories: true,
-          items: const [DramaSiteItem(id: 'v0', title: '片', cover: '')],
-          onCatalog: used.add,
-        ),
-        random: Random(1),
-      );
-      expect(fallback, hasLength(1));
-      expect(used, ['all']);
-    });
+        used.clear();
+        final fallback = await fetchAdultDramaMix(
+          sites: const [DramaSite('hgdjv', '🔞黄果短剧')],
+          clientForSite: (id) async => _FakeDramaClient(
+            throwCategories: true,
+            items: const [DramaSiteItem(id: 'v0', title: '片', cover: '')],
+            onCatalog: used.add,
+          ),
+          random: Random(1),
+        );
+        expect(fallback, hasLength(1));
+        expect(used, ['all']);
+      },
+    );
 
     test('all sites dead or unreachable returns empty, never throws', () async {
       final entries = await fetchAdultDramaMix(
-        xp: 0,
         sites: sites,
         clientForSite: (id) async => null,
         random: Random(2),
@@ -317,7 +303,6 @@ void main() {
     test('no adult sites in the pool means no client is ever asked', () async {
       var asked = 0;
       final entries = await fetchAdultDramaMix(
-        xp: 0,
         sites: const [DramaSite('original', '番茄短剧')],
         clientForSite: (id) async {
           asked++;
@@ -349,7 +334,7 @@ void main() {
         child: MaterialApp(
           home: DramaPage(
             channelLoader: () async => throw StateError('测试无服务端表'),
-            adultDramaLoader: ({required int xp}) async => entries,
+            adultDramaLoader: () async => entries,
             contentLoader: (itemId, tab) async =>
                 throw const ApiException('内联取址不可用'),
             playerFactory: () => ControlledNativePlayer(),

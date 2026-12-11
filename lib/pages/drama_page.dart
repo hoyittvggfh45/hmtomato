@@ -16,7 +16,6 @@ import '../models/playlet_comment.dart';
 import '../models/series_detail.dart';
 import '../services/api_client.dart';
 import '../services/backend_transport.dart';
-import '../services/cultivation.dart';
 import '../services/drama_adult_channel.dart';
 import '../services/drama_channel_preferences.dart';
 import '../services/drama_feed_adult_mix.dart';
@@ -417,13 +416,12 @@ class DramaPage extends ConsumerStatefulWidget {
 
   /// 推荐 feed 混入取数加载器（测试缝）。缺省走 [fetchAdultMix]
   /// （随机活站验活重挑）；测试传假条目，断言混入卡内联起播不断言真站。
-  final Future<List<AdultMixEntry>> Function({required int xp})? adultMixLoader;
+  final Future<List<AdultMixEntry>> Function()? adultMixLoader;
 
   /// 「成人」档混合推荐取数加载器（测试缝）。缺省走
   /// [fetchAdultDramaMix]（门禁池内随机活站跨站混合）；测试传假条目，
   /// 断言格卡渲染与点开去向，不断言真站。
-  final Future<List<AdultDramaEntry>> Function({required int xp})?
-  adultDramaLoader;
+  final Future<List<AdultDramaEntry>> Function()? adultDramaLoader;
 
   /// 底部避让间距（主界面悬浮液态玻璃底栏），null 时按 context 动态计算。
   final double? bottomInset;
@@ -1077,11 +1075,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     if (_adultMixLoaded && !force) return;
     _adultMixLoading = true;
     final generation = ++_adultMixGeneration;
-    final entries =
-        await (widget.adultMixLoader?.call(
-              xp: CultivationService.instance.snapshot.totalXp,
-            ) ??
-            fetchAdultMix(xp: CultivationService.instance.snapshot.totalXp));
+    final entries = await (widget.adultMixLoader?.call() ?? fetchAdultMix());
     if (!mounted || generation != _adultMixGeneration) return;
     setState(() {
       _adultMixLoading = false;
@@ -1091,8 +1085,8 @@ class _DramaPageState extends ConsumerState<DramaPage>
     });
   }
 
-  /// 混入卡点按：走原站详情页（与推荐页「影视」区卡片同路，含成人站
-  /// 20 元宝扣费与余额不足拦截），不走番茄详情/播放器。
+  /// 混入卡点按：走原站详情页（与推荐页「影视」区卡片同路），
+  /// 不走番茄详情/播放器。
   Future<void> _openAdultMixItem(MediaItem item) async {
     final entry = _adultMixById[item.id];
     if (entry == null) return;
@@ -1100,9 +1094,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
   }
 
   /// 门禁后的成人短剧站池是否非空（这一档进不进频道条的判据）。
-  bool _adultPoolHasSites() =>
-      adultDramaPool(xp: CultivationService.instance.snapshot.totalXp)
-          .isNotEmpty;
+  bool _adultPoolHasSites() => adultDramaPool().isNotEmpty;
 
   /// 重算「成人」档的去留：站表（导入站启用态）与修为在页面存活期间
   /// 都可能变，组表点（initState/首帧后/服务端表替换）各过一遍。
@@ -1140,12 +1132,7 @@ class _DramaPageState extends ConsumerState<DramaPage>
     _adultDramaLoading = true;
     final generation = ++_adultDramaGeneration;
     final entries =
-        await (widget.adultDramaLoader?.call(
-              xp: CultivationService.instance.snapshot.totalXp,
-            ) ??
-            fetchAdultDramaMix(
-              xp: CultivationService.instance.snapshot.totalXp,
-            ));
+        await (widget.adultDramaLoader?.call() ?? fetchAdultDramaMix());
     if (!mounted || generation != _adultDramaGeneration) return;
     setState(() {
       _adultDramaLoading = false;
@@ -1154,8 +1141,8 @@ class _DramaPageState extends ConsumerState<DramaPage>
     });
   }
 
-  /// 成人档格卡点按：走原站详情页（与混入卡、分类页站卡同路，
-  /// 含成人站扣费与拦截），不走番茄详情/播放器。
+  /// 成人档格卡点按：走原站详情页（与混入卡、分类页站卡同路），
+  /// 不走番茄详情/播放器。
   Future<void> _openAdultDramaItem(AdultDramaEntry entry) async {
     await openDramaSiteItem(context, entry.siteId, entry.siteItem);
   }
@@ -2697,8 +2684,6 @@ class _DramaPageState extends ConsumerState<DramaPage>
             shortSeries: true,
             openFullScreen: openFullScreen,
             aiGenerated: item.aiGenerated,
-            // 短剧 feed 进播放器记 drama（看完一集 +300、时长记短剧）。
-            cultivationCategory: CultivationCategory.drama,
           ),
         ),
       );
@@ -4725,8 +4710,8 @@ class _HistoryCard extends StatelessWidget {
                       builder: (context, constraints) => RepaintBoundary(
                         child: StoryCover(
                           item: item,
-                          cacheWidth:
-                              (constraints.maxWidth * pixelRatio).ceil(),
+                          cacheWidth: (constraints.maxWidth * pixelRatio)
+                              .ceil(),
                           alignment: Alignment.topCenter,
                         ),
                       ),
@@ -4911,8 +4896,8 @@ class _BrowseCard extends StatelessWidget {
                       builder: (context, constraints) => RepaintBoundary(
                         child: StoryCover(
                           item: item,
-                          cacheWidth:
-                              (constraints.maxWidth * pixelRatio).ceil(),
+                          cacheWidth: (constraints.maxWidth * pixelRatio)
+                              .ceil(),
                           alignment: Alignment.topCenter,
                         ),
                       ),
@@ -5490,8 +5475,9 @@ class _LocalListState extends State<_LocalList> {
           item,
     ];
     if (targets.isEmpty) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('视频已加入追剧')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('视频已加入追剧')));
       return;
     }
     for (final item in targets) {
@@ -5563,8 +5549,9 @@ class _LocalListState extends State<_LocalList> {
       );
     }
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(removed > 0 ? '删除成功' : '删除失败')));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(removed > 0 ? '删除成功' : '删除失败')));
     // 官方删除两条路径都在 500ms 后退编辑（`ThreadUtils.postInForeground(500)`）。
     Timer(const Duration(milliseconds: 500), () {
       if (mounted) _setEditing(false);

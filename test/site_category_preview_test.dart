@@ -18,9 +18,9 @@ const _previewDir =
     'build/previews/xiuxian_station_list_cats_20261128/previews';
 
 Future<void> _savePng(WidgetTester tester, String name) async {
-  final boundary = tester
-      .element(find.byType(RepaintBoundary).first)
-      .findRenderObject() as RenderRepaintBoundary;
+  final boundary =
+      tester.element(find.byType(RepaintBoundary).first).findRenderObject()
+          as RenderRepaintBoundary;
   final image = await boundary.toImage(pixelRatio: 2.0);
   final data = await image.toByteData(format: ui.ImageByteFormat.png);
   Directory(_previewDir).createSync(recursive: true);
@@ -46,11 +46,8 @@ SourceEntry _bundled(
   },
 );
 
-Future<void> _pumpDialog(
-  WidgetTester tester,
-  List<SourceEntry> rows,
-) async {
-  final entries = videoZoneSiteEntries(rows, 100000);
+Future<void> _pumpDialog(WidgetTester tester, List<SourceEntry> rows) async {
+  final entries = videoZoneSiteEntries(rows);
   await tester.runAsync(() async {
     await tester.pumpWidget(
       MaterialApp(
@@ -74,9 +71,7 @@ Future<void> _pumpDialog(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('预览1：内置区分类总览（影视 + 成人影视三组分段带计数）', (
-    tester,
-  ) async {
+  testWidgets('预览1：内置区分类总览（影视 + 成人影视三组分段带计数）', (tester) async {
     tester.view.physicalSize = const Size(800, 1600);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -109,12 +104,7 @@ void main() {
 
     await _pumpDialog(tester, [
       for (var i = 1; i <= 12; i++)
-        _bundled(
-          'sql_jar_$i',
-          '🔞Jar站$i',
-          SourceKind.jarImport,
-          adult: true,
-        ),
+        _bundled('sql_jar_$i', '🔞Jar站$i', SourceKind.jarImport, adult: true),
       _bundled('sql_clean', '清净影视', SourceKind.pyImport, adult: false),
     ]);
 

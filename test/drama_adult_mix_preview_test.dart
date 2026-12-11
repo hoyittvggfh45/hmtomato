@@ -112,14 +112,13 @@ class _Session {
               'video_url': 'https://example.invalid/$itemId.mp4',
             },
             historyStore: store,
-            adultMixLoader: ({required int xp}) async => adultMixEntries,
+            adultMixLoader: () async => adultMixEntries,
             hotCommentsLoader: (seriesId) async => const <PlayletComment>[],
             playerFactory: () {
-              final player = ControlledNativePlayer(
-                hasFirstFrame: hasFirstFrame,
-              )
-                ..width = 1920
-                ..height = 1080;
+              final player =
+                  ControlledNativePlayer(hasFirstFrame: hasFirstFrame)
+                    ..width = 1920
+                    ..height = 1080;
               players.add(player);
               return player;
             },
@@ -151,10 +150,7 @@ Future<void> _mount(WidgetTester tester, _Session session) async {
 }
 
 Future<void> _swipeUp(WidgetTester tester) async {
-  await tester.drag(
-    find.byKey(const Key('drama_feed')),
-    const Offset(0, -600),
-  );
+  await tester.drag(find.byKey(const Key('drama_feed')), const Offset(0, -600));
   await tester.pumpAndSettle();
   await _flush(tester);
 }
@@ -190,19 +186,18 @@ Future<Uint8List> _captionPng(Uint8List raw, String caption) async {
     ui.Rect.fromLTWH(0, src.height.toDouble(), src.width.toDouble(), barH),
     ui.Paint()..color = const Color(0xE6000000),
   );
-  final builder = ui.ParagraphBuilder(
-    ui.ParagraphStyle(
-      fontFamily: 'NotoSansCJK',
-      fontSize: 24,
-      textAlign: TextAlign.center,
-    ),
-  )
-    ..pushStyle(ui.TextStyle(color: const Color(0xFFFFFFFF)))
-    ..addText(caption);
+  final builder =
+      ui.ParagraphBuilder(
+          ui.ParagraphStyle(
+            fontFamily: 'NotoSansCJK',
+            fontSize: 24,
+            textAlign: TextAlign.center,
+          ),
+        )
+        ..pushStyle(ui.TextStyle(color: const Color(0xFFFFFFFF)))
+        ..addText(caption);
   final para = builder.build()
-    ..layout(
-      ui.ParagraphConstraints(width: src.width.toDouble() - 32),
-    );
+    ..layout(ui.ParagraphConstraints(width: src.width.toDouble() - 32));
   canvas.drawParagraph(
     para,
     ui.Offset(16, src.height + (barH - para.height) / 2),
@@ -222,10 +217,7 @@ Future<void> _capture(WidgetTester tester, String name, String caption) async {
     final image = await boundary.toImage(pixelRatio: 2);
     try {
       final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-      final captioned = await _captionPng(
-        bytes!.buffer.asUint8List(),
-        caption,
-      );
+      final captioned = await _captionPng(bytes!.buffer.asUint8List(), caption);
       final file = File('$_outDir/$name.png');
       await file.parent.create(recursive: true);
       await file.writeAsBytes(captioned);
@@ -353,26 +345,29 @@ void main() {
         ui.Paint()..color = const Color(0xFF1A1A2E),
       );
       for (final (index, label) in ['短剧卡', '混入卡 · 测试站'].indexed) {
-        final builder = ui.ParagraphBuilder(
-          ui.ParagraphStyle(
-            fontFamily: 'NotoSansCJK',
-            fontSize: 28,
-            textAlign: TextAlign.center,
-          ),
-        )
-          ..pushStyle(ui.TextStyle(color: const Color(0xFFFFFFFF)))
-          ..addText(label);
+        final builder =
+            ui.ParagraphBuilder(
+                ui.ParagraphStyle(
+                  fontFamily: 'NotoSansCJK',
+                  fontSize: 28,
+                  textAlign: TextAlign.center,
+                ),
+              )
+              ..pushStyle(ui.TextStyle(color: const Color(0xFFFFFFFF)))
+              ..addText(label);
         final para = builder.build()
-          ..layout(
-            ui.ParagraphConstraints(width: left.width.toDouble()),
-          );
+          ..layout(ui.ParagraphConstraints(width: left.width.toDouble()));
         canvas.drawParagraph(
           para,
           ui.Offset(index * left.width + 0.0, (labelH - para.height) / 2),
         );
       }
       canvas.drawImage(left, ui.Offset(0, labelH), ui.Paint());
-      canvas.drawImage(right, ui.Offset(left.width.toDouble(), labelH), ui.Paint());
+      canvas.drawImage(
+        right,
+        ui.Offset(left.width.toDouble(), labelH),
+        ui.Paint(),
+      );
       canvas.drawRect(
         ui.Rect.fromLTWH(left.width - 2.0, 0, 4, height.toDouble()),
         ui.Paint()..color = const Color(0xFFFFFFFF),

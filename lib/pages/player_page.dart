@@ -2,6 +2,7 @@ import '../services/desktop_platform.dart';
 import '../services/hongguo_fallback.dart';
 import '../services/audio_floating_routes.dart';
 import '../services/app_log.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -20,7 +21,6 @@ import 'detail_page.dart' show openBookDetail;
 import 'series_detail_page.dart' show SeriesDetailPage;
 import '../services/api_client.dart';
 import '../services/backend_transport.dart' show BackendRequest;
-import '../services/cultivation.dart';
 import '../services/decoder_compatibility.dart';
 import '../services/hongguo_account_sync.dart';
 import '../services/intro_outro_skip.dart';
@@ -80,6 +80,7 @@ import '../widgets/player/player_feedback.dart';
 import '../widgets/player/player_split_panel.dart';
 import '../widgets/player/player_toast.dart';
 import '../widgets/video_player_chrome.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
 part 'player_page_preload.dart';
@@ -129,12 +130,6 @@ class PlayerPage extends StatefulWidget {
   /// 官方短剧播放页形态（`apf.xml`）：竖屏无运输条、单击=播放/暂停。
   /// 详情页的电影/电视剧走通用形态（默认 false）。
   final bool shortSeries;
-
-  /// 修为记账分类：短剧 feed / 全集播放页进来的短剧记 drama，
-  /// 详情页 / 阅读器内打开的影视记 video（默认）。shortSeries 只
-  /// 决定播放器形态，不区分短剧与影视（详情页的影视也走短剧形态），
-  /// 所以记账分类要调用方显式传，不能从 shortSeries 推。
-  final CultivationCategory cultivationCategory;
 
   /// 播放页信息层的 AI 声明行。
   final bool aiGenerated;
@@ -191,7 +186,6 @@ class PlayerPage extends StatefulWidget {
     this.hotCommentsLoader,
     this.interactionPosting,
     this.shortSeries = false,
-    this.cultivationCategory = CultivationCategory.video,
     this.aiGenerated = false,
     this.openFullScreen = false,
     this.popOnFullscreenExit = false,
@@ -2261,13 +2255,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         // 5s 心跳与听书页一致：暂停/切集/退出都另有即时保存，只在这里兜底。
         if (_playing) {
           unawaited(_persistProgress());
-          // 修为记账（2026-12-01 恢复）：在播每 5 秒记 5 秒活动时长。
-          unawaited(
-            CultivationService.instance.addSeconds(
-              widget.cultivationCategory,
-              5,
-            ),
-          );
         }
         // 系统画中画参数保鲜：自动进窗靠原生持有的这份参数（比例随
         // 尺寸到手刷新、播放态随暂停/恢复刷新），5 秒一同步足够。
@@ -2569,8 +2556,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         // paging gesture delays it. Each snapshot settles only new watch time.
         // Note: .agents/notes/implemented/bug-fix/2026-09-17-persistent-data-and-web-cancellation.md
         unawaited(_persistProgress());
-        // 修为记账（2026-12-01 恢复）：看完一集即入账。
-        unawaited(CultivationService.instance.addDramaEpisodeCompleted());
         // 定时停止（集数档/分钟档到期）：本集播完即停，不再自动进下一集。
         // 放在 `_paging` 分支之前：切集手势拖住时也不能把到期的定时带过去。
         if (_sleepTimer.episodeEnded()) {

@@ -22,9 +22,7 @@ import 'package:fqapp/pages/search_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/api_client.dart';
 import 'package:fqapp/services/app_theme.dart';
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/desktop_platform.dart';
-import 'package:fqapp/services/game_service.dart';
 import 'package:fqapp/services/drama_channel_preferences.dart';
 import 'package:fqapp/services/library_store.dart';
 import 'package:fqapp/services/player_style_config.dart';
@@ -35,6 +33,7 @@ import 'package:fqapp/services/digg_store.dart';
 import 'package:fqapp/widgets/tab_swipe_area.dart';
 import 'package:fqapp/widgets/series_detail/moyi_detail_theme.dart';
 import 'package:fqapp/widgets/video_player_chrome.dart';
+
 import 'support/controlled_player.dart';
 
 MediaItem _item(
@@ -387,9 +386,11 @@ void main() {
       // （实测 100ms 真实延时后听书内容才落地）；有界等到听书内容落地
       // 再断言（加载失败时循环耗尽，由下面的 isNotEmpty 给出明确失败，
       // 而不是 items.first 抛 No element）。
-      for (var i = 0;
-          i < 20 && container.read(homeProvider).items.isEmpty;
-          i++) {
+      for (
+        var i = 0;
+        i < 20 && container.read(homeProvider).items.isEmpty;
+        i++
+      ) {
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
       expect(container.read(homeProvider).items, isNotEmpty);
@@ -1118,42 +1119,16 @@ void main() {
     addTearDown(() => dramaLightPageNotifier.value = false);
     addTearDown(() => tester.pumpWidget(const SizedBox.shrink()));
 
-    // 硬门槛：RootShell 未建档时只显示创建人物界面，看不到底部栏；
-    // 先建一个道友档案再泵壳。裸 await createProfile 会挂死在
-    // FakeAsync 区里（_persist 的链式调用等不到回包），须先设 mock
-    // 再走 tester.runAsync 的真异步区。
-    // 另：同文件前面的用例会触发 GameService tick → CultivationService
-    // 的 _persist 回调挂在 FakeAsync 区里、把 _persistChain 毒掉，
-    // 后面的 createProfile 再走 runAsync 也会排在毒链后面永不返回；
-    // 先 resetForTest 把链与 _loadFuture 清掉再建档。
+    // 门禁已删（空壳版去游戏，2026-12-10）：默认直接进首页 tab，
+    // 底部栏常驻可见，不再需要建档。
     SharedPreferences.setMockInitialValues({});
-    await tester.runAsync(() async {
-      await CultivationService.instance.resetForTest();
-      await CultivationService.instance.createProfile(
-        gender: CultivationGender.male,
-        sect: cultivationSects.first,
-        profession: defaultCultivationProfession,
-      );
-    });
     await tester.pumpWidget(
       _scope(
         child: MaterialApp(home: RootShell(backendStarter: () async {})),
       ),
     );
-    // RootShell 的 _checkProfile 在 FakeAsync 区里等不到
-    // ensureInitialized 的 continuation，先从真异步区再推一次
-    // （cultivation_gate 同款），随后 pump 才会进主界面。
-    await tester.runAsync(
-      () async => CultivationService.instance.ensureInitialized(),
-    );
     await _pumpFrames(tester);
-    // RootShell 一挂就起 GameService 的 5 秒挂机计时器：测试结束时还
-    // 挂着会报 Timer 仍挂起；先停掉，后面 25 秒那次 pump 不会再起 tick。
-    GameService.instance.stopTimerForTest();
-    // 默认进游戏 tab（index 0），底部导航在游戏页是藏掉的；点顶栏
-    // 「离开」切到首页 tab 后底部栏才出现（cultivation_gate 同款）。
-    await tester.tap(find.text('离开'));
-    await _pumpFrames(tester);
+    // 默认进首页 tab（index 0），底部栏常驻可见（游戏已摘）。
 
     // Scoped to the bar: the home page's own category strip also has a 短剧 entry.
     Finder navLabel(String label) => find.descendant(
@@ -1205,9 +1180,6 @@ void main() {
     // drain that timer, which would otherwise outlive the test.
     await tester.pump(const Duration(seconds: 25));
     await tester.pump();
-    // _load 若在首停之后才完成、计时器后起，这里再停一次，免得收尾
-    // 报 Timer 仍挂起。
-    GameService.instance.stopTimerForTest();
     expect(tester.takeException(), isNull);
   });
 
@@ -1515,11 +1487,7 @@ void main() {
     await _flush(tester);
     expect(find.text('推荐'), findsOneWidget);
     expect(find.text('独家'), findsOneWidget);
-    expect(
-      find.text('看剧'),
-      findsOneWidget,
-      reason: '前一条同身份的被名字拦下后，这一条不该被连带吞掉',
-    );
+    expect(find.text('看剧'), findsOneWidget, reason: '前一条同身份的被名字拦下后，这一条不该被连带吞掉');
     expect(tester.takeException(), isNull);
   });
 
@@ -1784,10 +1752,7 @@ void main() {
       tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
       Colors.transparent,
     );
-    expect(
-      tester.widget<Text>(find.text('8-0 作品')).style?.color,
-      Colors.white,
-    );
+    expect(tester.widget<Text>(find.text('8-0 作品')).style?.color, Colors.white);
     expect(tester.takeException(), isNull);
   });
 
@@ -2006,9 +1971,7 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  testWidgets('桌面 feed：手动暂停后切窗口/最小化再回来都不许自动恢复', (
-    tester,
-  ) async {
+  testWidgets('桌面 feed：手动暂停后切窗口/最小化再回来都不许自动恢复', (tester) async {
     SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     await tester.binding.setSurfaceSize(const Size(1280, 800));
@@ -2070,9 +2033,7 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
-  testWidgets('桌面 feed：播放中被最小化是可见性暂停，切回自动恢复', (
-    tester,
-  ) async {
+  testWidgets('桌面 feed：播放中被最小化是可见性暂停，切回自动恢复', (tester) async {
     SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     await tester.binding.setSurfaceSize(const Size(1280, 800));
@@ -2170,9 +2131,7 @@ void main() {
     expect(find.text('1 / 2'), findsNothing);
   });
 
-  testWidgets('桌面 feed 顶栏只剩频道条一行，搜索入口收敛到频道条图标', (
-    tester,
-  ) async {
+  testWidgets('桌面 feed 顶栏只剩频道条一行，搜索入口收敛到频道条图标', (tester) async {
     SharedPreferences.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     await tester.binding.setSurfaceSize(const Size(1280, 800));
@@ -2185,10 +2144,7 @@ void main() {
 
     // 搜索行不渲染；分区搜索只剩频道条右端的图标一处。
     expect(find.byKey(const Key('drama_search_button')), findsNothing);
-    expect(
-      find.byKey(const Key('drama_strip_search_button')),
-      findsOneWidget,
-    );
+    expect(find.byKey(const Key('drama_strip_search_button')), findsOneWidget);
     // 播放器顶端只让出频道条一行（38），不再是搜索行 + 频道条的 76。
     expect(
       tester.getTopLeft(find.byKey(const ValueKey('desktop-feed-player'))).dy,

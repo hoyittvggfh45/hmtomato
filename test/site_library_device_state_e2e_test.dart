@@ -315,11 +315,7 @@ void main() {
       service.stations,
       bundled: service.isBundledLoad,
     );
-    final dialog = videoZoneSiteEntries(
-      entries,
-      0,
-      isBuiltinEnabled: (_) => true,
-    );
+    final dialog = videoZoneSiteEntries(entries, isBuiltinEnabled: (_) => true);
     final builtin = dialog.where((e) => e.zone == SiteGridZone.builtin).length;
     expect(builtin, greaterThanOrEqualTo(36), reason: 'xp=0 时内置区至少 36 站');
   }

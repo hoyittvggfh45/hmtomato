@@ -5,7 +5,7 @@ import 'package:fqapp/widgets/editable_bottom_nav_bar.dart';
 
 void main() {
   const tabs3 = <BottomNavTabDef>[
-    BottomNavTabDef(id: 'game', icon: Icons.sports_esports, label: '游戏'),
+    BottomNavTabDef(id: 'hiker', icon: Icons.grid_view, label: '海阔'),
     BottomNavTabDef(id: 'home', icon: Icons.home, label: '首页'),
     BottomNavTabDef(id: 'mine', icon: Icons.person, label: '我的'),
   ];
@@ -56,7 +56,7 @@ void main() {
   testWidgets('编辑态：角标出现，点角标回调 onHide，点页签本体不切换页', (tester) async {
     final calls = <String>[];
     await tester.pumpWidget(harness(editing: true, calls: calls));
-    expect(find.byKey(const Key('bottom-nav-hide-game')), findsOneWidget);
+    expect(find.byKey(const Key('bottom-nav-hide-hiker')), findsOneWidget);
     expect(find.byKey(const Key('bottom-nav-hide-home')), findsOneWidget);
     expect(find.byKey(const Key('bottom-nav-hide-mine')), findsOneWidget);
 
@@ -65,7 +65,7 @@ void main() {
     expect(calls, ['hide:home']);
 
     calls.clear();
-    await tester.tap(find.byKey(const Key('bottom-nav-tab-game')));
+    await tester.tap(find.byKey(const Key('bottom-nav-tab-hiker')));
     await tester.pump();
     expect(calls, isEmpty);
   });
@@ -74,7 +74,7 @@ void main() {
     final calls = <String>[];
     await tester.pumpWidget(harness(editing: false, calls: calls));
     final widths = <double>[
-      for (final id in ['game', 'home', 'mine'])
+      for (final id in ['hiker', 'home', 'mine'])
         tester.getSize(find.byKey(Key('bottom-nav-tab-$id'))).width,
     ];
     expect(widths[0], closeTo(widths[1], 1.0));

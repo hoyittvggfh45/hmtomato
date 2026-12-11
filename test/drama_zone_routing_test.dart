@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/pages/video_page.dart';
-import 'package:fqapp/services/cultivation.dart';
+import 'package:fqapp/services/site_id_utils.dart';
 import 'package:fqapp/services/builtin_site_modules.dart';
 import 'package:fqapp/services/drama_sites.dart';
 import 'package:fqapp/services/source_registry.dart';
@@ -28,32 +28,32 @@ SourceEntry _entry({
 }
 
 SourceEntry _seed(String seedId, String name) => _entry(
-      id: 'seed_$seedId',
-      name: name,
-      kind: SourceKind.pyImport,
-      extra: {
-        'path': 'assets/builtin_sites/$seedId.py',
-        'ext': '',
-        'contentType': 'video',
-        'builtin': true,
-        'seedId': seedId,
-      },
-    );
+  id: 'seed_$seedId',
+  name: name,
+  kind: SourceKind.pyImport,
+  extra: {
+    'path': 'assets/builtin_sites/$seedId.py',
+    'ext': '',
+    'contentType': 'video',
+    'builtin': true,
+    'seedId': seedId,
+  },
+);
 
 SourceEntry _jar(String key, String name, String className) => _entry(
-      id: 'jar:zakatv:$key',
-      name: name,
-      kind: SourceKind.jarImport,
-      extra: {
-        'configId': 'zakatv',
-        'className': className,
-        'jarUrl': 'asset:assets/jars/zakatv.jar',
-        'md5': '0dbb5198da972c207f6d8e1b0029e266',
-        'ext': '',
-        'contentType': 'video',
-        'builtin': true,
-      },
-    );
+  id: 'jar:zakatv:$key',
+  name: name,
+  kind: SourceKind.jarImport,
+  extra: {
+    'configId': 'zakatv',
+    'className': className,
+    'jarUrl': 'asset:assets/jars/zakatv.jar',
+    'md5': '0dbb5198da972c207f6d8e1b0029e266',
+    'ext': '',
+    'contentType': 'video',
+    'builtin': true,
+  },
+);
 
 Future<void> _seedRegistry() async {
   SharedPreferences.setMockInitialValues({
@@ -75,14 +75,22 @@ Future<void> _seedRegistry() async {
       _seed('xojav', '🔞XOJAV'),
       _seed('porncgw', '🔞Porn吃瓜网'),
       _seed('x51', '🔞51X'),
-      _jar('ZakaHddj', '🔞黄豆短剧┃AI短剧+漫剧',
-          'com.github.catvod.spider.ZakaHddjAmns'),
-      _jar('ZakaHgdj', '🔞黄果短剧┃AI成人短剧',
-          'com.github.catvod.spider.ZakaHgdjAmns'),
-      _jar('zakaqmdj', '🔞七猫短剧┃VIP破解',
-          'com.github.catvod.spider.ZakaQmdjAmns'),
-      _jar('ZakaHgdjApp', '🆕🔞黄果短剧App┃App网关',
-          'com.github.catvod.spider.ZakaHgdjAppAmns'),
+      _jar(
+        'ZakaHddj',
+        '🔞黄豆短剧┃AI短剧+漫剧',
+        'com.github.catvod.spider.ZakaHddjAmns',
+      ),
+      _jar(
+        'ZakaHgdj',
+        '🔞黄果短剧┃AI成人短剧',
+        'com.github.catvod.spider.ZakaHgdjAmns',
+      ),
+      _jar('zakaqmdj', '🔞七猫短剧┃VIP破解', 'com.github.catvod.spider.ZakaQmdjAmns'),
+      _jar(
+        'ZakaHgdjApp',
+        '🆕🔞黄果短剧App┃App网关',
+        'com.github.catvod.spider.ZakaHgdjAppAmns',
+      ),
     ]),
   });
   await SourceRegistry.instance.load();
@@ -122,10 +130,7 @@ void main() {
     );
     expect(ids.any((id) => id == 'jar:zakatv:ZakaHddj'), isFalse);
     expect(ids.any((id) => id == 'jar:zakatv:ZakaHgdj'), isFalse);
-    expect(
-      sites.firstWhere((site) => site.id == 'aisxpc').name,
-      '🔞Ai小视频┃短剧',
-    );
+    expect(sites.firstWhere((site) => site.id == 'aisxpc').name, '🔞Ai小视频┃短剧');
   });
 
   test('短剧区裸站都有客户端：hddj 走 jar、种子站走 py、hgdj 走核心', () {
@@ -140,12 +145,8 @@ void main() {
       registry.backingEntryForDramaSite('hddj')?.id,
       'jar:zakatv:ZakaHddj',
     );
-    expect(
-      registry.backingEntryForDramaSite('ai2026')?.id,
-      'seed_ai2026',
-    );
-    expect(registry.backingEntryForDramaSite('no_such_station_xyz'),
-        isNull);
+    expect(registry.backingEntryForDramaSite('ai2026')?.id, 'seed_ai2026');
+    expect(registry.backingEntryForDramaSite('no_such_station_xyz'), isNull);
   });
 
   test('clientFor：种子短剧站裸 id 能取到 py 客户端', () async {
@@ -260,44 +261,18 @@ void main() {
     expect(ids.contains('seed_x51'), isTrue);
   });
 
-  test('午夜区分档：xojav 第 1 档初始即开、porncgw/x51 第 2 档未解锁时隐藏', () {
-    // 门禁开关测试期默认就是开的（正式恢复只改初值）；要验“未解锁隐藏”，
-    // 先关掉再测，测完恢复（与 video_page_tier_test 同款做法）。
-    final wasDisabled = cultivationAdultTierGateDisabledForTesting;
-    cultivationAdultTierGateDisabledForTesting = false;
-    try {
-      final entries = SourceRegistry.instance.custom;
-      // 2026-11-29 门槛放低：第 1 档（xojav）xp 0 即开；
-      // 第 2 档（porncgw、x51）未解锁时隐藏，3000 解锁。
-      final locked = visibleVideoZoneSites(entries, 0);
-      final lockedIds = {for (final site in locked) site.id};
-      expect(lockedIds.contains('seed_xojav'), isTrue);
-      expect(lockedIds.contains('seed_porncgw'), isFalse);
-      expect(lockedIds.contains('seed_x51'), isFalse);
-      final unlocked = visibleVideoZoneSites(entries, 3000);
-      final unlockedIds = {for (final site in unlocked) site.id};
-      expect(unlockedIds.contains('seed_xojav'), isTrue);
-      expect(unlockedIds.contains('seed_porncgw'), isTrue);
-      expect(unlockedIds.contains('seed_x51'), isTrue);
-    } finally {
-      cultivationAdultTierGateDisabledForTesting = wasDisabled;
-    }
-    // xojav 下标 88：2026-11-28 对齐补齐后总数 377，
-    // 88*4~/377 = 0（第 1 档），较 281 站时的第 2 档提前一档。
-    expect(adultTierForSiteId('seed_xojav', adultVideoSiteOrder), 0);
-    expect(adultTierForSiteId('seed_porncgw', adultVideoSiteOrder), 1);
-    // x51 下标 187：201 站时 187*4~/201 = 3（第 4 档）；资源站追加与
-    // 魔蚁 v63 合入后总数 278 时为第 3 档；2026-11-28 对齐补齐后
-    // 总数 377，187*4~/377 = 1（第 2 档）——公式本意，不是分档
-    // 真错。（该档解锁门槛另按门槛表走：2026-11-29 放低后为
-    // 元婴 3000。）
-    expect(adultTierForSiteId('seed_x51', adultVideoSiteOrder), 1);
-    expect(adultTierForSiteId('hddj', adultVideoSiteOrder), 0);
-    // hgdj 是期望过时、不是分档真错：登记表里 hgdj 下标 100、总数
-    // 201，100*4~/201 = 1（第 2 档）。AOXX69 摘站后总数 202→201，
-    // hgdj 由 tier 2 回到 tier 1，cultivation.dart 的表头注释与
-    // adult_tier_embedded_test（hgdj: 1）都是 1，只有这里还写 2。
-    expect(adultTierForSiteId('hgdj', adultVideoSiteOrder), 1);
+  test('午夜区无分档：xojav/porncgw/x51 全部可见（门禁已删，2026-12-10）', () {
+    final entries = SourceRegistry.instance.custom;
+    final ids = {for (final site in visibleVideoZoneSites(entries)) site.id};
+    expect(ids.contains('seed_xojav'), isTrue);
+    expect(ids.contains('seed_porncgw'), isTrue);
+    expect(ids.contains('seed_x51'), isTrue);
+    // 成人登记表仍在（只做分类，不再分档门禁）。
+    expect(isAdultVideoSiteId('seed_xojav'), isTrue);
+    expect(isAdultVideoSiteId('seed_porncgw'), isTrue);
+    expect(isAdultVideoSiteId('seed_x51'), isTrue);
+    expect(isAdultVideoSiteId('hddj'), isTrue);
+    expect(isAdultVideoSiteId('hgdj'), isTrue);
   });
 
   test('短剧区站表里有 aihi/aipornx，影视区站表里没有', () {
@@ -382,11 +357,7 @@ void main() {
 
   test('影视区用户网格：用户自导的短剧站不进，只留影视站', () {
     final entries = [
-      _entry(
-        id: 'import_user_dj',
-        name: '用户导入的短剧站',
-        kind: SourceKind.pyImport,
-      ),
+      _entry(id: 'import_user_dj', name: '用户导入的短剧站', kind: SourceKind.pyImport),
       _entry(
         id: 'import_user_manju',
         name: '用户导入的漫剧站',
@@ -403,7 +374,7 @@ void main() {
         kind: SourceKind.jarImport,
       ),
     ];
-    final visible = visibleVideoPagePlayableSites(entries, 30000);
+    final visible = visibleVideoPagePlayableSites(entries);
     final ids = {for (final entry in visible) entry.id};
     expect(ids.contains('import_user_dj'), isFalse);
     expect(ids.contains('import_user_manju'), isFalse);
