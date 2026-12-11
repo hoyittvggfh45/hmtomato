@@ -83,7 +83,7 @@ void main() {
 
     expect(find.text('至少保留一个页签'), findsOneWidget);
     expect(prefs.visibleIds, ['home']);
-    expect(prefs.state.hidden, hasLength(7));
+    expect(prefs.state.hidden, hasLength(6));
   });
 
   testWidgets('恢复默认布局后回默认顺序且隐藏清空', (tester) async {
