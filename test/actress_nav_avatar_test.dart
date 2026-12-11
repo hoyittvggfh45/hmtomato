@@ -10,20 +10,10 @@ void main() {
     expect(actressNavAvatarIndex(4, 3), 1);
   });
 
-  test('演员库未解锁不用头像图标、解锁才挂', () {
+  test('演员库常开，头像图标恒挂（门禁已删，2026-12-10）', () {
     Widget builder(Widget f) => const SizedBox(key: Key('avatar'));
-    final locked = bottomNavTabDef(
-      'actress',
-      actressUnlocked: false,
-      actressIconBuilder: builder,
-    );
-    final unlocked = bottomNavTabDef(
-      'actress',
-      actressUnlocked: true,
-      actressIconBuilder: builder,
-    );
-    expect(locked.iconBuilder, isNull);
-    expect(unlocked.iconBuilder, isNotNull);
+    final def = bottomNavTabDef('actress', actressIconBuilder: builder);
+    expect(def.iconBuilder, isNotNull);
   });
 
   testWidgets('无头像数据回落原图标', (tester) async {

@@ -58,7 +58,7 @@ void main() {
   });
 
   test('服务页签展示定义：图标 + 标签“服务”', () {
-    final def = bottomNavTabDef('service', actressUnlocked: true);
+    final def = bottomNavTabDef('service');
     expect(def.id, 'service');
     expect(def.label, '服务');
   });

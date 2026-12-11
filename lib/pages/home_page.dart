@@ -485,7 +485,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     // 源分区定版：可选项只有「多源合并」一个（本区一个真源都
     // 没有）时不弹。阅读区核心站常驻、真源恒 ≥1，此闸主要防站表
     // 异常全空时弹个只有默认项的空弹窗。
-    if (!shouldOpenZoneSourcePicker(entriesWithHiker.length)) {
+    if (!shouldOpenZoneSourcePicker(entries.length)) {
       await _fallBackReadingSiteIfHidden(zone);
       return;
     }
