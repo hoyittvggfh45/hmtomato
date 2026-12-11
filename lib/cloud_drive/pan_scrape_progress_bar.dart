@@ -8,9 +8,10 @@
 /// - 发现与刮削两阶段文案区分：发现中＝「正在翻页查找…」
 ///   （计数作「已找到 N · done/total」、进度条不定值，因
 ///   为总数还在涨）；刮削中＝「正在刮削」（done/total 定
-///   值）；处置中＝「正在移走广告…」；封控休息中＝「已暂
-///   停 N 分钟防封控」（计数作「已完成 done/total」，普
-///   通文字色、不是故障）；
+///   值）；处置中＝「正在移走广告…」；撞限流停下＝「请求
+///   太频繁，已停下」（计数作「已完成 done/total」，普通
+///   文字色、不是故障，右侧给「继续」按钮手动续跑，不自
+///   动续跑）；
 /// - 聚焦了具体网盘就显示那家，停在「全部网盘」显示汇总。
 library;
 
@@ -107,6 +108,21 @@ class _PanScrapeProgressBarState extends State<PanScrapeProgressBar> {
         widget.focusProviderId;
   }
 
+  /// 手动继续：聚焦了具体网盘只续那家，汇总视图续所有
+  /// 限流停下的网盘。只由用户点「继续」调。
+  void _resumeRateLimited() {
+    final snapshot = widget.queue.progress.value;
+    if (widget.focusProviderId.isNotEmpty) {
+      widget.queue.resumeRateLimited(widget.focusProviderId);
+      return;
+    }
+    for (final progress in snapshot.byProvider.values) {
+      if (progress.rateLimited) {
+        widget.queue.resumeRateLimited(progress.providerId);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final current = _current();
@@ -121,10 +137,10 @@ class _PanScrapeProgressBarState extends State<PanScrapeProgressBar> {
       label = '$_focusName 刮削完成';
       count = '${shown.scrapeDone}/${shown.scrapeTotal}';
       value = 1;
-    } else if (shown.resting) {
-      // 封控休息态（镜像批件①）：如实显暂停防封控、不用
-      // 报错色，右侧给已完成计数，条保持显示。
-      label = '$_focusName 已暂停 ${shown.restMinutes} 分钟防封控';
+    } else if (shown.rateLimited) {
+      // 限流停下态（2026-12-11 起）：如实显停下、不自动
+      // 续跑、不报错色，右侧给已完成计数与「继续」按钮。
+      label = '$_focusName 请求太频繁，已停下';
       count = '已完成 ${shown.scrapeDone}/${shown.scrapeTotal}';
       value = null;
     } else if (shown.scrapeDone < shown.scrapeTotal) {
@@ -172,6 +188,16 @@ class _PanScrapeProgressBarState extends State<PanScrapeProgressBar> {
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
               ),
+              if (shown.rateLimited)
+                TextButton(
+                  onPressed: _resumeRateLimited,
+                  style: TextButton.styleFrom(
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  child: const Text('继续', style: TextStyle(fontSize: 12)),
+                ),
             ],
           ),
           const SizedBox(height: 2),

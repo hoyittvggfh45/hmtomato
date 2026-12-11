@@ -39,6 +39,7 @@ class _FakeAdapter extends PanScrapeAdapter {
 PanScrapeAutoQueue _queue({
   required Completer<void> listerGate,
   required Completer<PanScrapedMeta?> scrapeGate,
+  Future<({List<CloudDriveFile> files, bool hasMore})> Function()? listerImpl,
 }) {
   final d = PanScrapeDefaults.settings;
   final settings = PanScrapeSettings(
@@ -83,6 +84,7 @@ PanScrapeAutoQueue _queue({
     ),
     lister: (_, _, page) async {
       await listerGate.future;
+      if (listerImpl != null) return listerImpl();
       return (
         files: const [
           CloudDriveFile(
@@ -214,10 +216,31 @@ void main() {
     expect(find.text('1/1'), findsOneWidget);
   });
 
-  testWidgets('休息态：显防封控文案＋已完成计数、普通文字色不报错色', (tester) async {
+  testWidgets('限流停下：显停下文案＋已完成计数、点「继续」手动续跑', (tester) async {
     final listerGate = Completer<void>();
     final scrapeGate = Completer<PanScrapedMeta?>();
-    final queue = _queue(listerGate: listerGate, scrapeGate: scrapeGate);
+    var listCalls = 0;
+    final queue = _queue(
+      listerGate: listerGate,
+      scrapeGate: scrapeGate,
+      listerImpl: () async {
+        listCalls++;
+        if (listCalls == 1) throw Exception('请求太频繁，请稍后再试');
+        return (
+          files: const [
+            CloudDriveFile(
+              id: 'v1',
+              name: 'IPX-001.mp4',
+              isFolder: false,
+              kind: CloudFileKind.video,
+              sizeBytes: 100,
+              modifiedMs: 1,
+            ),
+          ],
+          hasMore: false,
+        );
+      },
+    );
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -225,32 +248,37 @@ void main() {
         ),
       ),
     );
-    // 直接喂一帧休息快照（队列真计数口径：任一家休息即休息）。
-    queue.progress.value = const PanScrapeProgressSnapshot({
-      'pan115': PanScrapeProviderProgress(
-        providerId: 'pan115',
-        discovering: true,
-        discoveryCapped: false,
-        discovered: 7,
-        scrapeDone: 3,
-        scrapeTotal: 7,
-        disposing: 0,
-        resting: true,
-        restUntilMs: 3300000,
-        restMinutes: 5,
-      ),
+    // 真实队列撞限流：首列抛 429，停下报错、不自动重试。
+    queue.onLoggedInProviders({'pan115'});
+    listerGate.complete();
+    await tester.runAsync(() async {
+      for (var i = 0; i < 40; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
     });
     await tester.pump();
+    expect(listCalls, 1);
     expect(find.byKey(const ValueKey('pan-scrape-progress-bar')), findsOneWidget);
-    expect(find.text('115网盘 已暂停 5 分钟防封控'), findsOneWidget);
-    expect(find.text('已完成 3/7'), findsOneWidget);
+    expect(find.text('115网盘 请求太频繁，已停下'), findsOneWidget);
+    expect(find.text('已完成 0/0'), findsOneWidget);
+    expect(find.text('继续'), findsOneWidget);
     // 不是故障：文案颜色是普通副文字色，不是报错色。
     final context = tester.element(find.byKey(const ValueKey('pan-scrape-progress-bar')));
     final theme = Theme.of(context);
-    final label = tester.widget<Text>(find.text('115网盘 已暂停 5 分钟防封控'));
+    final label = tester.widget<Text>(find.text('115网盘 请求太频繁，已停下'));
     expect(label.style?.color, theme.colorScheme.onSurfaceVariant);
     expect(label.style?.color, isNot(theme.colorScheme.error));
-    listerGate.complete();
+    // 点「继续」：重列同一页、停下文案消失、进入刮削中。
+    await tester.tap(find.text('继续'));
+    await tester.runAsync(() async {
+      for (var i = 0; i < 40; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+    await tester.pump();
+    expect(listCalls, 2);
+    expect(find.text('115网盘 请求太频繁，已停下'), findsNothing);
+    expect(find.textContaining('115网盘 正在刮削'), findsOneWidget);
     scrapeGate.complete(null);
   });
 
