@@ -18,9 +18,11 @@ library;
 import 'pan_scrape_identify.dart';
 import 'pan_scrape_models.dart';
 
-/// 分类定稿（id → 中文名）。名单由用户令点名的 12 类定
-/// 稿：电影/电视剧/动漫/纪录片/综艺/有码/无码/FC2/
-/// 国产成人/欧美/素人/未识别。
+/// 分类定稿（id → 中文名）。名单由用户令点名的 12 类定稿，
+/// 2026-12-10 女优名识别追加第 13 类「女优作品」——文件夹
+/// 名就是人名的条目认出来后归这里，不再丢未识别。定稿：
+/// 电影/电视剧/动漫/纪录片/综艺/有码/无码/FC2/国产成人/
+/// 欧美/素人/女优作品/未识别。
 class PanScrapeCategory {
   const PanScrapeCategory(this.id, this.label);
   final String id;
@@ -39,6 +41,7 @@ const panScrapeCategories = [
   PanScrapeCategory('domestic_adult', '国产成人'),
   PanScrapeCategory('western', '欧美'),
   PanScrapeCategory('amateur', '素人'),
+  PanScrapeCategory('actress', '女优作品'),
   PanScrapeCategory('unidentified', '未识别'),
 ];
 
@@ -64,7 +67,7 @@ final _varietyWords = RegExp(r'综艺|真人秀|脱口秀|variety', caseSensitiv
 /// - fc2 型 → FC2；uncensored 型 → 无码；domestic 型 →
 ///   国产成人；coded 型 → 有码（但主要来源是 theporndb
 ///   时归欧美）；cid 型 → 素人（连写 cid 多为 FANZA 素
-///   人/同人作品）；
+///   人/同人作品）；actress 型 → 女优作品；
 /// - film 型：动漫/纪录片/综艺关键词命中优先，其次
 ///   TMDB tv → 电视剧、movie → 电影；TMDB 没刮到时按季
 ///   集特征（有季集号 → 电视剧）兜底，再不行未识别；
@@ -80,6 +83,8 @@ String panClassify(PanScrapeIdentity identity, PanScrapedMeta? meta) {
       return 'domestic_adult';
     case PanScrapeKind.cid:
       return 'amateur';
+    case PanScrapeKind.actress:
+      return 'actress';
     case PanScrapeKind.coded:
       if (meta.fieldSources.values.contains('theporndb') ||
           meta.sourceSite == 'theporndb') {

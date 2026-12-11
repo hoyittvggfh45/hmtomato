@@ -359,7 +359,13 @@ PanMediaWallData buildPanMediaWall({
       categoryId: categoryId,
       title: meta != null && meta.title.isNotEmpty
           ? meta.title
-          : panWallFallbackTitle(record.identityKey),
+          : (record.fileName.isNotEmpty
+                // 负记录的卡面标题取原始文件名——钥匙是折叠形
+                // （actress:とに大木），直接当标题会把文件夹
+                // 原名「トニー大木」写成折叠形（2026-12-11
+                // 女优文件夹批）；老记录没文件名才落钥匙。
+                ? record.fileName
+                : panWallFallbackTitle(record.identityKey)),
       cover: meta?.displayCover(preferVertical: preferVerticalPoster) ?? '',
       backdrop: meta == null
           ? ''

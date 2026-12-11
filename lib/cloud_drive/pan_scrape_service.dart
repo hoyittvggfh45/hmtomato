@@ -22,6 +22,7 @@ import 'pan_scrape_adapter.dart';
 import 'pan_scrape_adapters_impl.dart';
 import 'pan_scrape_archive.dart';
 import 'pan_scrape_cache.dart';
+import 'pan_scrape_actress.dart';
 import 'pan_scrape_identify.dart';
 import 'pan_scrape_models.dart';
 import 'pan_scrape_settings.dart';
@@ -70,13 +71,20 @@ class PanScrapeService {
     Map<String, PanScrapeAdapter>? adapters,
     PanScrapeCache? cache,
     PanAvatarFiller? avatarFiller,
+    PanActressNameMatcher? actressMatcher,
     Future<void> Function(Duration)? sleeper,
     int Function()? nowMs,
+    // 等站锁放行的上限：站锁是 Completer 链，holder 悬住
+    // （底层取数永不返回）时后来者会永远等下去、整站堵死。
+    // 合法最长持有约 80 秒（3 次 × 25 秒取数超时），取 180 秒
+    // 余量：到时强行越过 holder 继续。
+    this.lockWaitTimeout = const Duration(seconds: 180),
   }) : deps = deps ?? PanScrapeDeps(),
        adapters = adapters ?? panBuildAdapters(),
        cache =
            cache ?? PanScrapePrefsCache(maxEntries: settings.maxCacheEntries),
        _avatarFiller = avatarFiller,
+       _actressMatcher = actressMatcher,
        _sleeper = sleeper ?? ((d) => Future<void>.delayed(d)),
        _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
@@ -84,7 +92,11 @@ class PanScrapeService {
   final PanScrapeDeps deps;
   final Map<String, PanScrapeAdapter> adapters;
   final PanScrapeCache cache;
+
+  /// 等站锁放行的上限（见构造器注释）。
+  final Duration lockWaitTimeout;
   final PanAvatarFiller? _avatarFiller;
+  final PanActressNameMatcher? _actressMatcher;
   final Future<void> Function(Duration) _sleeper;
   final int Function() _nowMs;
 
@@ -94,6 +106,46 @@ class PanScrapeService {
   bool get _adultAllowed => settings.adultChainEnabled;
 
   bool _isAdultKind(PanScrapeKind kind) => kind != PanScrapeKind.film;
+
+  /// 女优名匹配器（测试注入假件；缺省生产装配，JavDB 请求
+  /// 走本服务的站限速——与站点链共用同一把站锁与上次命中表）。
+  PanActressNameMatcher get _matcher =>
+      _actressMatcher ??
+      (_productionMatcher ??=
+          PanActressNameMatcher.production(throttleSite: _throttleSite));
+
+  PanActressNameMatcher? _productionMatcher;
+
+  /// 等上一把站锁放行：正常几秒内放行；holder 悬住时不等死，
+  /// 到时强行越过（见 [lockWaitTimeout]）。
+  Future<void> _waitForLock(Future<void> previous) async {
+    try {
+      await previous.timeout(lockWaitTimeout);
+    } on TimeoutException {
+      // holder 悬住了：越过它继续跑，免得整站永久堵死。
+    }
+  }
+
+  /// 单站限速（只占等待段）：与 [_fetchWithRateLimit] 共用
+  /// 同一把站锁与上次命中表，JavDB 女优名匹配的 search／
+  /// 详情各占一次（JavDB 2 秒档）。
+  Future<void> _throttleSite(String siteId) async {
+    final previous = _siteLocks[siteId] ?? Future<void>.value();
+    final completer = Completer<void>();
+    _siteLocks[siteId] = completer.future;
+    await _waitForLock(previous);
+    try {
+      final rate = settings.rateFor(siteId);
+      final last = _lastHitMs[siteId];
+      if (last != null && rate.minInterval > Duration.zero) {
+        final wait = rate.minInterval.inMilliseconds - (_nowMs() - last);
+        if (wait > 0) await _sleeper(Duration(milliseconds: wait));
+      }
+      _lastHitMs[siteId] = _nowMs();
+    } finally {
+      completer.complete();
+    }
+  }
 
   /// 刮一个条目。[itemKey] 是网盘条目唯一键（providerId|
   /// 条目 id），缓存按它与识别钥匙双索引。
@@ -135,14 +187,87 @@ class PanScrapeService {
         // 负记录只是「上次没刮到」：仍按负缓存时长到期
         // 重试，新片入库/站点恢复后能补上。
         final age = _nowMs() - cached.atMs;
-        if (age < settings.negativeCacheTtl.inMilliseconds) {
+        // 女优名文件夹（2026-12-11 报障：大橋未久等夹名在
+        // 「未识别」里出不来）：film 钥匙的负记录回答的是
+        // 「按片名查不到」，不能否决「是不是人名」——女优
+        // 名匹配（演员库→JavDB）没跑过时不认这条负记录，
+        // 放行到下面的女优分支重跑匹配；actress 钥匙的负
+        // 记录才是「人名也查过、影视链也查过」的终局结论，
+        // 照旧认住。film 钥匙的负记录主要来自女优分型落地
+        // 前（2026-12-10 前）的刮削，那时裸人名全走 film。
+        final filmNegativeVeto =
+            identity.kind == PanScrapeKind.actress &&
+            cached.identityKey.startsWith('film:');
+        if (age < settings.negativeCacheTtl.inMilliseconds &&
+            !filmNegativeVeto) {
           return _outcome(identity, null, fromCache: true, visited: const []);
         }
       }
     }
 
-    final chain = settings.chainFor(identity.chainKey);
-    final bySite = <String, PanScrapedMeta>{};
+    // 裸女优名（2026-12-10 报障修）：先跑女优名匹配（本地
+    // 演员库→JavDB），命中直接落缓存归「女优作品」；没命中
+    // 转 film 链按片名查——两边都落空才记负缓存、带原因。
+    var effective = identity;
+    var actressMissed = false;
+    if (identity.kind == PanScrapeKind.actress) {
+      final name = identity.actressName ?? identity.rawName;
+      if (!force) {
+        // actress 钥匙的负记录（2026-12-11 起落空记 actress
+        // 钥匙，见下面 cache.put）：人名匹配与影视链都跑过、
+        // 都落空，6h 内直接认负，不重复打演员库/JavDB。
+        // film 钥匙的负记录不认——它只说明按片名查不到（见
+        // 上面顶层注释），认它会把女优分型落地前已刮成 film
+        // 负的夹名永远钉在未识别里。identityKey 须与钥匙本
+        // 身一致（缓存索引残留会把别的钥匙的记录指过来）。
+        final actressNeg = await cache.byIdentity(identity.stableKey);
+        if (actressNeg != null &&
+            actressNeg.isNegative &&
+            actressNeg.identityKey == identity.stableKey &&
+            _nowMs() - actressNeg.atMs <
+                settings.negativeCacheTtl.inMilliseconds) {
+          return _outcome(identity, null, fromCache: true, visited: const []);
+        }
+      }
+      final matched = await _matchActress(name);
+      if (matched != null) {
+        final meta = PanScrapedMeta(
+          title: matched.canonicalName,
+          cover: matched.cover,
+          poster: matched.displayCover,
+          actresses: [matched.canonicalName],
+          actressAvatars: matched.avatar.isNotEmpty
+              ? {matched.canonicalName: matched.avatar}
+              : const {},
+          sourceSite: matched.sourceSite,
+          fieldSources: {
+            'title': matched.sourceSite,
+            'cover': matched.sourceSite,
+            'actresses': matched.sourceSite,
+          },
+        );
+        await cache.put(
+          itemKey,
+          identity.stableKey,
+          meta,
+          fileName: identity.rawName,
+        );
+        return _outcome(
+          identity,
+          meta,
+          fromCache: false,
+          visited: ['actress:${matched.sourceSite}'],
+        );
+      }
+      actressMissed = true;
+      effective = PanScrapeIdentity(
+        kind: PanScrapeKind.film,
+        rawName: identity.rawName,
+        parsed: identity.parsed,
+      );
+    }
+
+    final chain = settings.chainFor(effective.chainKey);    final bySite = <String, PanScrapedMeta>{};
     final visited = <String>[];
     var chainErrored = false;
     PanScrapedMeta? merged;
@@ -150,7 +275,7 @@ class PanScrapeService {
       final adapter = adapters[siteId];
       if (adapter == null) continue;
       visited.add(siteId);
-      final fetched = await _fetchWithRateLimit(adapter, identity);
+      final fetched = await _fetchWithRateLimit(adapter, effective);
       if (fetched.errored) chainErrored = true;
       final meta = fetched.meta;
       if (meta != null && !meta.isEmpty) {
@@ -205,19 +330,78 @@ class PanScrapeService {
     }
 
     // 正负结果都带上原始文件名：海报墙点卡直达靠它种条目。
+    // 负记录带原因：认不出的不再只丢进未识别（2026-12-10）。
+    final reason = merged == null
+        ? _unidentifiedReason(
+            identity: effective,
+            visited: visited,
+            chainErrored: chainErrored,
+            actressMissed: actressMissed,
+            actressName: identity.actressName ?? identity.rawName,
+          )
+        : '';
+    // 落空记 actress 钥匙（2026-12-11）：女优名匹配与影视链
+    // 都落空的终局结论，记在女优名自己的钥匙下——下次同名
+    // 条目（换个夹/换个盘）直接认负，不重复打匹配；若记 film
+    // 钥匙，女优分支认不到自己的负记录、还会把这条 film 负
+    // 当成「按片名查不到」放行重跑，负缓存对女优名失效。
+    // 只改落空（merged == null）时；影视链刮到的正记录仍
+    // 按 film 钥匙记，墙按钥匙重建的分型才不会串。
     await cache.put(
       itemKey,
-      identity.stableKey,
+      actressMissed && merged == null
+          ? identity.stableKey
+          : effective.stableKey,
       merged,
       fileName: identity.rawName,
+      reason: reason,
     );
     return _outcome(
-      identity,
+      effective,
       merged,
       fromCache: false,
       visited: visited,
       chainErrored: chainErrored,
     );
+  }
+
+  /// 女优名匹配（本地库→JavDB）：抛错一律按没匹配上处理，
+  /// 调用方继续走影视链，不让匹配失败炸掉整次刮削。
+  Future<PanActressMatch?> _matchActress(String name) async {
+    try {
+      return await _matcher.match(name);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 没刮到的原因（写进负缓存记录，墙上未识别卡面直接给
+  /// 原因）：先分「请求失败还是查不到」，再分「人名还是
+  /// 片名」——查不到与请求失败、演员库与影视库各讲清楚。
+  String _unidentifiedReason({
+    required PanScrapeIdentity identity,
+    required List<String> visited,
+    required bool chainErrored,
+    required bool actressMissed,
+    String actressName = '',
+  }) {
+    if (chainErrored) {
+      return '站点请求失败（网络或限流），不是查不到——后台会自动重试';
+    }
+    if (actressMissed) {
+      if (visited.isNotEmpty) {
+        return '「$actressName」在演员库查不到，JavDB 也没搜到同名女优；按片名查影视库也没结果';
+      }
+      return '「$actressName」在演员库查不到，JavDB 也没搜到同名女优；影视链没配站，没法按片名查';
+    }
+    if (visited.isNotEmpty) {
+      final parsed = identity.parsed;
+      final title = parsed != null && parsed.seriesTitle.isNotEmpty
+          ? parsed.seriesTitle
+          : identity.rawName;
+      return '片名在影视库查不到：$title';
+    }
+    return '没有可用的刮削链（对应站点全关或未配）';
   }
 
   bool _isComplete(PanScrapedMeta meta) =>
@@ -252,7 +436,7 @@ class PanScrapeService {
     final previous = _siteLocks[siteId] ?? Future<void>.value();
     final completer = Completer<void>();
     _siteLocks[siteId] = completer.future;
-    await previous;
+    await _waitForLock(previous);
     try {
       final rate = settings.rateFor(siteId);
       final last = _lastHitMs[siteId];

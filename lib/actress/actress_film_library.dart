@@ -1713,23 +1713,7 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       final key = normalizeActressJsonName(name);
       if (key.isEmpty) return const [];
       if (isStrict) {
-        final db = _readDb;
-        if (db == null) return const [];
-        // 2026-11-22 加载优化：原来从 video_actress（47 万行）取
-        // DISTINCT cate_id，每次 0.25~0.28 秒；actresses 表只有
-        // 2.9 万行、cate_id 同值（实测 video_actress 里没有
-        // actresses 之外的 cate_id，0 个孤儿键），改查它只要
-        // 0.003~0.02 秒。缓存仍只建一次。
-        _filmActressNames ??= [
-          for (final row in await db.rawQuery(
-            'SELECT DISTINCT cate_id FROM actresses',
-          ))
-            row['cate_id'].toString(),
-        ];
-        final matched = [
-          for (final n in _filmActressNames!)
-            if (normalizeActressJsonName(n) == key) n,
-        ];
+        final matched = await _actressNamesMatching(key);
         if (matched.isEmpty) return const [];
         final out = <ActressJsonEntry>[];
         for (final n in matched) {
@@ -1741,6 +1725,57 @@ class FilmLibraryService implements FilmDbFallbackProvider {
       return const [];
     } catch (_) {
       return const [];
+    }
+  }
+
+  /// 归一化名字命中 actresses.cate_id 的全部写法（[entriesForActress]
+  /// 与 [avatarForActress] 共用：两边须是同一批人，口径不许分叉）。
+  /// 归一口径就是 [normalizeActressJsonName]（去空白＋小写）：全半
+  /// 角/假名形态的互通靠调用方传的候选名（刮削匹配器先展开折叠形与
+  /// 罗马音形再逐个问），这里只按库里原样比对、不现编别名。
+  Future<List<String>> _actressNamesMatching(String key) async {
+    final db = _readDb;
+    if (db == null) return const [];
+    // 2026-11-22 加载优化：原来从 video_actress（47 万行）取
+    // DISTINCT cate_id，每次 0.25~0.28 秒；actresses 表只有
+    // 2.9 万行、cate_id 同值（实测 video_actress 里没有
+    // actresses 之外的 cate_id，0 个孤儿键），改查它只要
+    // 0.003~0.02 秒。缓存仍只建一次。
+    _filmActressNames ??= [
+      for (final row in await db.rawQuery(
+        'SELECT DISTINCT cate_id FROM actresses',
+      ))
+        row['cate_id'].toString(),
+    ];
+    return [
+      for (final n in _filmActressNames!)
+        if (normalizeActressJsonName(n) == key) n,
+    ];
+  }
+
+  /// 女优头像（actresses.avatar）：与 [entriesForActress] 同一
+  /// 归一比对口径——刮削女优名匹配的封面来源（2026-12-11 女优
+  /// 文件夹进未识别批：作品行经 toJsonEntry 固定回
+  /// vodActressPic ''，头像只能从这张表取）。查不到/没头像/
+  /// 库没开/头像不是可加载地址回 ''，不编造。
+  Future<String> avatarForActress(String name) async {
+    try {
+      if (!await _ensureFilmOpen()) return '';
+      final key = normalizeActressJsonName(name);
+      if (key.isEmpty || !isStrict) return '';
+      final matched = await _actressNamesMatching(key);
+      if (matched.isEmpty) return '';
+      final db = _readDb;
+      if (db == null) return '';
+      final rows = await db.rawQuery(
+        'SELECT avatar FROM actresses WHERE cate_id = ? LIMIT 1',
+        [matched.first],
+      );
+      if (rows.isEmpty) return '';
+      final avatar = rows.first['avatar']?.toString().trim() ?? '';
+      return isLoadableAvatarUrl(avatar) ? avatar : '';
+    } catch (_) {
+      return '';
     }
   }
 
