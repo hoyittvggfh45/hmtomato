@@ -42,7 +42,7 @@ BottomNavTabDef bottomNavTabDef(
     'hiker' => const BottomNavTabDef(
       id: 'hiker',
       icon: LucideIcons.layout_grid,
-      label: '海阔',
+      label: '小程序',
     ),
     'actress' => BottomNavTabDef(
       id: 'actress',

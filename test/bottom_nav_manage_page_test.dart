@@ -35,7 +35,7 @@ void main() {
     expect(find.text('未解锁 · 到元婴期开放'), findsNothing);
     // 直播只在已隐藏区出现一次，其余页签在当前显示区。
     expect(find.text('直播'), findsOneWidget);
-    expect(find.text('海阔'), findsOneWidget);
+    expect(find.text('小程序'), findsOneWidget);
     expect(find.text('演员库'), findsOneWidget);
     expect(find.text('恢复'), findsOneWidget);
     expect(find.text('隐藏'), findsNWidgets(6));

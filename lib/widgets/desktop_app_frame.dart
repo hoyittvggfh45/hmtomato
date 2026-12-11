@@ -87,7 +87,7 @@ class DesktopAppFrame extends StatelessWidget {
                     ),
                     NavigationRailDestination(
                       icon: Icon(LucideIcons.layout_grid),
-                      label: Text('海阔'),
+                      label: Text('小程序'),
                     ),
                     NavigationRailDestination(
                       icon: Icon(LucideIcons.users),

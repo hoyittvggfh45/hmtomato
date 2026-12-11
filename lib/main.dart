@@ -550,7 +550,7 @@ class _FqAppState extends State<FqApp> {
       // 一键检测报告从根导航出：用户中途关掉站点库弹窗也弹得到
       // （2026-12-08 用户令）。
       SiteDetectReportPresenter.instance.bind(_navigatorKey);
-      // 海阔口令剪贴板全局监听（二期）：回前台＋冷启首帧各查
+      // 小程序口令剪贴板全局监听（二期）：回前台＋冷启首帧各查
       // 一次，任意页面都能弹导入确认（三护栏在检测函数里）。
       HaikuoClipboardMonitor.instance.install(
         contextProvider: () => _navigatorKey.currentContext,
@@ -889,7 +889,7 @@ class _RootShellState extends State<RootShell>
   /// 首页头部是普通 sliver（不是折叠 AppBar），把 offset 归零即等价，吸顶的
   /// 分类栏会自己重新吸住。
   void _selectTab(int index) {
-    // 切到海阔页签时推一把刷新：规则可能刚在别处入库。
+    // 切到小程序页签时推一把刷新：规则可能刚在别处入库。
     if (_pageTabIds[index] == 'hiker') {
       hikerTabRefreshRequests.value++;
     }

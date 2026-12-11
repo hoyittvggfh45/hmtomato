@@ -48,11 +48,24 @@ class SiteImportFlowResult {
   bool get hasImported => importedSiteIds.isNotEmpty;
 }
 
+/// 只走导入海阔规则一路：直接弹「导入海阔规则」子选框（选文件 /
+/// 粘贴口令 / 填链接），不经过「导入站点」分流框。只在「小程序」
+/// 页签的「＋」调用点用——用户令：小程序页签的导入口不要带
+/// 影视区站点列表那套（导入本地文件、绑定文件夹批量导入、
+/// 添加远程配置只留在影视区那边）。
+Future<SiteImportFlowResult> runHikerOnlyImportFlow(
+  BuildContext context, {
+  HaikuoStore? storeOverride,
+}) {
+  return _importHikerFlow(context, storeOverride: storeOverride);
+}
+
 /// 跑完整条分流：分流框 → 本地多选或远程配置（含各自的进度 /
 /// 汇总 / 成功提示框）。用户取消或没导成任何站时返回空结果。
-/// [includeHikerRoute] 只在「海阔」页签调用点传 true：分流框多出
+/// [includeHikerRoute] 只在影视区站点列表调用点传 true：分流框多出
 /// 「导入海阔规则」一路（文件/口令/链接），导完的海阔规则 id 带
-/// `hiker:` 前缀回给调用方在海阔页签里刷新；其余区不传、行为不变。
+/// `hiker:` 前缀回给调用方在小程序页签里刷新；其余区不传、行为不变。
+/// 「小程序」页签的「＋」不走这里，走 [runHikerOnlyImportFlow]。
 Future<SiteImportFlowResult> runSiteImportFlow(
   BuildContext context, {
   bool includeHikerRoute = false,
@@ -98,7 +111,7 @@ Future<SiteImportFlowResult> runSiteImportFlow(
               leading: Icon(Icons.waves_outlined, color: XpPalette.iconAccent),
               title: const Text('导入海阔规则', style: TextStyle(fontSize: 15)),
               subtitle: const Text(
-                '海阔小程序规则：选文件、粘贴口令或填链接，导入后进「海阔」页签',
+                '海阔小程序规则：选文件、粘贴口令或填链接，导入后进「小程序」页签',
                 style: TextStyle(fontSize: 12),
               ),
               onTap: () => Navigator.pop(dialogContext, 'hiker'),
@@ -352,7 +365,7 @@ Future<SiteImportFlowResult> _importHikerFlow(
     await _showImportMessageDialog(
       context,
       '导入完成',
-      '已导入 $importedCount 个海阔站，在站点列表「扩展区」里'
+      '已导入 $importedCount 个小程序规则，在「小程序」页签里'
           '${replacedNames.isEmpty || batchSummaries.isNotEmpty ? '' : '\n已替换同名规则 ${replacedNames.join('、')}'}'
           '${batchSummaries.isEmpty ? '' : '\n${batchSummaries.join('\n')}'}'
           '${failures.isEmpty ? '' : '\n另有 ${failures.length} 条没导成：${failures.first}'}',
