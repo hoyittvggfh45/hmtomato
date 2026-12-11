@@ -287,7 +287,22 @@ final _adNamePatterns = <Pattern>[
   // 引导性推广词组（成词组才算，单个词不算）。
   RegExp(r'(最新地址|永久地址|防走失|请记住|点击进入|更多精彩|官方网址|备用地址|收藏地址)'),
   RegExp(r'(推广|广告|赞助商)', caseSensitive: false),
+  // 明确的广告/博彩关键词（2026-12-11 用户令：只收明确词，
+  // 不扩到正常影片标题；「棋」单字不收，「棋牌」才收）。
+  RegExp(r'(棋牌|博彩|赌场|百家乐|六合彩|真人视讯|体育投注)'),
 ];
+
+/// 明确的广告/博彩关键词表（与 [_adNamePatterns] 里那条同表，
+/// 刮削墙凭它把这类条目归广告组、不进影视分组）。
+const panAdKeywords = ['棋牌', '博彩', '赌场', '百家乐', '六合彩', '真人视讯', '体育投注'];
+
+/// 文件名是否含明确的广告/博彩关键词。
+bool panNameHasAdKeyword(String name) {
+  for (final word in panAdKeywords) {
+    if (name.contains(word)) return true;
+  }
+  return false;
+}
 
 /// 疑似广告视频的判定结果。
 class AdVideoVerdict {

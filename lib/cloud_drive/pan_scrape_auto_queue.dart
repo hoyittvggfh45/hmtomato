@@ -55,9 +55,10 @@ String panAutoFingerprint(String providerId, CloudDriveFile file) =>
 
 /// 限流判定（2026-11-30 镜像批件①，火蚁定版口径）：错误
 /// 文案含「太频繁」/「429」/「rate limit」/「too many
-/// requests」（大小写不敏感）即认限流。队列（整段休息后
-/// 重试同一页）与页面（文件夹视图友好文案）共用这一份，
-/// 不许各写一份漂移。
+/// requests」（大小写不敏感）即认限流。2026-12-11 起队列
+/// 撞限流直接停下报错、不再定时等待后重试（见 _discover），
+/// 判定只用于认出限流以停下；页面（文件夹视图友好文案）
+/// 共用这一份，不许各写一份漂移。
 bool isScrapeRateLimitError(Object error) {
   final text = error.toString().toLowerCase();
   return text.contains('太频繁') ||
@@ -67,7 +68,7 @@ bool isScrapeRateLimitError(Object error) {
 }
 
 /// 发现轮内部信号：列表请求撞限流——不走普通重试额度，
-/// 由 _discover 接住后整段休息、休完重试同一页。
+/// 由 _discover 接住后停下报错、等用户手动继续。
 class _ScrapeRateLimited implements Exception {
   const _ScrapeRateLimited();
 }
@@ -432,90 +433,6 @@ class PanAutoQueueMemoryStore implements PanAutoQueueStore {
   }
 }
 
-/// 刮削封控节奏的休息账本（2026-11-30 镜像批件①）：只存
-/// 每家网盘的休息截止时刻——进程被杀后新队列起轮先查它，
-/// 没休完先休余量再发第一次列表调用，不许刚撞完限流重
-/// 启又立刻去撞。
-abstract class PanScrapePacingStore {
-  Future<int?> restUntil(String providerId);
-  Future<void> saveRestUntil(String providerId, int restUntilMs);
-  Future<void> clear(String providerId);
-}
-
-/// SharedPreferences 实现：单键 JSON {网盘id: 休息截止毫秒}。
-class PanScrapePacingPrefsStore implements PanScrapePacingStore {
-  PanScrapePacingPrefsStore({
-    Future<SharedPreferences> Function()? prefsProvider,
-  }) : _prefsProvider = prefsProvider ?? SharedPreferences.getInstance;
-
-  static const String storageKey = 'fanren_pan_scrape_pacing_v1';
-
-  final Future<SharedPreferences> Function() _prefsProvider;
-
-  Future<Map<String, int>> _loadAll() async {
-    try {
-      final prefs = await _prefsProvider();
-      final raw = prefs.getString(storageKey);
-      if (raw == null || raw.isEmpty) return {};
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) return {};
-      return {
-        for (final entry in decoded.entries)
-          entry.key: (entry.value as num?)?.toInt() ?? 0,
-      };
-    } catch (_) {
-      return {};
-    }
-  }
-
-  Future<void> _saveAll(Map<String, int> rests) async {
-    try {
-      final prefs = await _prefsProvider();
-      await prefs.setString(storageKey, jsonEncode(rests));
-    } catch (_) {
-      // 落盘失败不挡队列（内存休息态继续跑）。
-    }
-  }
-
-  @override
-  Future<int?> restUntil(String providerId) async {
-    final rests = await _loadAll();
-    final until = rests[providerId];
-    return (until == null || until <= 0) ? null : until;
-  }
-
-  @override
-  Future<void> saveRestUntil(String providerId, int restUntilMs) async {
-    final rests = await _loadAll();
-    rests[providerId] = restUntilMs;
-    await _saveAll(rests);
-  }
-
-  @override
-  Future<void> clear(String providerId) async {
-    final rests = await _loadAll();
-    if (rests.remove(providerId) != null) await _saveAll(rests);
-  }
-}
-
-/// 内存实现（测试用）。
-class PanScrapePacingMemoryStore implements PanScrapePacingStore {
-  final rests = <String, int>{};
-
-  @override
-  Future<int?> restUntil(String providerId) async => rests[providerId];
-
-  @override
-  Future<void> saveRestUntil(String providerId, int restUntilMs) async {
-    rests[providerId] = restUntilMs;
-  }
-
-  @override
-  Future<void> clear(String providerId) async {
-    rests.remove(providerId);
-  }
-}
-
 /// 一家网盘的进度真计数（进度条数据源，见
 /// pan_scrape_progress_bar.dart）：发现与刮削分开记账。
 class PanScrapeProviderProgress {
@@ -527,9 +444,7 @@ class PanScrapeProviderProgress {
     required this.scrapeDone,
     required this.scrapeTotal,
     required this.disposing,
-    this.resting = false,
-    this.restUntilMs = 0,
-    this.restMinutes = 0,
+    this.rateLimited = false,
   });
 
   final String providerId;
@@ -552,18 +467,16 @@ class PanScrapeProviderProgress {
   /// 待处置＋处置中的广告数。
   final int disposing;
 
-  /// 是否在封控休息中（刮完一页停 5 分钟 / 撞限流整段
-  /// 休息）：进度条如实显休息态，不显故障。
-  final bool resting;
-
-  /// 休息截止时刻（毫秒时间戳）；不在休息为 0。
-  final int restUntilMs;
-
-  /// 本段休息的分钟数（进度条文案取它）。
-  final int restMinutes;
+  /// 是否撞限流停下（2026-12-11 起：撞限流直接停下报
+  /// 错、不再定时等待后自动续跑，等用户点「继续」手动
+  /// 续跑）：进度条如实显停下态，不显故障。
+  final bool rateLimited;
 
   bool get active =>
-      discovering || scrapeDone < scrapeTotal || disposing > 0 || resting;
+      discovering ||
+      scrapeDone < scrapeTotal ||
+      disposing > 0 ||
+      rateLimited;
 }
 
 /// 全队列进度快照（按网盘分＋汇总）。
@@ -583,9 +496,7 @@ class PanScrapeProgressSnapshot {
     var done = 0;
     var total = 0;
     var disposing = 0;
-    var resting = false;
-    var restUntilMs = 0;
-    var restMinutes = 0;
+    var rateLimited = false;
     for (final progress in byProvider.values) {
       discovering = discovering || progress.discovering;
       capped = capped || progress.discoveryCapped;
@@ -593,12 +504,8 @@ class PanScrapeProgressSnapshot {
       done += progress.scrapeDone;
       total += progress.scrapeTotal;
       disposing += progress.disposing;
-      // 任一家休息即汇总休息，截止时刻取最大（最晚醒的那家）。
-      if (progress.resting && progress.restUntilMs >= restUntilMs) {
-        resting = true;
-        restUntilMs = progress.restUntilMs;
-        restMinutes = progress.restMinutes;
-      }
+      // 任一家限流停下即汇总限流停下。
+      rateLimited = rateLimited || progress.rateLimited;
     }
     return PanScrapeProviderProgress(
       providerId: '',
@@ -608,9 +515,7 @@ class PanScrapeProgressSnapshot {
       scrapeDone: done,
       scrapeTotal: total,
       disposing: disposing,
-      resting: resting,
-      restUntilMs: restUntilMs,
-      restMinutes: restMinutes,
+      rateLimited: rateLimited,
     );
   }
 
@@ -648,18 +553,15 @@ class PanScrapeAutoQueue {
     ],
     this.pageDelay = const Duration(milliseconds: 300),
     this.pageRetryDelay = const Duration(seconds: 2),
-    this.pageRestDuration = const Duration(minutes: 5),
     this.maxPagesPerFolder = 200,
     this.maxFoldersPerRound = 300,
     this.maxDiscoveredPerRound = 5000,
-    PanScrapePacingStore? pacingStore,
     PanOrganizeMover? organizeMover,
     PanOrganizeStore? organizeStore,
     PanAdRestorer? organizeRestorer,
     this.organizeDelay = const Duration(seconds: 2),
     bool organizeEnabled = true,
   }) : _service = service,
-       _pacingStore = pacingStore,
        _sleeper = sleeper ?? ((d) => Future<void>.delayed(d)),
        _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch),
        _organizeMover = organizeMover,
@@ -720,15 +622,6 @@ class PanScrapeAutoQueue {
   /// 单页请求失败后的重试等待（只重试一次）。
   final Duration pageRetryDelay;
 
-  /// 封控节奏（2026-11-30 镜像批件①，火蚁定版）：刮完一
-  /// 页（页单位办完）停这么久再刮下一页；撞限流同样整
-  /// 段休息这么久。生产默认 5 分钟，集中这一处。
-  final Duration pageRestDuration;
-
-  /// 休息截止时刻落盘账本（生产装配注入 Prefs 实现；测
-  /// 试注入内存实现；不注入则休息只在内存里跑）。
-  final PanScrapePacingStore? _pacingStore;
-
   /// 保险上限：单夹最大页数（200 页×页长 20–100 远超真实
   /// 单夹规模；撞顶停本夹本轮、记 capped、下轮续翻）。
   final int maxPagesPerFolder;
@@ -780,9 +673,29 @@ class PanScrapeAutoQueue {
   final _latestOffer =
       <String, ({CloudDriveFile file, String folderId, String folderName, String folderPath})>{};
 
-  /// 封控休息态（网盘id → 休息截止毫秒／本段休息分钟数）。
-  final _restingUntil = <String, int>{};
-  final _restMinutes = <String, int>{};
+  /// 撞限流停下的网盘 id 集合（2026-12-11 起）：停下后
+  /// 只等用户手动继续，30 秒定时器与 resumeUnfinished
+  /// 不自动续跑；登出清队时一并清掉。
+  final _rateLimited = <String>{};
+
+  /// 撞限流停下的网盘 id（只读快照，进度条/页面据此显
+  /// 停下态与「继续」入口）。
+  Set<String> get rateLimitedProviders => Set.unmodifiable(_rateLimited);
+
+  /// 手动继续：清掉某家网盘的限流停下标志、起新一轮从
+  /// 根重列（已办件靠指纹跳过，不重复刮）。只由用户点
+  /// 「继续」调，不许定时器/后台路径调。
+  void resumeRateLimited(String providerId) {
+    if (!_rateLimited.remove(providerId)) return;
+    _emitProgress();
+    unawaited(startRound(providerId));
+  }
+
+  /// 记一笔限流停下：标志落集合、进度如实显停下态。
+  void _markRateLimited(String providerId) {
+    _rateLimited.add(providerId);
+    _emitProgress();
+  }
 
   /// 页单位等待者：发现轮等本页刮削任务首轮跑完／本页带
   /// 出的处置办完，才许进休息或发下一页请求。等待在任务
@@ -888,6 +801,9 @@ class PanScrapeAutoQueue {
     if (!_service.settings.autoScrape) return;
     for (final providerId in _loggedIn) {
       if (_discovering.contains(providerId)) continue;
+      // 限流停下的不自动续跑：只等用户点「继续」（见
+      // resumeRateLimited），30 秒定时器同路到此也不续。
+      if (_rateLimited.contains(providerId)) continue;
       if (!_hasUnfinishedWork(providerId)) continue;
       unawaited(startRound(providerId));
     }
@@ -911,12 +827,9 @@ class PanScrapeAutoQueue {
     _scrapeDoneCount.remove(providerId);
     _discoveredCount.remove(providerId);
     _discoveryCapped.remove(providerId);
-    // 休息态一并清：内存态＋落盘记录都不留（登出后这家的
-    // 休息不再算数，下次登录重新起轮）。
-    _restingUntil.remove(providerId);
-    _restMinutes.remove(providerId);
-    final pacing = _pacingStore;
-    if (pacing != null) unawaited(pacing.clear(providerId));
+    // 限流停下标志一并清：登出后这家的停下不再算数，
+    // 下次登录重新起轮。
+    _rateLimited.remove(providerId);
     // 页单位等待者全兑现：被清掉的任务不会再跑完，发现
     // 轮靠代号自停，不能悬在等待上。
     for (final waiters in [_jobWaiters, _disposalWaiters]) {
@@ -933,7 +846,8 @@ class PanScrapeAutoQueue {
   }
 
   // -------------------------------------------------------------------------
-  // 封控节奏（页单位等待＋整段休息）
+  // 页单位等待（发现轮等本页刮削任务首轮跑完／本页带
+  // 出的处置办完，才许发下一页请求）
   // -------------------------------------------------------------------------
 
   void _completeJobWaiters(String itemKey) {
@@ -977,42 +891,6 @@ class PanScrapeAutoQueue {
     if (waits.isNotEmpty) await Future.wait(waits);
   }
 
-  /// 整段休息：休息态先亮快照、截止时刻落盘，再睡满。
-  /// [untilMs]/[duration] 由调用方按整段或剩余量给出。
-  Future<void> _restUntil(String providerId, int untilMs, Duration duration) async {
-    _restingUntil[providerId] = untilMs;
-    _restMinutes[providerId] =
-        (duration.inMilliseconds / Duration.millisecondsPerMinute).ceil();
-    _emitProgress();
-    await _sleeper(duration);
-    if (_restingUntil[providerId] == untilMs) {
-      _restingUntil.remove(providerId);
-      _restMinutes.remove(providerId);
-    }
-    _emitProgress();
-  }
-
-  /// 整段休息一整档（页间／撞限流共用）：截止时刻先落盘
-  /// 再睡，进程中途被杀、新队列起轮能续休余量。
-  Future<void> _restFull(String providerId) async {
-    if (pageRestDuration <= Duration.zero) return;
-    final untilMs = _nowMs() + pageRestDuration.inMilliseconds;
-    final pacing = _pacingStore;
-    if (pacing != null) {
-      try {
-        await pacing.saveRestUntil(providerId, untilMs);
-      } catch (_) {
-        // 落盘失败不挡休息（内存态照常）。
-      }
-    }
-    await _restUntil(providerId, untilMs, pageRestDuration);
-    if (pacing != null) {
-      try {
-        await pacing.clear(providerId);
-      } catch (_) {}
-    }
-  }
-
   /// 退避到点的任务靠它催泵（生产装配挂了 30 秒定时器；
   /// 测试直接调）。
   void pumpNow() => _pump();
@@ -1045,35 +923,6 @@ class PanScrapeAutoQueue {
     _folderNames['$providerId|$root'] = '';
     _emitProgress();
     try {
-      // 起轮先查落盘休息：上一程没休完的（撞限流后进程被
-      // 杀等），先休余量再发第一次列表调用。
-      final pacing = _pacingStore;
-      if (pacing != null) {
-        int? storedUntil;
-        try {
-          storedUntil = await pacing.restUntil(providerId);
-        } catch (_) {
-          storedUntil = null;
-        }
-        if (storedUntil != null) {
-          final remainingMs = storedUntil - _nowMs();
-          if (remainingMs > 0) {
-            await _restUntil(
-              providerId,
-              storedUntil,
-              Duration(milliseconds: remainingMs),
-            );
-            try {
-              await pacing.clear(providerId);
-            } catch (_) {}
-            if (!_roundAlive(providerId, gen)) return;
-          } else {
-            try {
-              await pacing.clear(providerId);
-            } catch (_) {}
-          }
-        }
-      }
       await _discover(providerId, root, gen);
     } catch (_) {
       // 发现轮任何异常都不冒泡：队列是后台补数，失败静默，
@@ -1135,17 +984,15 @@ class PanScrapeAutoQueue {
       if (current.name == panAdFolderName) continue;
       for (var page = 1; page <= maxPagesPerFolder; page++) {
         if (!_roundAlive(providerId, gen)) return;
-        // 一页列取：撞限流→整段休息→重试同一页（不进普通
-        // 重试、不弃本夹）；其余失败仍按旧口径放弃本夹。
+        // 一页列取：撞限流→停下报错（2026-12-11 起不再
+        // 定时等待后重试同一页）、本轮到此为止，等用户点
+        // 「继续」手动续跑；其余失败仍按旧口径放弃本夹。
         ({List<CloudDriveFile> files, bool hasMore})? result;
-        while (true) {
-          try {
-            result = await listPage(current.id, page);
-            break;
-          } on _ScrapeRateLimited {
-            await _restFull(providerId);
-            if (!_roundAlive(providerId, gen)) return;
-          }
+        try {
+          result = await listPage(current.id, page);
+        } on _ScrapeRateLimited {
+          _markRateLimited(providerId);
+          return;
         }
         if (result == null) break; // 本夹本轮放弃，下轮续翻
         if (!_roundAlive(providerId, gen)) return; // 登出后不再回写计数
@@ -1184,25 +1031,15 @@ class PanScrapeAutoQueue {
           return;
         }
         // 页单位：本页条目的首轮刮削＋本页带出的广告处置
-        // 都办完，才许往下走（休息或下一页请求）。
+        // 都办完，才许发下一页请求——页与页之间不停顿。
         await _waitPageUnit(newScrapeKeys, pageDisposalKeys);
         if (!_roundAlive(providerId, gen)) return;
         if (!result.hasMore) break;
         if (page == maxPagesPerFolder) {
           _discoveryCapped[providerId] = true;
           _emitProgress();
-          break; // 已到页数上限：不再发下一页请求，无需休息
+          break; // 已到页数上限：不再发下一页请求
         }
-        // 后面还有列表调用（同夹下一页）：先整段休息。
-        await _restFull(providerId);
-        if (!_roundAlive(providerId, gen)) return;
-      }
-      // 跨夹：下一夹的第一页也算下一页——本夹翻完、后面
-      // 还有夹要列时同样先休息；轮次最后一页后不休息。
-      if (!_roundAlive(providerId, gen)) return;
-      if (queue.isNotEmpty) {
-        await _restFull(providerId);
-        if (!_roundAlive(providerId, gen)) return;
       }
     }
   }
@@ -1278,6 +1115,12 @@ class PanScrapeAutoQueue {
         continue;
       }
       if (_doneFp[itemKey] == fingerprint) continue; // 指纹增量跳过
+      // 明确广告关键词（2026-12-11）：不入刮削队列、不占刮削
+      // 次数；指纹记下，改名前不再反复入队。
+      if (panNameHasAdKeyword(file.name)) {
+        _doneFp[itemKey] = fingerprint;
+        continue;
+      }
       if (_enqueueScrape(
         providerId,
         file,
@@ -1396,12 +1239,22 @@ class PanScrapeAutoQueue {
   Future<void> _runJob(PanAutoJob job) async {
     try {
       final identity = panIdentify(job.name);
+      // 父文件夹是纯女优名时把人名透传给服务层（2026-12-11）：
+      // 夹内文件链查不到时按文件夹归属关联，不进未识别。
+      final parent = job.folderName.isEmpty
+          ? null
+          : panIdentify(job.folderName);
+      final parentActressName =
+          parent != null && parent.kind == PanScrapeKind.actress
+          ? parent.actressName
+          : null;
       // 看门狗：单件刮削到时按抛错退避（超时本身不取消底层
       // 取数，结果丢弃、只记一次错；耗尽后掉队由续跑再喂）。
       final outcome = await _service
           .scrape(
             identity,
             itemKey: job.itemKey,
+            parentActressName: parentActressName,
             // 首跑绕缓存：新指纹。链真跑过后的重试也绕：服务
             // 的负缓存只说明「上次没刮到」，队列的终局判定要
             // 的是链真跑的次数，不能被负缓存顶成无限等待。
@@ -1813,7 +1666,7 @@ class PanScrapeAutoQueue {
       ..._loggedIn,
       ..._discoveredCount.keys,
       ..._scrapeDoneCount.keys,
-      ..._restingUntil.keys,
+      ..._rateLimited,
     };
     final map = <String, PanScrapeProviderProgress>{};
     for (final providerId in providers) {
@@ -1824,7 +1677,6 @@ class PanScrapeAutoQueue {
           .where((job) => job.providerId == providerId)
           .length;
       final done = _scrapeDoneCount[providerId] ?? 0;
-      final restUntilMs = _restingUntil[providerId] ?? 0;
       map[providerId] = PanScrapeProviderProgress(
         providerId: providerId,
         discovering: _discovering.contains(providerId),
@@ -1834,9 +1686,7 @@ class PanScrapeAutoQueue {
         scrapeTotal: done + pendingCount + inFlightCount,
         disposing:
             _disposals.where((job) => job.providerId == providerId).length,
-        resting: restUntilMs > 0,
-        restUntilMs: restUntilMs,
-        restMinutes: _restMinutes[providerId] ?? 0,
+        rateLimited: _rateLimited.contains(providerId),
       );
     }
     progress.value = PanScrapeProgressSnapshot(map);
@@ -1886,7 +1736,6 @@ class PanScrapeAutoBootstrap {
       rootFolderIdOf: engine.driveRootFolderId,
       disposalStore: PanAdDisposalPrefsStore(),
       stateStore: PanAutoQueuePrefsStore(),
-      pacingStore: PanScrapePacingPrefsStore(),
       adMover: ({required providerId, required fileId}) async {
         final executor = EnginePanDriveMoveExecutor(
           engineProvider: CloudDriveFactory.engine,

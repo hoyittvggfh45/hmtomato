@@ -146,6 +146,9 @@ void main() {
         find.byKey(const ValueKey('pan-media-wrap-pan115|cloud:pan115:f1')),
       );
       await _settle(tester);
+      // 2026-12-11 补移动入口批：长按改出操作单，重刮走单里的「重新刮削」。
+      await tester.tap(find.byKey(const ValueKey('pan-entry-action-rescrape')));
+      await _settle(tester);
       card = tester.widget<HomeMediaCard>(find.byType(HomeMediaCard).first);
       expect(card.item.cover, 'https://img.example/late.jpg');
       // 分类行出现「有码」筛选（刮后分类归档的虚拟视图）。
@@ -188,8 +191,8 @@ void main() {
 
   group('刮削设置页', () {
     testWidgets('打开即预置值：主链勾选、冷门未勾、分类全勾', (tester) async {
-      // 超高视口让整页一次建完，免滚动断言（列表懒构建）。
-      tester.view.physicalSize = const Size(390, 9000);
+      // 超高视口让整页一次建完，免滚动断言（列表懒构建；1283 站点扩到 160+，9000 不够一次建完，提到 20000）。
+      tester.view.physicalSize = const Size(390, 20000);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       SharedPreferences.setMockInitialValues({});
@@ -219,7 +222,7 @@ void main() {
     });
 
     testWidgets('组级勾选：整组关/开一并落盘', (tester) async {
-      tester.view.physicalSize = const Size(390, 9000);
+      tester.view.physicalSize = const Size(390, 20000);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       SharedPreferences.setMockInitialValues({});
@@ -254,7 +257,7 @@ void main() {
     });
 
     testWidgets('勾选改动落盘、恢复默认回到预置档', (tester) async {
-      tester.view.physicalSize = const Size(390, 9000);
+      tester.view.physicalSize = const Size(390, 20000);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       SharedPreferences.setMockInitialValues({});

@@ -42,7 +42,7 @@ String? panCoverExtractCode(String name) {
 ///    1080p 这类）。
 /// 年份形数字（19xx/20xx 四位）不认。提不到回 null。
 String? _blockedPrefixRescue(String fileName) {
-  var name = fileName.trim();
+  var name = panStripAdDomains(fileName.trim());
   final dot = name.lastIndexOf('.');
   if (dot > 0) name = name.substring(0, dot);
   name = name.toUpperCase();

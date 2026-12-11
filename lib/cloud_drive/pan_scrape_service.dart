@@ -155,6 +155,9 @@ class PanScrapeService {
     PanScrapeIdentity identity, {
     required String itemKey,
     bool force = false,
+    // 父文件夹是纯女优名时传该女优名（自动队列从文件夹名识别后
+    // 传入）：链查不到时据此关联，不编造。
+    String? parentActressName,
   }) async {
     // 成人链总开关：关了就不刮成人型（不发请求、不写负
     // 缓存——开关重开后应能立即刮）。
@@ -189,7 +192,19 @@ class PanScrapeService {
         // 负记录只是「上次没刮到」：仍按负缓存时长到期
         // 重试，新片入库/站点恢复后能补上。
         final age = _nowMs() - cached.atMs;
-        if (age < settings.negativeCacheTtl.inMilliseconds) {
+        // 女优名文件夹（2026-12-11 报障：大橋未久等夹名在
+        // 「未识别」里出不来）：film 钥匙的负记录回答的是
+        // 「按片名查不到」，不能否决「是不是人名」——女优
+        // 名匹配（演员库→JavDB）没跑过时不认这条负记录，
+        // 放行到下面的女优分支重跑匹配；actress 钥匙的负
+        // 记录才是「人名也查过、影视链也查过」的终局结论，
+        // 照旧认住。film 钥匙的负记录主要来自女优分型落地
+        // 前（2026-12-10 前）的刮削，那时裸人名全走 film。
+        final filmNegativeVeto =
+            identity.kind == PanScrapeKind.actress &&
+            cached.identityKey.startsWith('film:');
+        if (age < settings.negativeCacheTtl.inMilliseconds &&
+            !filmNegativeVeto) {
           return _outcome(identity, null, fromCache: true, visited: const []);
         }
       }
@@ -203,16 +218,18 @@ class PanScrapeService {
     if (identity.kind == PanScrapeKind.actress) {
       final name = identity.actressName ?? identity.rawName;
       if (!force) {
-        // film 负缓存 6h 内：直接认负，不重复打演员库/JavDB。
-        final filmKey = PanScrapeIdentity(
-          kind: PanScrapeKind.film,
-          rawName: identity.rawName,
-          parsed: identity.parsed,
-        ).stableKey;
-        final filmNeg = await cache.byIdentity(filmKey);
-        if (filmNeg != null &&
-            filmNeg.isNegative &&
-            _nowMs() - filmNeg.atMs <
+        // actress 钥匙的负记录（2026-12-11 起落空记 actress
+        // 钥匙，见下面 cache.put）：人名匹配与影视链都跑过、
+        // 都落空，6h 内直接认负，不重复打演员库/JavDB。
+        // film 钥匙的负记录不认——它只说明按片名查不到（见
+        // 上面顶层注释），认它会把女优分型落地前已刮成 film
+        // 负的夹名永远钉在未识别里。identityKey 须与钥匙本
+        // 身一致（缓存索引残留会把别的钥匙的记录指过来）。
+        final actressNeg = await cache.byIdentity(identity.stableKey);
+        if (actressNeg != null &&
+            actressNeg.isNegative &&
+            actressNeg.identityKey == identity.stableKey &&
+            _nowMs() - actressNeg.atMs <
                 settings.negativeCacheTtl.inMilliseconds) {
           return _outcome(identity, null, fromCache: true, visited: const []);
         }
@@ -276,6 +293,46 @@ class PanScrapeService {
     merged ??= bySite.isEmpty ? null : PanScrapeMerger.merge(bySite, settings);
     if (merged != null && merged.isEmpty) merged = null;
 
+    // 父文件夹是纯女优名（2026-12-11 报障）：文件夹名是用户
+    // 自己分的归属，不是编的数据——链查不到 / 查到了没女优
+    // 时按文件夹归属关联，不让它掉进「未识别」。
+    final parentName = (parentActressName ?? '').trim();
+    if (parentName.isNotEmpty) {
+      if (merged == null) {
+        merged = PanScrapedMeta(
+          title: effective.rawName,
+          actresses: [parentName],
+          sourceSite: 'folder',
+          fieldSources: const {'title': 'file', 'actresses': 'folder'},
+        );
+      } else if (merged.actresses.isEmpty) {
+        merged = PanScrapedMeta(
+          title: merged.title,
+          originalTitle: merged.originalTitle,
+          cover: merged.cover,
+          poster: merged.poster,
+          coverNoWatermark: merged.coverNoWatermark,
+          stills: merged.stills,
+          overview: merged.overview,
+          actresses: [parentName],
+          actressAvatars: merged.actressAvatars,
+          rating: merged.rating,
+          releaseDate: merged.releaseDate,
+          series: merged.series,
+          maker: merged.maker,
+          director: merged.director,
+          durationMinutes: merged.durationMinutes,
+          code: merged.code,
+          tmdbId: merged.tmdbId,
+          sourceSite: merged.sourceSite,
+          fieldSources: {
+            ...merged.fieldSources,
+            'actresses': 'folder',
+          },
+        );
+      }
+    }
+
     // 头像补缺：合并后仍缺头像的女优名，按 gFriends 等
     // 头像源补（注入了 filler 才做；补不到留空不编造）。
     if (merged != null &&
@@ -329,9 +386,18 @@ class PanScrapeService {
             actressName: identity.actressName ?? identity.rawName,
           )
         : '';
+    // 落空记 actress 钥匙（2026-12-11）：女优名匹配与影视链
+    // 都落空的终局结论，记在女优名自己的钥匙下——下次同名
+    // 条目（换个夹/换个盘）直接认负，不重复打匹配；若记 film
+    // 钥匙，女优分支认不到自己的负记录、还会把这条 film 负
+    // 当成「按片名查不到」放行重跑，负缓存对女优名失效。
+    // 只改落空（merged == null）时；影视链刮到的正记录仍
+    // 按 film 钥匙记，墙按钥匙重建的分型才不会串。
     await cache.put(
       itemKey,
-      effective.stableKey,
+      actressMissed && merged == null
+          ? identity.stableKey
+          : effective.stableKey,
       merged,
       fileName: identity.rawName,
       reason: reason,

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../cloud_drive/cloud_115_offline.dart' show panStripAdDomains;
 import '../services/source_registry.dart' show SourceRegistry;
 import 'actress_adapter_repository.dart';
 import 'actress_adapter_models.dart';
@@ -51,6 +52,10 @@ const _avIdStopPrefixes = {
 };
 
 String? _extractAvIdFromText(String text, {required bool requireSeparator}) {
+  if (text.isEmpty) return null;
+  // 先剥广告域名前缀（与 pan115ExtractCode 同口径）：
+  // `madoubt.com 386839.xyz KAM-279` 不剥会先撞上 `COM 386839`。
+  text = panStripAdDomains(text);
   if (text.isEmpty) return null;
   // FC2-PPV-1234567：先认全形，避免只截到 PPV-1234567。
   final fc2 = RegExp(
