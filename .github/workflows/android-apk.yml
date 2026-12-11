@@ -429,6 +429,9 @@ jobs:
           KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
+          echo "DEBUG step29 start; runner_temp=${RUNNER_TEMP:-UNSET}; keytool=$(command -v keytool || echo MISSING); base64=$(command -v base64 || echo MISSING)"
+          echo "DEBUG lengths: ks=${#KEYSTORE_BASE64} storepw=${#STORE_PASSWORD} alias=${#KEY_ALIAS} keypw=${#KEY_PASSWORD}"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > /tmp/dbg1285.jks; echo "DEBUG decode rc=$? size=$(stat -c%s /tmp/dbg1285.jks 2>/dev/null || echo NA)"
           missing=()
           for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
             [[ -n "${!name}" ]] || missing+=("$name")
