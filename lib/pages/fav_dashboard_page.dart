@@ -48,7 +48,13 @@ class FavDashboardPage extends StatefulWidget {
     this.onOpenActress,
     this.refreshActressSnapshots = true,
     this.actressAvatarLookup = true,
+    this.initialTab = 0,
   });
+
+  /// 打开时落在哪个页签：0 收藏网格、1 女优收藏、2 观影数据。
+  /// 小程序页签的「历史」按钮用 2（观影数据读既有播放历史），
+  /// 「收藏」按钮用 0。
+  final int initialTab;
 
   /// 测试注入：收藏条目来源（默认 ShelfStore）。
   final List<FavEntry> Function()? entriesLoader;
@@ -89,7 +95,11 @@ class _FavDashboardPageState extends State<FavDashboardPage>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 3, vsync: this);
+    _tabs = TabController(
+      length: 3,
+      vsync: this,
+      initialIndex: widget.initialTab.clamp(0, 2),
+    );
     unawaited(FilmStripPreviewPreferences.instance.load());
     if (widget.refreshActressSnapshots && widget.actressFavsLoader == null) {
       unawaited(_refreshActressSnapshots());
