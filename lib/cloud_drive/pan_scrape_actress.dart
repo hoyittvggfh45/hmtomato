@@ -26,6 +26,7 @@ library;
 import '../actress/actress_database.dart';
 import '../actress/actress_film_library.dart';
 import '../actress/actress_javdb_api.dart';
+import '../actress/actress_models.dart' show isLoadableAvatarUrl;
 import 'cloud_filename.dart';
 import 'pan_scrape_identify.dart';
 
@@ -68,13 +69,25 @@ typedef PanActressLocalLookup =
 typedef PanActressJavdbLookup =
     Future<PanActressMatch?> Function(String name, Set<String> keys);
 
+/// 女优头像查询（测试注入点）：按候选名取本地库
+/// actresses.avatar，查不到/没头像回 ''。生产走
+/// [FilmLibraryService.avatarForActress]——作品行经
+/// toJsonEntry 固定回 vodActressPic ''，头像只能从这张表
+/// 取；没头像不编造，[PanActressMatch.displayCover] 会落
+/// 到首部作品图。
+typedef PanActressAvatarLookup = Future<String> Function(String name);
+
 /// 女优名匹配器：本地库 → JavDB。生产装配走
 /// [PanActressNameMatcher.production]（懒开单例连接，与番号
 /// 封面刮削同一读法）；测试注入假件。
 class PanActressNameMatcher {
-  PanActressNameMatcher({PanActressLocalLookup? localLookup, PanActressJavdbLookup? javdbLookup})
-    : _localLookup = localLookup,
-      _javdbLookup = javdbLookup;
+  PanActressNameMatcher({
+    PanActressLocalLookup? localLookup,
+    PanActressJavdbLookup? javdbLookup,
+    PanActressAvatarLookup? avatarLookup,
+  }) : _localLookup = localLookup,
+       _javdbLookup = javdbLookup,
+       _avatarLookup = avatarLookup;
 
   /// 空匹配器（测试假管线用）：本地库与 JavDB 都不问，直接
   /// 回 null——假管线下不许碰真网络，女优命中由调用方注入。
@@ -143,11 +156,23 @@ class PanActressNameMatcher {
         }
         return null;
       },
+      // 头像：作品行不带头像（toJsonEntry 固定
+      // vodActressPic ''），从 actresses.avatar 取——与
+      // entriesForActress 同一归一比对口径，见
+      // [FilmLibraryService.avatarForActress]。
+      avatarLookup: (name) async {
+        try {
+          return await filmLibrary().avatarForActress(name);
+        } catch (_) {
+          return '';
+        }
+      },
     );
   }
 
   final PanActressLocalLookup? _localLookup;
   final PanActressJavdbLookup? _javdbLookup;
+  final PanActressAvatarLookup? _avatarLookup;
 
   /// 文件夹/文件名 → 女优匹配：本地库先，JavDB 后；都查不
   /// 到回 null（不抛错，调用方按片名继续走影视链）。
@@ -160,7 +185,27 @@ class PanActressNameMatcher {
     if (local != null) {
       try {
         final hit = await local(panActressNameCandidates(name));
-        if (hit != null) return hit;
+        if (hit != null) {
+          // 本地库命中但头像是空的：作品行不带头像，从
+          // actresses.avatar 补一道；补不到留空（displayCover
+          // 落首部作品图），不编造。JavDB 命中自带头像，不
+          // 走这道。
+          if (hit.sourceSite == 'actress-db' &&
+              !isLoadableAvatarUrl(hit.avatar)) {
+            try {
+              final avatar = await _avatarLookup?.call(stripped) ?? '';
+              if (isLoadableAvatarUrl(avatar)) {
+                return PanActressMatch(
+                  canonicalName: hit.canonicalName,
+                  cover: hit.cover,
+                  avatar: avatar,
+                  sourceSite: hit.sourceSite,
+                );
+              }
+            } catch (_) {}
+          }
+          return hit;
+        }
       } catch (_) {}
     }
     final javdb = _javdbLookup;
