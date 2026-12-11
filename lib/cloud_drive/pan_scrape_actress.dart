@@ -174,40 +174,51 @@ class PanActressNameMatcher {
   final PanActressJavdbLookup? _javdbLookup;
   final PanActressAvatarLookup? _avatarLookup;
 
-  /// 文件夹/文件名 → 女优匹配：本地库先，JavDB 后；都查不
-  /// 到回 null（不抛错，调用方按片名继续走影视链）。
-  Future<PanActressMatch?> match(String name) async {
+  /// 只问本地库（换库后负缓存复核用，见服务层
+  /// [_recheckLocalAfterDbChange]）：本地命中回匹配，没命中
+  /// 回 null，不问 JavDB、不走在线。
+  Future<PanActressMatch?> matchLocal(String name) async {
     final stripped = panStripActressName(name);
     if (stripped.isEmpty) return null;
     final keys = panActressNameKeys(name);
     if (keys.isEmpty) return null;
     final local = _localLookup;
-    if (local != null) {
-      try {
-        final hit = await local(panActressNameCandidates(name));
-        if (hit != null) {
-          // 本地库命中但头像是空的：作品行不带头像，从
-          // actresses.avatar 补一道；补不到留空（displayCover
-          // 落首部作品图），不编造。JavDB 命中自带头像，不
-          // 走这道。
-          if (hit.sourceSite == 'actress-db' &&
-              !isLoadableAvatarUrl(hit.avatar)) {
-            try {
-              final avatar = await _avatarLookup?.call(stripped) ?? '';
-              if (isLoadableAvatarUrl(avatar)) {
-                return PanActressMatch(
-                  canonicalName: hit.canonicalName,
-                  cover: hit.cover,
-                  avatar: avatar,
-                  sourceSite: hit.sourceSite,
-                );
-              }
-            } catch (_) {}
+    if (local == null) return null;
+    try {
+      final hit = await local(panActressNameCandidates(name));
+      if (hit == null) return null;
+      // 本地库命中但头像是空的：作品行不带头像，从
+      // actresses.avatar 补一道；补不到留空（displayCover
+      // 落首部作品图），不编造。
+      if (hit.sourceSite == 'actress-db' &&
+          !isLoadableAvatarUrl(hit.avatar)) {
+        try {
+          final avatar = await _avatarLookup?.call(stripped) ?? '';
+          if (isLoadableAvatarUrl(avatar)) {
+            return PanActressMatch(
+              canonicalName: hit.canonicalName,
+              cover: hit.cover,
+              avatar: avatar,
+              sourceSite: hit.sourceSite,
+            );
           }
-          return hit;
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
+      return hit;
+    } catch (_) {
+      return null;
     }
+  }
+
+  /// 文件夹/文件名 → 女优匹配：本地库先，JavDB 后；都查不
+  /// 到回 null（不抛错，调用方按片名继续走影视链）。
+  Future<PanActressMatch?> match(String name) async {
+    final localHit = await matchLocal(name);
+    if (localHit != null) return localHit;
+    final stripped = panStripActressName(name);
+    if (stripped.isEmpty) return null;
+    final keys = panActressNameKeys(name);
+    if (keys.isEmpty) return null;
     final javdb = _javdbLookup;
     if (javdb != null) {
       try {

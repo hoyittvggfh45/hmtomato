@@ -53,6 +53,16 @@ String panAutoItemKey(String providerId, String fileId) =>
 String panAutoFingerprint(String providerId, CloudDriveFile file) =>
     '$providerId|${file.id}|${file.name}|${file.sizeBytes}|${file.modifiedMs}';
 
+/// 识别代际戳（2026-12-11 女优名文件夹仍未识别批）：
+/// 队列的已办指纹账（_doneFp）只认「指纹没变」，不认「识别逻辑变了」——
+/// 女优分型落地（12.83）与换库指纹守卫（12.84）之后，旧账里被判成 film 负
+/// 的女优名文件夹永远不再入队：服务层的 film 负否决与女优匹配根本跑不到，
+/// 墙上就一直挂着旧的未识别。代际变了，旧已办账整批失效、下一轮重喂一次
+/// （刮削缓存本身不动：正记录走缓存不打站；负记录按现行逻辑重判）。
+/// 识别／分型／匹配逻辑再改时把这个数 +1。
+/// 代际：0 = 12.84 及以前（没写过代际戳的旧账）；1 = 女优分型落地后的代际。
+const int kPanScrapeRecognitionEpoch = 1;
+
 /// 限流判定（2026-11-30 镜像批件①，火蚁定版口径）：错误
 /// 文案含「太频繁」/「429」/「rate limit」/「too many
 /// requests」（大小写不敏感）即认限流。队列（整段休息后
@@ -303,7 +313,7 @@ class PanAutoOrganizeJob {
   }
 }
 
-/// 队列持久状态存取（待刮＋待处置＋待整理＋已办指纹账）。
+/// 队列持久状态存取（待刮＋待处置＋待整理＋已办指纹账＋识别代际戳）。
 abstract class PanAutoQueueStore {
   Future<
     ({
@@ -311,6 +321,9 @@ abstract class PanAutoQueueStore {
       List<PanAutoDisposalJob> disposals,
       List<PanAutoOrganizeJob> organizes,
       Map<String, String> done,
+      // 识别代际（见 [kPanScrapeRecognitionEpoch]）：没写过代际戳
+      // 的旧账读作 0，restore 时按代际决定已办账要不要。
+      int epoch,
     })
   >
   load();
@@ -343,6 +356,7 @@ class PanAutoQueuePrefsStore implements PanAutoQueueStore {
       List<PanAutoDisposalJob> disposals,
       List<PanAutoOrganizeJob> organizes,
       Map<String, String> done,
+      int epoch,
     })
   >
   load() async {
@@ -350,11 +364,11 @@ class PanAutoQueuePrefsStore implements PanAutoQueueStore {
       final prefs = await _prefsProvider();
       final raw = prefs.getString(storageKey);
       if (raw == null || raw.isEmpty) {
-        return (pending: <PanAutoJob>[], disposals: <PanAutoDisposalJob>[], organizes: <PanAutoOrganizeJob>[], done: <String, String>{});
+        return (pending: <PanAutoJob>[], disposals: <PanAutoDisposalJob>[], organizes: <PanAutoOrganizeJob>[], done: <String, String>{}, epoch: 0);
       }
       final decoded = jsonDecode(raw);
       if (decoded is! Map<String, dynamic>) {
-        return (pending: <PanAutoJob>[], disposals: <PanAutoDisposalJob>[], organizes: <PanAutoOrganizeJob>[], done: <String, String>{});
+        return (pending: <PanAutoJob>[], disposals: <PanAutoDisposalJob>[], organizes: <PanAutoOrganizeJob>[], done: <String, String>{}, epoch: 0);
       }
       return (
         pending: [
@@ -375,9 +389,11 @@ class PanAutoQueuePrefsStore implements PanAutoQueueStore {
               in (decoded['done'] as Map? ?? const {}).entries)
             entry.key.toString(): entry.value.toString(),
         },
+        // 没写过代际戳的旧账读作 0（见 kPanScrapeRecognitionEpoch）。
+        epoch: decoded['epoch'] is int ? decoded['epoch'] as int : 0,
       );
     } catch (_) {
-      return (pending: <PanAutoJob>[], disposals: <PanAutoDisposalJob>[], organizes: <PanAutoOrganizeJob>[], done: <String, String>{});
+      return (pending: <PanAutoJob>[], disposals: <PanAutoDisposalJob>[], organizes: <PanAutoOrganizeJob>[], done: <String, String>{}, epoch: 0);
     }
   }
 
@@ -404,6 +420,9 @@ class PanAutoQueuePrefsStore implements PanAutoQueueStore {
           'disposals': [for (final job in disposals) job.toJson()],
           'organizes': [for (final job in organizes) job.toJson()],
           'done': doneTrimmed,
+          // 识别代际戳（见 kPanScrapeRecognitionEpoch）：每次落盘都
+          // 写当前代际，旧账下次读回时按代际决定已办账要不要。
+          'epoch': kPanScrapeRecognitionEpoch,
         }),
       );
     } catch (_) {
@@ -418,6 +437,9 @@ class PanAutoQueueMemoryStore implements PanAutoQueueStore {
   List<PanAutoDisposalJob> savedDisposals = [];
   List<PanAutoOrganizeJob> savedOrganizes = [];
   Map<String, String> savedDone = {};
+  // 预置的识别代际：默认当前代际（现行测试预置的已办账按当前
+  // 代际算）；要模拟 12.84 及以前的旧账时显式置 0。
+  int savedEpoch = kPanScrapeRecognitionEpoch;
 
   @override
   Future<
@@ -426,6 +448,7 @@ class PanAutoQueueMemoryStore implements PanAutoQueueStore {
       List<PanAutoDisposalJob> disposals,
       List<PanAutoOrganizeJob> organizes,
       Map<String, String> done,
+      int epoch,
     })
   >
   load() async => (
@@ -433,6 +456,7 @@ class PanAutoQueueMemoryStore implements PanAutoQueueStore {
     disposals: [...savedDisposals],
     organizes: [...savedOrganizes],
     done: {...savedDone},
+    epoch: savedEpoch,
   );
 
   @override
@@ -446,6 +470,7 @@ class PanAutoQueueMemoryStore implements PanAutoQueueStore {
     savedDisposals = [...disposals];
     savedOrganizes = [...organizes];
     savedDone = {...done};
+    savedEpoch = kPanScrapeRecognitionEpoch;
   }
 }
 
@@ -972,6 +997,9 @@ class PanScrapeAutoQueue {
 
   /// 进程启动后续跑：读回落盘的待刮/待处置/已办指纹账，
   /// 处置账本里的条目同步进内存防重复集，然后开泵。
+  /// 识别代际变了（见 [kPanScrapeRecognitionEpoch]）时旧已办账
+  /// 整批失效、不读回——下一轮发现重喂一次；刮削缓存本身不动，
+  /// 正记录走缓存不打站，负记录按现行逻辑重判。
   Future<void> restore() async {
     if (_restored) return;
     _restored = true;
@@ -980,7 +1008,9 @@ class PanScrapeAutoQueue {
       _pending.addAll(state.pending);
       _disposals.addAll(state.disposals);
       _organizes.addAll(state.organizes);
-      _doneFp.addAll(state.done);
+      if (state.epoch == kPanScrapeRecognitionEpoch) {
+        _doneFp.addAll(state.done);
+      }
     } catch (_) {
       // 状态读不回就从空起：发现轮靠指纹会把没刮的重新喂回。
     }
@@ -1425,7 +1455,11 @@ class PanScrapeAutoQueue {
         }
         continue;
       }
-      if (_doneFp[itemKey] == fingerprint) continue; // 指纹增量跳过
+      if (_doneFp[itemKey] == fingerprint) {
+        // 指纹增量跳过（识别代际见 kPanScrapeRecognitionEpoch：
+        // 代际变了时旧已办账在 restore 里已整批丢掉，不会走到这里）。
+        continue;
+      }
       // 明确广告关键词（2026-12-11）或品牌域名（2026-12-11
       // vip1129 报障）或文件名本身就是广告域名（2026-12-11
       // xuu62.com.mp4 报障）：不入刮削队列、不占刮削

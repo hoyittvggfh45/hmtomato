@@ -17,7 +17,10 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 
+import '../actress/actress_film_library.dart';
+import '../actress/actress_working_db.dart';
 import 'pan_scrape_adapter.dart';
 import 'pan_scrape_adapters_impl.dart';
 import 'pan_scrape_archive.dart';
@@ -29,6 +32,12 @@ import 'pan_scrape_settings.dart';
 
 /// 女优头像补数（合并后按名补缺，测试注入点）。
 typedef PanAvatarFiller = Future<String> Function(String name);
+
+/// 导入库在某时刻之后换过没有（换库后负缓存复核的探针，
+/// 测试注入点）：生产缺省比工作库文件 mtime——mtime 比
+/// 记录写下时间新＝换过库；文件不在／读不到／任何异常都
+/// 回 false（旧负照认，不因探针失败多打站）。
+typedef PanLocalDbChangedSince = Future<bool> Function(int atMs);
 
 /// 一次刮削的结局。
 class PanScrapeOutcome {
@@ -72,6 +81,7 @@ class PanScrapeService {
     PanScrapeCache? cache,
     PanAvatarFiller? avatarFiller,
     PanActressNameMatcher? actressMatcher,
+    PanLocalDbChangedSince? localDbChangedSince,
     Future<void> Function(Duration)? sleeper,
     int Function()? nowMs,
     // 等站锁放行的上限：站锁是 Completer 链，holder 悬住
@@ -85,8 +95,27 @@ class PanScrapeService {
            cache ?? PanScrapePrefsCache(maxEntries: settings.maxCacheEntries),
        _avatarFiller = avatarFiller,
        _actressMatcher = actressMatcher,
+       _localDbChangedSince =
+           localDbChangedSince ?? _defaultLocalDbChangedSince,
        _sleeper = sleeper ?? ((d) => Future<void>.delayed(d)),
        _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
+
+  /// 导入库换过没有（生产缺省，见 [PanLocalDbChangedSince]）：
+  /// 工作库文件 mtime 比记录写下时间新＝换过库。导入换库
+  /// 是同路径改名顶替，mtime 就是导入时刻，旧记录的 atMs
+  /// 一定比它早；mtime 不新＝没换过。
+  static Future<bool> _defaultLocalDbChangedSince(int atMs) async {
+    try {
+      final signature = filmDbFileSignature(
+        File(await actressWorkingDbPath()),
+      );
+      final modifiedMs = signature?.modifiedMs;
+      if (modifiedMs == null) return false;
+      return modifiedMs > atMs;
+    } catch (_) {
+      return false;
+    }
+  }
 
   final PanScrapeSettings settings;
   final PanScrapeDeps deps;
@@ -97,6 +126,7 @@ class PanScrapeService {
   final Duration lockWaitTimeout;
   final PanAvatarFiller? _avatarFiller;
   final PanActressNameMatcher? _actressMatcher;
+  final PanLocalDbChangedSince _localDbChangedSince;
   final Future<void> Function(Duration) _sleeper;
   final int Function() _nowMs;
 
@@ -209,6 +239,31 @@ class PanScrapeService {
             cached.identityKey.startsWith('film:');
         if (age < settings.negativeCacheTtl.inMilliseconds &&
             !filmNegativeVeto) {
+          // 换库后负缓存复核（2026-12-11 追补令）：库换过时旧负
+          // 不能否决本地，只重查本地——命中就覆盖旧负回正，
+          // 仍查不到就认旧负、不走在线。
+          final localMeta = await _recheckLocalAfterDbChange(
+            identity,
+            cached.atMs,
+          );
+          if (localMeta != null) {
+            await cache.put(
+              itemKey,
+              identity.stableKey,
+              localMeta,
+              fileName: identity.rawName,
+            );
+            return _outcome(
+              identity,
+              localMeta,
+              fromCache: false,
+              visited: [
+                identity.kind == PanScrapeKind.actress
+                    ? 'actress:${localMeta.sourceSite}'
+                    : 'local',
+              ],
+            );
+          }
           return _outcome(identity, null, fromCache: true, visited: const []);
         }
       }
@@ -235,26 +290,32 @@ class PanScrapeService {
             actressNeg.identityKey == identity.stableKey &&
             _nowMs() - actressNeg.atMs <
                 settings.negativeCacheTtl.inMilliseconds) {
+          // 换库后复核（同上）：库换过时只重查本地，命中回正、
+          // 仍查不到认旧负，不重打 JavDB。
+          final localMeta = await _recheckLocalAfterDbChange(
+            identity,
+            actressNeg.atMs,
+          );
+          if (localMeta != null) {
+            await cache.put(
+              itemKey,
+              identity.stableKey,
+              localMeta,
+              fileName: identity.rawName,
+            );
+            return _outcome(
+              identity,
+              localMeta,
+              fromCache: false,
+              visited: ['actress:${localMeta.sourceSite}'],
+            );
+          }
           return _outcome(identity, null, fromCache: true, visited: const []);
         }
       }
       final matched = await _matchActress(name);
       if (matched != null) {
-        final meta = PanScrapedMeta(
-          title: matched.canonicalName,
-          cover: matched.cover,
-          poster: matched.displayCover,
-          actresses: [matched.canonicalName],
-          actressAvatars: matched.avatar.isNotEmpty
-              ? {matched.canonicalName: matched.avatar}
-              : const {},
-          sourceSite: matched.sourceSite,
-          fieldSources: {
-            'title': matched.sourceSite,
-            'cover': matched.sourceSite,
-            'actresses': matched.sourceSite,
-          },
-        );
+        final meta = _metaOfActressMatch(matched);
         await cache.put(
           itemKey,
           identity.stableKey,
@@ -426,6 +487,75 @@ class PanScrapeService {
     } catch (_) {
       return null;
     }
+  }
+
+  /// 女优名匹配（只问本地库，换库后负缓存复核用）：抛错
+  /// 按没匹配上处理，不问 JavDB、不走在线。
+  Future<PanActressMatch?> _matchActressLocal(String name) async {
+    try {
+      return await _matcher.matchLocal(name);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 女优匹配结果 → 刮削元数据（女优分支与换库复核共用）：
+  /// 标题与 actresses 用库里规范名，卡面图头像优先。
+  PanScrapedMeta _metaOfActressMatch(PanActressMatch matched) =>
+      PanScrapedMeta(
+        title: matched.canonicalName,
+        cover: matched.cover,
+        poster: matched.displayCover,
+        actresses: [matched.canonicalName],
+        actressAvatars: matched.avatar.isNotEmpty
+            ? {matched.canonicalName: matched.avatar}
+            : const {},
+        sourceSite: matched.sourceSite,
+        fieldSources: {
+          'title': matched.sourceSite,
+          'cover': matched.sourceSite,
+          'actresses': matched.sourceSite,
+        },
+      );
+
+  /// 换库后负缓存复核（2026-12-11 追补令：刮削侧读导入库、
+  /// 本地优先）：负记录只说明「写记录时本地＋在线都没查到」。
+  /// 导入换库后本地数据变了，旧负不能再否决本地——库文件
+  /// mtime 比记录写下时间新（＝换过库）时，只重查本地：
+  /// - 女优名走匹配器本地路（演员库），带番号的走 local
+  ///   适配器（演员库 entriesForCodes）；
+  /// - 本地命中回元数据（调用方覆盖旧负回正）；本地仍查不
+  ///   到回 null（调用方认旧负，不走在线——在线侧写记录时
+  ///   已查过，6h 内不重复打）。
+  /// 没本地源（普通影视／国产标题型：本地库是番号／人名
+  /// 键的，查不了）或库没换过，直接回 null。
+  Future<PanScrapedMeta?> _recheckLocalAfterDbChange(
+    PanScrapeIdentity identity,
+    int atMs,
+  ) async {
+    final hasLocalSource =
+        identity.kind == PanScrapeKind.actress ||
+        (identity.code != null && identity.code!.isNotEmpty);
+    if (!hasLocalSource) return null;
+    bool changed;
+    try {
+      changed = await _localDbChangedSince(atMs);
+    } catch (_) {
+      changed = false;
+    }
+    if (!changed) return null;
+    if (identity.kind == PanScrapeKind.actress) {
+      final name = identity.actressName ?? identity.rawName;
+      final matched = await _matchActressLocal(name);
+      if (matched == null) return null;
+      return _metaOfActressMatch(matched);
+    }
+    final localAdapter = adapters['local'];
+    if (localAdapter == null) return null;
+    final fetched = await _fetchWithRateLimit(localAdapter, identity);
+    final meta = fetched.meta;
+    if (meta == null || meta.isEmpty) return null;
+    return meta;
   }
 
   /// 没刮到的原因（写进负缓存记录，墙上未识别卡面直接给
