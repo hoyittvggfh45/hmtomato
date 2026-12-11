@@ -1176,4 +1176,40 @@ void main() {
       expect(rig.listerCalls.length, greaterThan(listerBefore));
     });
   });
+
+  group('识别修复 1283：广告不入队、父女优透传', () {
+    test('广告关键词文件名不入刮削队列、不占刮削次数', () async {
+      final rig = Rig(handler: (_) async => metaOk);
+      await rig.queue.restore();
+      rig.queue.onLoggedInProviders({'pan115'});
+      await settle();
+      final enqueued = rig.queue.offerFiles(
+        'pan115',
+        folderId: 'root',
+        folderName: '',
+        files: [file('ad1', '開元棋牌.mp4')],
+      );
+      expect(enqueued, isEmpty);
+      await rig.tick();
+      expect(rig.adapter.calls, 0);
+    });
+
+    test('女优文件夹内文件：链查不到也按文件夹关联到该女优', () async {
+      final rig = Rig(handler: (_) async => null);
+      await rig.queue.restore();
+      rig.queue.onLoggedInProviders({'pan115'});
+      await settle();
+      rig.queue.offerFiles(
+        'pan115',
+        folderId: 'f1',
+        folderName: '瀬戸環奈',
+        files: [file('v1', 'odnbt.com@OFJE588')],
+      );
+      await rig.tick();
+      final record = await rig.queue.service.cache.byItem('pan115|pan115:v1');
+      expect(record, isNotNull);
+      expect(record!.meta, isNotNull);
+      expect(record.meta!.actresses, contains('瀬戸環奈'));
+    });
+  });
 }

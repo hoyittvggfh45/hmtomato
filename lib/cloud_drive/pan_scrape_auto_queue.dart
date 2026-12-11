@@ -1278,6 +1278,12 @@ class PanScrapeAutoQueue {
         continue;
       }
       if (_doneFp[itemKey] == fingerprint) continue; // 指纹增量跳过
+      // 明确广告关键词（2026-12-11）：不入刮削队列、不占刮削
+      // 次数；指纹记下，改名前不再反复入队。
+      if (panNameHasAdKeyword(file.name)) {
+        _doneFp[itemKey] = fingerprint;
+        continue;
+      }
       if (_enqueueScrape(
         providerId,
         file,
@@ -1396,12 +1402,22 @@ class PanScrapeAutoQueue {
   Future<void> _runJob(PanAutoJob job) async {
     try {
       final identity = panIdentify(job.name);
+      // 父文件夹是纯女优名时把人名透传给服务层（2026-12-11）：
+      // 夹内文件链查不到时按文件夹归属关联，不进未识别。
+      final parent = job.folderName.isEmpty
+          ? null
+          : panIdentify(job.folderName);
+      final parentActressName =
+          parent != null && parent.kind == PanScrapeKind.actress
+          ? parent.actressName
+          : null;
       // 看门狗：单件刮削到时按抛错退避（超时本身不取消底层
       // 取数，结果丢弃、只记一次错；耗尽后掉队由续跑再喂）。
       final outcome = await _service
           .scrape(
             identity,
             itemKey: job.itemKey,
+            parentActressName: parentActressName,
             // 首跑绕缓存：新指纹。链真跑过后的重试也绕：服务
             // 的负缓存只说明「上次没刮到」，队列的终局判定要
             // 的是链真跑的次数，不能被负缓存顶成无限等待。

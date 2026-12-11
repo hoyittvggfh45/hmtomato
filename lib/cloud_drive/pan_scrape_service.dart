@@ -155,6 +155,9 @@ class PanScrapeService {
     PanScrapeIdentity identity, {
     required String itemKey,
     bool force = false,
+    // 父文件夹是纯女优名时传该女优名（自动队列从文件夹名识别后
+    // 传入）：链查不到时据此关联，不编造。
+    String? parentActressName,
   }) async {
     // 成人链总开关：关了就不刮成人型（不发请求、不写负
     // 缓存——开关重开后应能立即刮）。
@@ -275,6 +278,46 @@ class PanScrapeService {
     }
     merged ??= bySite.isEmpty ? null : PanScrapeMerger.merge(bySite, settings);
     if (merged != null && merged.isEmpty) merged = null;
+
+    // 父文件夹是纯女优名（2026-12-11 报障）：文件夹名是用户
+    // 自己分的归属，不是编的数据——链查不到 / 查到了没女优
+    // 时按文件夹归属关联，不让它掉进「未识别」。
+    final parentName = (parentActressName ?? '').trim();
+    if (parentName.isNotEmpty) {
+      if (merged == null) {
+        merged = PanScrapedMeta(
+          title: effective.rawName,
+          actresses: [parentName],
+          sourceSite: 'folder',
+          fieldSources: const {'title': 'file', 'actresses': 'folder'},
+        );
+      } else if (merged.actresses.isEmpty) {
+        merged = PanScrapedMeta(
+          title: merged.title,
+          originalTitle: merged.originalTitle,
+          cover: merged.cover,
+          poster: merged.poster,
+          coverNoWatermark: merged.coverNoWatermark,
+          stills: merged.stills,
+          overview: merged.overview,
+          actresses: [parentName],
+          actressAvatars: merged.actressAvatars,
+          rating: merged.rating,
+          releaseDate: merged.releaseDate,
+          series: merged.series,
+          maker: merged.maker,
+          director: merged.director,
+          durationMinutes: merged.durationMinutes,
+          code: merged.code,
+          tmdbId: merged.tmdbId,
+          sourceSite: merged.sourceSite,
+          fieldSources: {
+            ...merged.fieldSources,
+            'actresses': 'folder',
+          },
+        );
+      }
+    }
 
     // 头像补缺：合并后仍缺头像的女优名，按 gFriends 等
     // 头像源补（注入了 filler 才做；补不到留空不编造）。

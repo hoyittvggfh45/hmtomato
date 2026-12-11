@@ -19,6 +19,7 @@ import 'package:flutter/material.dart';
 import '../models/media_item.dart';
 import '../widgets/home/home_media_card.dart';
 import '../widgets/home/home_shelf.dart';
+import 'cloud_drive_types.dart';
 import 'cloud_filename.dart';
 import 'pan_scrape_ad_disposal.dart' show panAdCollectionLabel;
 import 'pan_scrape_archive.dart';
@@ -439,6 +440,28 @@ PanMediaWallData buildPanMediaWall({
     final split = itemKey.indexOf('|');
     final providerId = itemKey.substring(0, split);
     final itemId = itemKey.substring(split + 1);
+    if (panNameHasAdKeyword(record.fileName)) {
+      // 明确广告关键词（2026-12-11）：不进影视分组与未识别，
+      // 进广告组（与虚拟处置同一落点，文件本身不动）。
+      ads.add(
+        toEntry(
+          itemKey,
+          providerId,
+          itemId,
+          record,
+          record.meta == null
+              ? 'unidentified'
+              : panClassify(
+                  panIdentityFromStableKey(
+                    record.identityKey,
+                    meta: record.meta,
+                  ),
+                  record.meta,
+                ),
+        ),
+      );
+      continue;
+    }
     if (record.meta == null) {
       negatives.add(toEntry(itemKey, providerId, itemId, record, 'unidentified'));
       continue;

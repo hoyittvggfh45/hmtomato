@@ -1941,7 +1941,9 @@ class CloudDriveEngine {
     }
     final file = entry.file;
     if (file.isFolder) {
-      return DramaDetail(drama, const [], warning: '文件夹请点卡片下钻浏览');
+      // 文件夹详情（2026-12-11 报障：BAB-188 夹详情「暂无剧集」）：
+      // 现取夹内视频当剧集列出来，可播；取不到如实报原因，不编集。
+      return _folderDetail(drama, file, providerIdOf(drama.source));
     }
     final tags = <DetailTag>[
       DetailTag(id: 'kind', name: _kindLabel(file.kind)),
@@ -1970,6 +1972,67 @@ class CloudDriveEngine {
           tags: tags,
         );
     }
+  }
+
+  /// 文件夹详情：现取夹内第一页，把可见视频当剧集列出来（与
+  /// 目录页同一过滤：非视频/推广文件不进、疑似广告默认藏）。
+  /// 子项逐条记进卡片缓存，选集点开直接能播；夹里没有视频、
+  /// 取数失败都如实报，不编集。
+  Future<DramaDetail> _folderDetail(
+    Drama drama,
+    CloudDriveFile folder,
+    String providerId,
+  ) async {
+    final provider = _provider(providerId);
+    if (provider == null) {
+      return DramaDetail(drama, const [], warning: '文件夹请点卡片下钻浏览');
+    }
+    CloudFolderPage page;
+    try {
+      page = await provider.listFolder(
+        _httpClient,
+        _credentials(providerId),
+        folder.id,
+        1,
+      );
+    } on CloudDriveException catch (e) {
+      return DramaDetail(drama, const [], warning: '文件夹内容取不到：${e.message}');
+    } on AppFailure catch (e) {
+      return DramaDetail(drama, const [], warning: '文件夹内容取不到：${e.message}');
+    } catch (e) {
+      return DramaDetail(drama, const [], warning: '文件夹内容取不到：$e');
+    }
+    final videos = <CloudDriveFile>[];
+    for (final child in page.files) {
+      if (child.isFolder) continue;
+      if (child.kind != CloudFileKind.video) continue;
+      if (!isListableDriveFile(child)) continue;
+      if (isSuspectedAdVideo(child) && !_showSuspectedAds()) continue;
+      videos.add(child);
+    }
+    if (videos.isEmpty) {
+      return DramaDetail(drama, const [], warning: '文件夹里没有视频');
+    }
+    for (final video in videos) {
+      _remember(
+        dramaId(providerId, video.id),
+        video,
+        CloudCoverSource.placeholder,
+        parentFolderId: folder.id,
+      );
+    }
+    return DramaDetail(
+      drama,
+      [
+        for (var i = 0; i < videos.length; i++)
+          Episode({'id': videos[i].id, 'title': videos[i].name}, i + 1),
+      ],
+      backdrop: drama.cover,
+      tags: const [
+        DetailTag(id: 'kind', name: '视频'),
+        DetailTag(id: 'group', name: '文件夹'),
+      ],
+    );
   }
 
   /// 光盘详情：现取光盘文件夹内容找正片文件。

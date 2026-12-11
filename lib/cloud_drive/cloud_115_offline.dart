@@ -135,6 +135,25 @@ RegExpMatch? _pan115GuardedFirst(
   return null;
 }
 
+/// 站点广告域名正则（与 pan_scrape_identify 的 _adDomainPattern
+/// 同口径：域名段 + 常见 TLD；只剥带点的域名段，不动无点文本）。
+final _panAdDomainPattern = RegExp(
+  r'[\w-]+(?:\.[\w-]+)*\.(?:com|net|org|cc|xyz|tv|la|app|club|site|info|io|me|co|top|vip|live|online)(?:\.cn)?',
+  caseSensitive: false,
+);
+
+/// 剥站点广告域名前缀（2026-12-11 刮削识别报障）：
+/// `xxx.com@CODE`、`xxx.com CODE`、`xxx.com 386839.xyz CODE`
+/// 这类发布式名前缀。必须在“去扩展名”之前剥——否则
+/// lastIndexOf('.') 会把 `.com` 当扩展名，把后面的真番号一起
+/// 截掉（`odnbt.com@OFJE588` → `ODNBT` 提不到；
+/// `madoubt.com 386839.xyz KAM-279` → `MADOUBT.COM 386839`
+/// 再错提 `COM-386839`）。番号本身不含点，不会误伤。
+String panStripAdDomains(String name) {
+  final text = name.replaceAll(_panAdDomainPattern, ' ');
+  return text.replaceAll(RegExp(r'\s+'), ' ').trim();
+}
+
 /// 从文件名提番号（照星辰115 CodeExtractor.kt 逐条移植：
 /// FC2-PPV / FC2 / HEYZO / 日期型 8 位与 6 位 / Heydouga /
 /// 数字开头型 / 标准型 / 前缀带数字型 / 无分隔符型 /
@@ -142,6 +161,9 @@ RegExpMatch? _pan115GuardedFirst(
 /// 校验不过落到下一条制式）。提不到回 null。
 String? pan115ExtractCode(String fileName) {
   var name = _pan115HalfWidth(fileName);
+  // 先剥广告域名再去扩展名（见 panStripAdDomains：.com 当
+  // 扩展名截断会连真番号一起丢掉）。
+  name = panStripAdDomains(name);
   final dot = name.lastIndexOf('.');
   if (dot >= 0) name = name.substring(0, dot);
   name = name.toUpperCase();
