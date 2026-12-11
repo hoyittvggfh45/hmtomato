@@ -340,10 +340,29 @@ bool _wallRecordOutranks(PanScrapeCacheRecord next, PanScrapeCacheRecord prev) {
       fileExtension(next.fileName).isNotEmpty && !nextVideo;
   final prevNonVideoFile =
       fileExtension(prev.fileName).isNotEmpty && !prevVideo;
+  // 确定性广告记录（关键词/品牌域名/小 mp4/短 mp4）同钥匙撞上正片
+  // 记录时不顶掉正片：广告只是同名/同码的另一份文件，正片优先
+  // （2026-12-11 vip1129 报障补；小 mp4 带真番号时同理）。
+  final nextAd = _isDeterministicAdRecord(next);
+  final prevAd = _isDeterministicAdRecord(prev);
+  if (nextAd && !prevAd) return false;
+  if (prevAd && !nextAd) return true;
   if (nextVideo && prevNonVideoFile) return true;
   if (nextNonVideoFile && prevVideo) return false;
   return next.atMs >= prev.atMs;
 }
+
+/// 墙上确定性广告判定（与下面第一道门同一口径）：关键词、品牌
+/// 域名、mp4 小于 80MB、mp4 时长 ≤30 秒，任一命中即广告。
+bool _isDeterministicAdRecord(PanScrapeCacheRecord record) =>
+    panNameHasAdKeyword(record.fileName) ||
+    panNameHasAdBrandDomain(record.fileName) ||
+    panNameIsAdDomainFile(record.fileName) ||
+    panMp4IsSmallOrShortAd(
+      name: record.fileName,
+      sizeBytes: record.sizeBytes,
+      durationSeconds: record.durationSeconds,
+    );
 
 /// 组墙（纯函数）：缓存记录 → 海报墙数据。
 ///
@@ -357,6 +376,8 @@ bool _wallRecordOutranks(PanScrapeCacheRecord next, PanScrapeCacheRecord prev) {
 ///   各自成条；
 /// - 正记录按 panClassify 分组（组序照 12 类定稿序），
 ///   判未识别的正记录落「其他」组；负记录进未识别组；
+/// - 确定性广告（关键词/品牌域名/裸域名文件/mp4 小于 80MB/
+///   mp4 时长 ≤30 秒）进广告组；同钥匙去重时广告记录不顶正片；
 /// - 影视分组只收视频类：广告类扩展名（txt/html/apk/exe）
 ///   进广告组，其它已知非视频类（字幕/音频/图片等）进其他组；
 /// - hero／最近更新按 atMs 倒序；组内同一口径倒序。
@@ -450,10 +471,20 @@ PanMediaWallData buildPanMediaWall({
     final providerId = itemKey.substring(0, split);
     final itemId = itemKey.substring(split + 1);
     if (panNameHasAdKeyword(record.fileName) ||
-        panNameIsAdDomainFile(record.fileName)) {
-      // 明确广告关键词（2026-12-11）或文件名本身就是广告域名
-      // （2026-12-11 xuu62.com.mp4 报障）：不进影视分组与未识别，
-      // 进广告组（与虚拟处置同一落点，文件本身不动）。
+        panNameHasAdBrandDomain(record.fileName) ||
+        panNameIsAdDomainFile(record.fileName) ||
+        panMp4IsSmallOrShortAd(
+          name: record.fileName,
+          sizeBytes: record.sizeBytes,
+          durationSeconds: record.durationSeconds,
+        )) {
+      // 明确广告关键词（2026-12-11）或品牌域名（2026-12-11
+      // vip1129 报障）或文件名本身就是广告域名（2026-12-11
+      // xuu62.com.mp4 报障）或 mp4 小于 80MB / 时长 ≤30 秒
+      // （2026-12-11 用户令，硬口径）：不进影视分组与未识别，
+      // 进广告组（与虚拟处置同一落点，文件本身不动）。大小/
+      // 时长未知（老记录、手动重刮没带）时不按大小/时长拦，
+      // 只按文件名口径走。
       ads.add(
         toEntry(
           itemKey,

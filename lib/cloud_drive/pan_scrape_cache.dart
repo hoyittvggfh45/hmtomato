@@ -21,11 +21,23 @@ class PanScrapeCacheRecord {
     this.folderId = '',
     this.folderPath = '',
     this.reason = '',
+    // 原始文件大小（字节；0 = 未知——老记录与没带大小的新记录
+    // 都读 0，墙上大小口径只看 >0 的值，未知不拦）。
+    this.sizeBytes = 0,
+    // 原始文件时长（秒；null = 未知——老记录与没带时长的新记录
+    // 都读 null，墙上时长口径只看非 null 的值，未知不拦）。
+    this.durationSeconds,
   });
 
   final int atMs;
   final String identityKey;
   final PanScrapedMeta? meta;
+
+  /// 原始文件大小（字节），0 表示未知。
+  final int sizeBytes;
+
+  /// 原始文件时长（秒），null 表示未知。
+  final int? durationSeconds;
 
   /// 未刮到的原因（2026-12-10 女优名识别追加：认不出的
   /// 不再只丢进未识别——原因写进记录，墙上未识别卡面直
@@ -66,6 +78,8 @@ class PanScrapeCacheRecord {
         folderId: folderId,
         folderPath: folderPath,
         reason: reason,
+        sizeBytes: sizeBytes,
+        durationSeconds: durationSeconds,
       );
 
   PanScrapeCacheRecord withLocation(String folderId, String folderPath) =>
@@ -78,6 +92,8 @@ class PanScrapeCacheRecord {
         folderId: folderId,
         folderPath: folderPath,
         reason: reason,
+        sizeBytes: sizeBytes,
+        durationSeconds: durationSeconds,
       );
 
   Map<String, dynamic> toJson() => {
@@ -89,6 +105,8 @@ class PanScrapeCacheRecord {
     if (folderId.isNotEmpty) 'fid': folderId,
     if (folderPath.isNotEmpty) 'fpath': folderPath,
     if (reason.isNotEmpty) 'rsn': reason,
+    if (sizeBytes > 0) 'sz': sizeBytes,
+    if (durationSeconds != null) 'dur': durationSeconds,
   };
 
   factory PanScrapeCacheRecord.fromJson(Map<String, dynamic> json) {
@@ -104,6 +122,8 @@ class PanScrapeCacheRecord {
       folderId: json['fid']?.toString() ?? '',
       folderPath: json['fpath']?.toString() ?? '',
       reason: json['rsn']?.toString() ?? '',
+      sizeBytes: (json['sz'] as num?)?.toInt() ?? 0,
+      durationSeconds: (json['dur'] as num?)?.toInt(),
     );
   }
 }
@@ -120,13 +140,19 @@ abstract class PanScrapeCache {
   /// 写一条记录。[fileName] 是原始文件名（海报墙直达种子
   /// 用）；为空时保留旧记录已有的文件名，不冲掉。[reason]
   /// 是没刮到的原因（只负记录有意义，正记录为空；重刮写
-  /// 正记录时原因清掉、写负记录时按新原因覆盖）。
+  /// 正记录时原因清掉、写负记录时按新原因覆盖）。[sizeBytes]
+  /// / [durationSeconds] 是原始文件的大小/时长（墙上 mp4
+  /// 大小/时长广告口径用）：没给时保留旧记录已有的值——
+  /// 多媒体页手动重刮手里没有原始文件，不知道大小/时长，
+  /// 不能把已记的值清掉。
   Future<void> put(
     String itemKey,
     String identityKey,
     PanScrapedMeta? meta, {
     String fileName = '',
     String reason = '',
+    int sizeBytes = 0,
+    int? durationSeconds,
   });
 
   /// 给条目打归档标记（记录不存在时不动）。同一条目重复
@@ -247,6 +273,8 @@ class PanScrapePrefsCache implements PanScrapeCache {
     PanScrapedMeta? meta, {
     String fileName = '',
     String reason = '',
+    int sizeBytes = 0,
+    int? durationSeconds,
   }) async {
     await _ensureLoaded();
     final previous = _items![itemKey];
@@ -269,6 +297,18 @@ class PanScrapePrefsCache implements PanScrapeCache {
       folderPath: previous != null && previous.identityKey == identityKey
           ? previous.folderPath
           : '',
+      // 大小/时长同口径保留：没给新值且钥匙没变时保留旧值
+      // （多媒体页手动重刮手里没有原始文件）；钥匙变了
+      // （改名/换内容）旧值作废、按新值（未知即 0/null）。
+      sizeBytes: sizeBytes > 0
+          ? sizeBytes
+          : (previous != null && previous.identityKey == identityKey
+                ? previous.sizeBytes
+                : 0),
+      durationSeconds: durationSeconds ??
+          (previous != null && previous.identityKey == identityKey
+              ? previous.durationSeconds
+              : null),
       // 原因同口径：正记录清掉；负记录用新原因，没给新原因
       // 且钥匙没变时保留旧原因（调用方没算原因不等于没原因）。
       reason: meta != null
@@ -359,6 +399,8 @@ class PanScrapeMemoryCache implements PanScrapeCache {
     PanScrapedMeta? meta, {
     String fileName = '',
     String reason = '',
+    int sizeBytes = 0,
+    int? durationSeconds,
   }) async {
     final previous = _items[itemKey];
     _items[itemKey] = PanScrapeCacheRecord(
@@ -376,6 +418,15 @@ class PanScrapeMemoryCache implements PanScrapeCache {
       folderPath: previous != null && previous.identityKey == identityKey
           ? previous.folderPath
           : '',
+      sizeBytes: sizeBytes > 0
+          ? sizeBytes
+          : (previous != null && previous.identityKey == identityKey
+                ? previous.sizeBytes
+                : 0),
+      durationSeconds: durationSeconds ??
+          (previous != null && previous.identityKey == identityKey
+              ? previous.durationSeconds
+              : null),
       // 原因同口径：正记录清掉；负记录用新原因，没给新原因
       // 且钥匙没变时保留旧原因。
       reason: meta != null

@@ -22,13 +22,12 @@ import 'package:fqapp/cloud_drive/cloud_drive_types.dart';
 import 'package:fqapp/cloud_drive/cloud_providers.dart';
 import 'package:fqapp/cloud_drive/pan_media_wall.dart';
 import 'package:fqapp/cloud_drive/pan_scrape_adapter.dart';
+import 'package:fqapp/cloud_drive/pan_scrape_auto_queue.dart';
 import 'package:fqapp/cloud_drive/pan_scrape_cache.dart';
 import 'package:fqapp/cloud_drive/pan_scrape_identify.dart';
 import 'package:fqapp/cloud_drive/pan_scrape_models.dart';
 import 'package:fqapp/cloud_drive/pan_scrape_service.dart';
 import 'package:fqapp/cloud_drive/pan_scrape_settings.dart';
-import 'package:fqapp/models/media_item.dart';
-import 'package:fqapp/services/drama_site_content.dart';
 import 'package:fqapp/services/film_detail_fill.dart';
 
 class _NullAdapter extends PanScrapeAdapter {
@@ -613,6 +612,353 @@ void main() {
           filmGroups.expand((g) => g.entries).map((e) => e.itemKey);
       expect(filmKeys, contains('stub|v1'));
       expect(filmKeys, isNot(contains('stub|s1')));
+    });
+  });
+
+  group('品牌域名与 mp4 大小/时长广告（2026-12-11 vip1129 报障）', () {
+    test('根因钉死：vip1129 只有荷官一个词，裸域名不命中、旧评分单信号不判', () {
+      const name = '美女荷官竟然被…vip1129.mp4';
+      // 关键词表里「赌场」在、「荷官」不在，7 个博彩词一个没有。
+      expect(panNameHasAdKeyword(name), isTrue);
+      // 整文件名不是裸域名（前面带中文标题）。
+      expect(panNameIsAdDomainFile(name), isFalse);
+      // 旧疑似评分要名字＋大小/时长两个信号：大小未知或偏大时
+      // 名字 1 分也判不出——这就是它混进 SONE-351 第 1 集的原因。
+      expect(scoreAdVideo(name: name, sizeBytes: 0).suspected, isFalse);
+      expect(
+        scoreAdVideo(name: name, sizeBytes: 100 * 1024 * 1024).suspected,
+        isFalse,
+      );
+    });
+
+    test('品牌域名命中：标题后缀品牌 token、带 TLD 的域名子串', () {
+      expect(panNameHasAdBrandDomain('美女荷官竟然被…vip1129.mp4'), isTrue);
+      expect(panNameHasAdBrandDomain('美女荷官vip1129.com.mp4'), isTrue);
+      expect(panNameHasAdBrandDomain('xxx.vip1129.com.mp4'), isTrue);
+      expect(panNameHasAdBrandDomain('xuu62.com.mp4'), isTrue);
+    });
+
+    test('品牌域名不误伤：番号片、@域名正片、域名前缀真番号、裸码', () {
+      expect(panNameHasAdBrandDomain('same-044.mp4'), isFalse);
+      expect(panNameHasAdBrandDomain('SONE-351.mp4'), isFalse);
+      expect(panNameHasAdBrandDomain('kcf9.com@SONE-351.mp4'), isFalse);
+      expect(panNameHasAdBrandDomain('odnbt.com@OFJE588.mp4'), isFalse);
+      expect(
+        panNameHasAdBrandDomain('madoubt.com 386839.xyz KAM-279.mp4'),
+        isFalse,
+      );
+      expect(panNameHasAdBrandDomain('OFJE588.mp4'), isFalse);
+      expect(panNameHasAdBrandDomain('my.movie.mp4'), isFalse);
+      expect(panNameHasAdBrandDomain('com.mp4'), isFalse);
+      expect(panNameHasAdBrandDomain('192.168.1.1.mp4'), isFalse);
+    });
+
+    test('关键词新增：荷官/发牌命中，正常标题不误伤', () {
+      expect(panNameHasAdKeyword('美女荷官.mp4'), isTrue);
+      expect(panNameHasAdKeyword('真人发牌.mp4'), isTrue);
+      expect(panNameHasAdKeyword('棋逢对手.2023.1080p.mkv'), isFalse);
+      expect(panNameHasAdKeyword('SONE-351.mp4'), isFalse);
+    });
+
+    test('mp4 大小/时长硬口径：79MB 与 30 秒判，80MB 与 31 秒保留', () {
+      const mb = 1024 * 1024;
+      expect(panMp4IsSmallOrShortAd(name: 'a.mp4', sizeBytes: 79 * mb), isTrue);
+      expect(
+        panMp4IsSmallOrShortAd(name: 'a.mp4', sizeBytes: 80 * mb),
+        isFalse,
+      );
+      expect(
+        panMp4IsSmallOrShortAd(name: 'a.mp4', durationSeconds: 30),
+        isTrue,
+      );
+      expect(
+        panMp4IsSmallOrShortAd(name: 'a.mp4', durationSeconds: 31),
+        isFalse,
+      );
+      // 只看 mp4，不扩到其它视频格式。
+      expect(
+        panMp4IsSmallOrShortAd(name: 'a.mkv', sizeBytes: 79 * mb),
+        isFalse,
+      );
+      expect(
+        panMp4IsSmallOrShortAd(name: 'a.mkv', durationSeconds: 30),
+        isFalse,
+      );
+      // 未知不拦：大小未知（0）且时长未知（null）时不判。
+      expect(panMp4IsSmallOrShortAd(name: 'a.mp4'), isFalse);
+      expect(
+        panMp4IsSmallOrShortAd(
+          name: 'a.mp4',
+          sizeBytes: 0,
+          durationSeconds: null,
+        ),
+        isFalse,
+      );
+      // 任一命中即判。
+      expect(
+        panMp4IsSmallOrShortAd(
+          name: 'a.mp4',
+          sizeBytes: 79 * mb,
+          durationSeconds: 3600,
+        ),
+        isTrue,
+      );
+      expect(
+        panMp4IsSmallOrShortAd(
+          name: 'a.mp4',
+          sizeBytes: 500 * mb,
+          durationSeconds: 30,
+        ),
+        isTrue,
+      );
+    });
+
+    test('墙上 79MB mp4 进广告组、80MB 保留；30 秒进广告组、31 秒保留', () {
+      const mb = 1024 * 1024;
+      final wall = buildPanMediaWall(
+        records: {
+          'stub|small': const PanScrapeCacheRecord(
+            atMs: 5,
+            identityKey: 'code:SMALL-001',
+            meta: PanScrapedMeta(title: 'SMALL-001', cover: 'c', poster: 'p'),
+            fileName: 'SMALL-001.mp4',
+            sizeBytes: 79 * mb,
+          ),
+          'stub|big': const PanScrapeCacheRecord(
+            atMs: 4,
+            identityKey: 'code:BIG-001',
+            meta: PanScrapedMeta(title: 'BIG-001', cover: 'c', poster: 'p'),
+            fileName: 'BIG-001.mp4',
+            sizeBytes: 80 * mb,
+          ),
+          'stub|short': const PanScrapeCacheRecord(
+            atMs: 3,
+            identityKey: 'code:SHORT-001',
+            meta: PanScrapedMeta(title: 'SHORT-001', cover: 'c', poster: 'p'),
+            fileName: 'SHORT-001.mp4',
+            sizeBytes: 500 * mb,
+            durationSeconds: 30,
+          ),
+          'stub|long': const PanScrapeCacheRecord(
+            atMs: 2,
+            identityKey: 'code:LONG-001',
+            meta: PanScrapedMeta(title: 'LONG-001', cover: 'c', poster: 'p'),
+            fileName: 'LONG-001.mp4',
+            sizeBytes: 500 * mb,
+            durationSeconds: 31,
+          ),
+          'stub|unknown': const PanScrapeCacheRecord(
+            atMs: 1,
+            identityKey: 'code:UNK-001',
+            meta: PanScrapedMeta(title: 'UNK-001', cover: 'c', poster: 'p'),
+            fileName: 'UNK-001.mp4',
+          ),
+        },
+        providerScope: {'stub'},
+      );
+      final filmKeys =
+          wall.groups.expand((g) => g.entries).map((e) => e.itemKey);
+      expect(
+        wall.ads.map((e) => e.itemKey),
+        containsAll(['stub|small', 'stub|short']),
+      );
+      expect(filmKeys, containsAll(['stub|big', 'stub|long', 'stub|unknown']));
+      expect(filmKeys, isNot(contains('stub|small')));
+      expect(filmKeys, isNot(contains('stub|short')));
+    });
+
+    test('墙上小 mp4 负记录也进广告组，不进未识别', () {
+      final wall = buildPanMediaWall(
+        records: {
+          'stub|n1': const PanScrapeCacheRecord(
+            atMs: 1,
+            identityKey: 'film:小广告片',
+            fileName: '小广告片.mp4',
+            sizeBytes: 79 * 1024 * 1024,
+          ),
+        },
+        providerScope: {'stub'},
+      );
+      expect(wall.ads.map((e) => e.itemKey), contains('stub|n1'));
+      expect(
+        wall.unidentified.map((e) => e.itemKey),
+        isNot(contains('stub|n1')),
+      );
+    });
+
+    test('同钥匙撞上：小 mp4 广告记录不顶掉正片', () {
+      final wall = buildPanMediaWall(
+        records: {
+          'stub|v1': const PanScrapeCacheRecord(
+            atMs: 1,
+            identityKey: 'code:SONE-351',
+            meta: PanScrapedMeta(title: 'SONE-351', cover: 'c', poster: 'p'),
+            fileName: 'SONE-351.mp4',
+            sizeBytes: 2000000000,
+          ),
+          'stub|v2': const PanScrapeCacheRecord(
+            atMs: 9,
+            identityKey: 'code:SONE-351',
+            meta: PanScrapedMeta(title: 'SONE-351', cover: 'c', poster: 'p'),
+            fileName: 'SONE-351.mp4',
+            sizeBytes: 79 * 1024 * 1024,
+          ),
+        },
+        providerScope: {'stub'},
+      );
+      final filmKeys =
+          wall.groups.expand((g) => g.entries).map((e) => e.itemKey);
+      expect(filmKeys, contains('stub|v1'));
+      expect(filmKeys, isNot(contains('stub|v2')));
+      expect(wall.ads.map((e) => e.itemKey), isNot(contains('stub|v2')));
+    });
+
+    test('SONE-351 文件夹详情：vip1129 广告与 30 秒、79MB mp4 不进剧集', () async {
+      final dir = await Directory.systemTemp.createTemp('scrape_admp4b_a_');
+      // vip1129 这条只有名字信号：2GB、3600 秒，大小/时长都不命中，
+      // 必须靠关键词＋品牌域名两道名字门拦。
+      const ad = CloudDriveFile(
+        id: 'ad1',
+        name: '美女荷官竟然被…vip1129.mp4',
+        isFolder: false,
+        kind: CloudFileKind.video,
+        sizeBytes: 2000000000,
+        durationSeconds: 3600,
+      );
+      const shorty = CloudDriveFile(
+        id: 'ad2',
+        name: 'short.mp4',
+        isFolder: false,
+        kind: CloudFileKind.video,
+        sizeBytes: 500000000,
+        durationSeconds: 25,
+      );
+      const small = CloudDriveFile(
+        id: 'ad3',
+        name: 'small.mp4',
+        isFolder: false,
+        kind: CloudFileKind.video,
+        sizeBytes: 79 * 1024 * 1024,
+        durationSeconds: 3600,
+      );
+      const main = CloudDriveFile(
+        id: 's1',
+        name: 'SONE-351.mp4',
+        isFolder: false,
+        kind: CloudFileKind.video,
+        sizeBytes: 1500000000,
+        durationSeconds: 3600,
+      );
+      final provider = _StubProvider()
+        ..folders['folder:SONE-351'] = [ad, shorty, small, main];
+      final engine = await _engine(provider, dir);
+      engine.seedFileEntry(
+        'stub',
+        const CloudDriveFile(
+          id: 'folder:SONE-351',
+          name: 'SONE-351',
+          isFolder: true,
+          kind: CloudFileKind.folder,
+        ),
+      );
+      const drama = Drama(
+        id: 'stub:folder:SONE-351',
+        source: 'cloud:stub',
+        title: 'SONE-351',
+        kind: 'folder',
+      );
+      final detail = await engine.detail(drama);
+      expect(detail.episodes, hasLength(1));
+      expect(detail.episodes.single.id, 's1');
+      expect(detail.episodes.single.title, 'SONE-351.mp4');
+      await dir.delete(recursive: true);
+    });
+
+    test('缓存记录大小/时长落盘往返，put 没给新值时保留旧值', () async {
+      const record = PanScrapeCacheRecord(
+        atMs: 1,
+        identityKey: 'code:SONE-351',
+        fileName: 'SONE-351.mp4',
+        sizeBytes: 79 * 1024 * 1024,
+        durationSeconds: 25,
+      );
+      final back = PanScrapeCacheRecord.fromJson(record.toJson());
+      expect(back.sizeBytes, 79 * 1024 * 1024);
+      expect(back.durationSeconds, 25);
+      final cache = PanScrapeMemoryCache();
+      await cache.put(
+        'stub|x',
+        'code:SONE-351',
+        null,
+        fileName: 'SONE-351.mp4',
+        sizeBytes: 79 * 1024 * 1024,
+        durationSeconds: 25,
+      );
+      // 同钥匙重 put 没给大小/时长：保留旧值（多媒体页手动重刮
+      // 手里没有原始文件，不能把已记的值清掉）。
+      await cache.put(
+        'stub|x',
+        'code:SONE-351',
+        null,
+        fileName: 'SONE-351.mp4',
+      );
+      final kept = await cache.byItem('stub|x');
+      expect(kept?.sizeBytes, 79 * 1024 * 1024);
+      expect(kept?.durationSeconds, 25);
+      // 钥匙变了（改名/换内容）：旧值作废。
+      await cache.put(
+        'stub|x',
+        'code:OTHER-001',
+        null,
+        fileName: 'OTHER-001.mp4',
+      );
+      final reset = await cache.byItem('stub|x');
+      expect(reset?.sizeBytes, 0);
+      expect(reset?.durationSeconds, isNull);
+    });
+
+    test('自动队列任务大小/时长落盘往返，老存档缺省未知', () {
+      final job = PanAutoJob(
+        providerId: 'stub',
+        fileId: 'f1',
+        name: 'a.mp4',
+        folderId: '0',
+        fingerprint: 'fp',
+        isFolder: false,
+        sizeBytes: 79 * 1024 * 1024,
+        durationSeconds: 25,
+      );
+      final back = PanAutoJob.fromJson(job.toJson());
+      expect(back.sizeBytes, 79 * 1024 * 1024);
+      expect(back.durationSeconds, 25);
+      final old = PanAutoJob.fromJson({
+        'p': 'stub',
+        'f': 'f1',
+        'n': 'a.mp4',
+        'dir': '0',
+        'fp': 'fp',
+        'a': 0,
+        'e': 0,
+        'w': 0,
+        'next': 0,
+      });
+      expect(old.sizeBytes, 0);
+      expect(old.durationSeconds, isNull);
+    });
+
+    test('服务层刮削把大小/时长写进缓存记录', () async {
+      final service = _service();
+      final outcome = await service.scrape(
+        panIdentify('SONE-351.mp4'),
+        itemKey: 'stub|s1',
+        sizeBytes: 79 * 1024 * 1024,
+        durationSeconds: 25,
+      );
+      // _NullAdapter 全回空，落负记录；大小/时长仍应随记录落盘。
+      expect(outcome.meta, isNull);
+      final record = await service.cache.byItem('stub|s1');
+      expect(record?.sizeBytes, 79 * 1024 * 1024);
+      expect(record?.durationSeconds, 25);
     });
   });
 }

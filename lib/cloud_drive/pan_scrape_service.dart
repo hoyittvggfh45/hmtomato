@@ -156,6 +156,12 @@ class PanScrapeService {
     // 父文件夹是纯女优名时传该女优名（自动队列从文件夹名识别后
     // 传入）：链查不到时据此关联，不编造。
     String? parentActressName,
+    // 原始文件的大小/时长（自动队列手里有原始文件时传入）：
+    // 写缓存时随记录落盘，墙上 mp4 大小/时长广告口径用；
+    // 没给时（多媒体页手动重刮手里没有原始文件）put 按旧值
+    // 保留口径处理，不清掉。
+    int sizeBytes = 0,
+    int? durationSeconds,
   }) async {
     // 成人链总开关：关了就不刮成人型（不发请求、不写负
     // 缓存——开关重开后应能立即刮）。
@@ -254,6 +260,8 @@ class PanScrapeService {
           identity.stableKey,
           meta,
           fileName: identity.rawName,
+          sizeBytes: sizeBytes,
+          durationSeconds: durationSeconds,
         );
         return _outcome(
           identity,
@@ -398,6 +406,8 @@ class PanScrapeService {
       merged,
       fileName: identity.rawName,
       reason: reason,
+      sizeBytes: sizeBytes,
+      durationSeconds: durationSeconds,
     );
     return _outcome(
       effective,

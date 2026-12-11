@@ -115,6 +115,11 @@ class PanAutoJob {
     this.nextAtMs = 0,
     this.forceFirst = false,
     this.ranChain = false,
+    // 原始文件的大小/时长（入队时从原始文件带入）：跑任务时
+    // 传给服务层写缓存，墙上 mp4 大小/时长广告口径用；
+    // 0/null = 入队时未知（老存档任务），不按大小/时长拦。
+    this.sizeBytes = 0,
+    this.durationSeconds,
   });
 
   final String providerId;
@@ -132,6 +137,12 @@ class PanAutoJob {
 
   /// 链真跑过且没刮到的次数（终局判定只认这个数）。
   int attempts;
+
+  /// 原始文件大小（字节），0 = 未知。
+  int sizeBytes;
+
+  /// 原始文件时长（秒），null = 未知。
+  int? durationSeconds;
 
   /// 链抛错的连续次数（抛错不算走完，只退避、不判终局）。
   int errorStreak;
@@ -165,6 +176,8 @@ class PanAutoJob {
     'next': nextAtMs,
     if (forceFirst) 'ff': 1,
     if (ranChain) 'rc': 1,
+    if (sizeBytes > 0) 'sz': sizeBytes,
+    if (durationSeconds != null) 'dur': durationSeconds,
   };
 
   factory PanAutoJob.fromJson(Map<String, dynamic> json) {
@@ -183,6 +196,8 @@ class PanAutoJob {
       nextAtMs: (json['next'] as num?)?.toInt() ?? 0,
       forceFirst: json['ff'] == 1,
       ranChain: json['rc'] == 1,
+      sizeBytes: (json['sz'] as num?)?.toInt() ?? 0,
+      durationSeconds: (json['dur'] as num?)?.toInt(),
     );
   }
 }
@@ -1280,10 +1295,13 @@ class PanScrapeAutoQueue {
         continue;
       }
       if (_doneFp[itemKey] == fingerprint) continue; // 指纹增量跳过
-      // 明确广告关键词（2026-12-11）或文件名本身就是广告域名
-      // （2026-12-11 xuu62.com.mp4 报障）：不入刮削队列、不占刮削
+      // 明确广告关键词（2026-12-11）或品牌域名（2026-12-11
+      // vip1129 报障）或文件名本身就是广告域名（2026-12-11
+      // xuu62.com.mp4 报障）：不入刮削队列、不占刮削
       // 次数；指纹记下，改名前不再反复入队。
-      if (panNameHasAdKeyword(file.name) || panNameIsAdDomainFile(file.name)) {
+      if (panNameHasAdKeyword(file.name) ||
+          panNameHasAdBrandDomain(file.name) ||
+          panNameIsAdDomainFile(file.name)) {
         _doneFp[itemKey] = fingerprint;
         continue;
       }
@@ -1337,6 +1355,8 @@ class PanScrapeAutoQueue {
         job.folderName = folderName;
         job.folderPath = folderPath;
         job.fingerprint = fingerprint;
+        job.sizeBytes = file.sizeBytes;
+        job.durationSeconds = file.durationSeconds;
         job.forceFirst = true;
         job.attempts = 0;
         job.errorStreak = 0;
@@ -1359,6 +1379,8 @@ class PanScrapeAutoQueue {
         folderPath: folderPath,
         fingerprint: fingerprint,
         isFolder: file.isFolder,
+        sizeBytes: file.sizeBytes,
+        durationSeconds: file.durationSeconds,
         // 已办账里有旧指纹、这次指纹变了（改名/换内容）：
         // 首跑强制绕缓存——刮削钥匙是文件名，旧结果作废。
         forceFirst:
@@ -1421,6 +1443,12 @@ class PanScrapeAutoQueue {
             identity,
             itemKey: job.itemKey,
             parentActressName: parentActressName,
+            // 大小/时长随任务带入服务层写缓存（墙上 mp4 大小/
+            // 时长广告口径用）；小 mp4 不在入队时跳过——用户令
+            // 是“判广告、归广告组”，得有记录墙才能归组，跳过
+            // 就没记录了（关键词/域名广告仍按 1284 口径入队跳过）。
+            sizeBytes: job.sizeBytes,
+            durationSeconds: job.durationSeconds,
             // 首跑绕缓存：新指纹。链真跑过后的重试也绕：服务
             // 的负缓存只说明「上次没刮到」，队列的终局判定要
             // 的是链真跑的次数，不能被负缓存顶成无限等待。

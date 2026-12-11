@@ -250,13 +250,31 @@ final _adNamePatterns = <Pattern>[
   RegExp(r'(最新地址|永久地址|防走失|请记住|点击进入|更多精彩|官方网址|备用地址|收藏地址)'),
   RegExp(r'(推广|广告|赞助商)', caseSensitive: false),
   // 明确的广告/博彩关键词（2026-12-11 用户令：只收明确词，
-  // 不扩到正常影片标题；「棋」单字不收，「棋牌」才收）。
-  RegExp(r'(棋牌|博彩|赌场|百家乐|六合彩|真人视讯|体育投注)'),
+  // 不扩到正常影片标题；「棋」单字不收，「棋牌」才收。
+  // 2026-12-11 vip1129 报障补：荷官/发牌——真人赌场推广片
+  // 的词，正常影片标题里基本不出现）。
+  RegExp('(${panAdKeywords.map(RegExp.escape).join('|')})'),
 ];
 
-/// 明确的广告/博彩关键词表（与 [_adNamePatterns] 里那条同表，
-/// 刮削墙凭它把这类条目归广告组、不进影视分组）。
-const panAdKeywords = ['棋牌', '博彩', '赌场', '百家乐', '六合彩', '真人视讯', '体育投注'];
+/// 明确的广告/博彩关键词表（[_adNamePatterns] 里那条由此表拼出，
+/// 单一来源，改表即改两处；刮削墙凭它把这类条目归广告组、
+/// 不进影视分组）。
+///
+/// 判定口径（2026-12-11）：命中任一词即判广告，不看有没有番号——
+/// 这些词是赌场/博彩推广语境词，在刮削面对的影片标题里基本不
+/// 出现；真带番号的正片标题里撞上这些词是极小概率，万一撞上也
+/// 只是进广告组、文件本身不动，仍可在广告组里找到。
+const panAdKeywords = [
+  '棋牌',
+  '博彩',
+  '赌场',
+  '百家乐',
+  '六合彩',
+  '真人视讯',
+  '体育投注',
+  '荷官',
+  '发牌',
+];
 
 /// 广告类文件扩展名（唯一来源：自动队列入队筛、
 /// 多媒体页重刮、刮削墙三处共用，别处不再另立表）。
@@ -313,6 +331,95 @@ bool panNameIsAdDomainFile(String name) {
   }
   return _panBareDomainPattern.hasMatch(text);
 }
+
+/// 文件名里含 TLD 的域名子串（[panAdDomainTlds] 同表）。
+final _adDomainSubstringPattern = RegExp(
+  '[A-Za-z0-9][A-Za-z0-9-]*(?:\\.[A-Za-z0-9-]+)*\\.(?:${panAdDomainTlds.join('|')})(?:\\.cn)?\\b',
+  caseSensitive: false,
+);
+
+/// 连写番号形（字母-数字，如 KAM-279、SONE-351）：域名只是前缀时
+/// 的护栏，见 [panNameHasAdBrandDomain]。
+final _hyphenatedCodePattern = RegExp(r'[A-Za-z]{2,}-\d{2,}');
+
+/// 尾部品牌 token：字母＋数字、无连字符，如 vip1129。
+final _trailingBrandTokenPattern = RegExp(r'([A-Za-z]{2,}\d{2,})$');
+
+/// 文件名里含广告品牌域名/域名子串（2026-12-11 用户真机报障：
+/// 刮削出的「美女荷官竟然被…vip1129.mp4」是 VIP1129.COM 真人
+/// 赌场推广片，进了 SONE-351 的第 1 集）。
+///
+/// 判定口径（与 [panNameIsAdDomainFile] 的区别：那条只认“整文件
+/// 名就是裸域名”，这条认“标题文字后面缀着品牌域名/品牌 token”）：
+/// - 先剥 @ 前的域名噪声（1283 口径：`kcf9.com@SONE-351` 的 @ 前
+///   只是噪声，不参与判定）；
+/// - 再剥一层尾部媒体扩展名；
+/// - 含 TLD 的域名子串（如 vip1129.com），或尾部品牌 token
+///   （字母＋数字、无连字符，如 …vip1129），即判广告；
+/// - 护栏：名里有连写番号形（KAM-279、SONE-351）时不判——域名
+///   只是前缀、后面有真番号（`madoubt.com 386839.xyz KAM-279`
+///   不命中）；整名就是一串码（OFJE588）时不判——那是裸番号，
+///   不是品牌。
+///
+/// 误判可能（必须如实说明）：标题文字后恰好缀着“字母＋数字”尾巴
+/// 的正常文件（如 “…abc123.mp4”）会被误判；文件本身不动，只是
+/// 进广告组、不进影视列表。
+bool panNameHasAdBrandDomain(String name) {
+  var text = name.trim();
+  final at = text.lastIndexOf('@');
+  if (at >= 0) text = text.substring(at + 1);
+  final dot = text.lastIndexOf('.');
+  if (dot > 0) {
+    final ext = text.substring(dot + 1).toLowerCase();
+    if (_videoExtensions.contains(ext) ||
+        _audioExtensions.contains(ext) ||
+        _imageExtensions.contains(ext) ||
+        _subtitleExtensions.contains(ext)) {
+      text = text.substring(0, dot);
+    }
+  }
+  // 有真番号形：域名只是前缀，不判。
+  if (_hyphenatedCodePattern.hasMatch(text)) return false;
+  for (final match in _adDomainSubstringPattern.allMatches(text)) {
+    if (!_hyphenatedCodePattern.hasMatch(text.substring(match.end))) {
+      return true;
+    }
+  }
+  final token = _trailingBrandTokenPattern.firstMatch(text);
+  if (token != null && token.start > 0) return true;
+  return false;
+}
+
+/// mp4 小于 80MB 一律是广告（2026-12-11 用户令，硬口径）；
+/// 30 秒及以下的 mp4 是广告推广片（2026-12-11 用户真机报障）。
+/// 只看 mp4，不扩到 mkv 等其它视频格式；大小未知（0）或时长
+/// 未知（null）时对应那条不拦——未知不等于小/短，走其它口径。
+const panSmallMp4AdMaxBytes = 80 * 1024 * 1024;
+const panShortMp4AdMaxSeconds = 30;
+
+/// mp4 确定性广告（大小/时长任一命中即判）：小于 80MB，或时长
+/// ≤30 秒。确定性判定，不靠第二信号、不用「疑似广告」开关。
+bool panMp4IsSmallOrShortAd({
+  required String name,
+  int sizeBytes = 0,
+  int? durationSeconds,
+}) {
+  if (fileExtension(name) != 'mp4') return false;
+  if (sizeBytes > 0 && sizeBytes < panSmallMp4AdMaxBytes) return true;
+  if (durationSeconds != null &&
+      durationSeconds <= panShortMp4AdMaxSeconds) {
+    return true;
+  }
+  return false;
+}
+
+/// 同 [panMp4IsSmallOrShortAd]，取网盘文件直判。
+bool panFileIsSmallOrShortMp4Ad(CloudDriveFile file) =>
+    panMp4IsSmallOrShortAd(
+      name: file.name,
+      sizeBytes: file.sizeBytes,
+      durationSeconds: file.durationSeconds,
+    );
 
 /// 疑似广告视频的判定结果。
 class AdVideoVerdict {
