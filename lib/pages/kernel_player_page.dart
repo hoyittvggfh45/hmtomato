@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../models/media_item.dart';
 import '../models/playlet_comment.dart';
 import '../models/series_detail.dart';
-import '../services/cultivation.dart';
 import '../services/drama_download_store.dart';
 import '../services/drama_downloader.dart';
 import '../services/library_store.dart';
@@ -50,7 +49,6 @@ class KernelPlayerPage extends StatelessWidget {
     this.hotCommentsLoader,
     this.interactionPosting,
     this.shortSeries = false,
-    this.cultivationCategory = CultivationCategory.video,
     this.aiGenerated = false,
     this.openFullScreen = false,
     this.popOnFullscreenExit = false,
@@ -79,11 +77,10 @@ class KernelPlayerPage extends StatelessWidget {
   final void Function(Chapter episode)? onSourceFailed;
   final Future<SeriesDetail> Function(String bookId)? seriesLoader;
   final Future<PlayletCommentPage> Function(DanmakuFetchRequest request)?
-      danmakuFetcher;
+  danmakuFetcher;
   final Future<PlayletCommentPage> Function(String seriesId, String vid)?
-      hotCommentsLoader;
+  hotCommentsLoader;
   final bool shortSeries;
-  final CultivationCategory cultivationCategory;
   final bool aiGenerated;
   final bool openFullScreen;
   final bool popOnFullscreenExit;
@@ -123,7 +120,6 @@ class KernelPlayerPage extends StatelessWidget {
       hotCommentsLoader: hotCommentsLoader,
       interactionPosting: interactionPosting,
       shortSeries: shortSeries,
-      cultivationCategory: cultivationCategory,
       aiGenerated: aiGenerated,
       openFullScreen: openFullScreen,
       popOnFullscreenExit: popOnFullscreenExit,
@@ -163,7 +159,6 @@ class KernelPlayerPage extends StatelessWidget {
           hotCommentsLoader: hotCommentsLoader,
           interactionPosting: interactionPosting,
           shortSeries: shortSeries,
-          cultivationCategory: cultivationCategory,
           aiGenerated: aiGenerated,
           openFullScreen: openFullScreen,
           popOnFullscreenExit: popOnFullscreenExit,
@@ -198,18 +193,10 @@ class KernelPlayerPage extends StatelessWidget {
         shortSeries: shortSeries,
         // A-B2：字幕偏移按站记忆的站点 key 透传 MPV 页。
         sourceScopeId: sourceScopeId,
-        onFallbackToExo: (episodeIndex, position) => _replaceWith(
-          context,
-          episodeIndex,
-          position,
-          forceExo: true,
-        ),
-        onSwitchToMdk: (episodeIndex, position) => _replaceWith(
-          context,
-          episodeIndex,
-          position,
-          forceExo: false,
-        ),
+        onFallbackToExo: (episodeIndex, position) =>
+            _replaceWith(context, episodeIndex, position, forceExo: true),
+        onSwitchToMdk: (episodeIndex, position) =>
+            _replaceWith(context, episodeIndex, position, forceExo: false),
         onSourceFailed: onSourceFailed,
         // 红果弹幕（运维三件批件二）：与 EXO 页同一份取数闭包，
         // MPV 页内自研弹幕层消费；非红果入口为 null、不画入口。
@@ -231,18 +218,10 @@ class KernelPlayerPage extends StatelessWidget {
         shortSeries: shortSeries,
         // A-B2：字幕偏移按站记忆的站点 key 透传 MDK 页。
         sourceScopeId: sourceScopeId,
-        onFallbackToExo: (episodeIndex, position) => _replaceWith(
-          context,
-          episodeIndex,
-          position,
-          forceExo: true,
-        ),
-        onSwitchKernel: (episodeIndex, position) => _replaceWith(
-          context,
-          episodeIndex,
-          position,
-          forceExo: false,
-        ),
+        onFallbackToExo: (episodeIndex, position) =>
+            _replaceWith(context, episodeIndex, position, forceExo: true),
+        onSwitchKernel: (episodeIndex, position) =>
+            _replaceWith(context, episodeIndex, position, forceExo: false),
         onSourceFailed: onSourceFailed,
       );
     }

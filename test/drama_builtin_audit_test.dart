@@ -12,8 +12,9 @@ class _FakeClient extends DramaSiteContentClient {
   final bool alive;
   _FakeClient(this.alive);
   @override
-  Future<List<DramaSiteCategory>> categories() async =>
-      const [DramaSiteCategory('all', '全部')];
+  Future<List<DramaSiteCategory>> categories() async => const [
+    DramaSiteCategory('all', '全部'),
+  ];
   @override
   Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async =>
       DramaSiteCatalogPage(
@@ -23,8 +24,7 @@ class _FakeClient extends DramaSiteContentClient {
         hasMore: false,
       );
   @override
-  Future<DramaSiteDetail> detail(String seriesId) =>
-      throw UnimplementedError();
+  Future<DramaSiteDetail> detail(String seriesId) => throw UnimplementedError();
   @override
   Future<DramaPlaySource> playSource(DramaSiteEpisode episode) =>
       throw UnimplementedError();
@@ -32,9 +32,9 @@ class _FakeClient extends DramaSiteContentClient {
 
 void main() {
   test('内置短剧清单完整：68 站无重 id、分类非空、短剧区 28 成人短剧 40', () {
-    final raw = jsonDecode(
-      File('assets/builtin_sites/modules.json').readAsStringSync(),
-    ) as Map<String, dynamic>;
+    final raw =
+        jsonDecode(File('assets/builtin_sites/modules.json').readAsStringSync())
+            as Map<String, dynamic>;
     final sites = (raw['sites'] as List).cast<Map<String, dynamic>>();
     expect(sites.length, 68);
     expect(sites.map((s) => s['id']).toSet().length, 68);
@@ -54,9 +54,25 @@ void main() {
 
   test('短剧区 Dart 直连站工厂不回 null（其余走 SourceRegistry 种子链）', () {
     const dartSites = [
-      'original', 'hongguo', 'hgtv', 'hgtvmirror', 'huangdou', 'huangju',
-      'yeguo', 'yaguo', 'maoguo', 'fanguo', 'guanguo', 'heguo', 'xingguo',
-      'huaguo', 'niuguo', 'wangguo', 'faguo', 'wuguo', 'huangdou_yh',
+      'original',
+      'hongguo',
+      'hgtv',
+      'hgtvmirror',
+      'huangdou',
+      'huangju',
+      'yeguo',
+      'yaguo',
+      'maoguo',
+      'fanguo',
+      'guanguo',
+      'heguo',
+      'xingguo',
+      'huaguo',
+      'niuguo',
+      'wangguo',
+      'faguo',
+      'wuguo',
+      'huangdou_yh',
     ];
     for (final id in dartSites) {
       expect(dramaSiteContentClient(id), isNotNull, reason: id);
@@ -65,15 +81,12 @@ void main() {
 
   test('成人档活站优先：前 8 站全死仍继续换站到活站', () async {
     final sites = [
-      for (var i = 0; i < 12; i++)
-        DramaSite('site$i', '🔞成人短剧$i'),
+      for (var i = 0; i < 12; i++) DramaSite('site$i', '🔞成人短剧$i'),
     ];
     final entries = await fetchAdultDramaMix(
-      xp: 1 << 30,
       sites: sites,
       random: Random(1),
-      clientForSite: (id) async =>
-          _FakeClient(int.parse(id.substring(4)) >= 8),
+      clientForSite: (id) async => _FakeClient(int.parse(id.substring(4)) >= 8),
     );
     // 洗牌后死活顺序不定，但试满六波内必轮到活站，不整档空。
     expect(entries, isNotEmpty);

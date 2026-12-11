@@ -2,12 +2,13 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../services/cultivation.dart';
 import '../services/file_text_picker.dart';
 import '../services/idj_plugin_store.dart';
 import 'series_detail/moyi_detail_theme.dart';
 import 'site_grid_dialog.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
+
 import 'xp/xp_window_kit.dart';
 
 /// 插件组件：已装插件的站网格由选站弹窗本体渲染（弹窗插件区只
@@ -36,16 +37,11 @@ import 'xp/xp_window_kit.dart';
 /// 这里挂过一道跟第 1 档走的成人闸（idjAdultGateOpen），已按令
 /// 整段摘除。
 
-/// 当前修为（界面判门禁用；服务未初始化时快照为初始值）。
-int currentCultivationXp() => CultivationService.instance.snapshot.totalXp;
-
 /// 已装插件 → 插件区站网格条目：只列启用、未损坏、能当站点用的
 /// （video / shortdrama）；成人与否不影响入列（见文件头注）。
 /// comic / live 已装但不进网格（本批未接内容链，市场行里如实标注）。
-/// [xp] 仅为兼容既有调用点保留，不再参与过滤。
 List<SiteGridEntry> pluginZoneEntriesFromInstalled(
   List<IdjInstalledPlugin> installed,
-  int xp,
 ) {
   return [
     for (final plugin in installed)

@@ -1,4 +1,4 @@
-import 'cultivation.dart';
+import 'site_id_utils.dart';
 
 /// 影视区站点短名：修仙版两段式「修仙词·短名」（见用户 2026-11-09
 /// 发的 4 张游戏版截图：深蓝紫底金字、站名本身很短、一眼看全，

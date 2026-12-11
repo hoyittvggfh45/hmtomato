@@ -18,6 +18,19 @@ void main() {
     expect(prefs.visibleIds, kBottomNavDefaultOrder);
   });
 
+  test('默认顺序含海阔页签且无游戏页签', () async {
+    expect(kBottomNavDefaultOrder, [
+      'home',
+      'drama',
+      'hiker',
+      'actress',
+      'live',
+      'library',
+      'mine',
+    ]);
+    expect(kBottomNavDefaultOrder, isNot(contains('game')));
+  });
+
   test('order/hidden 落盘后新实例重载一致', () async {
     final prefs = BottomNavPrefs();
     await prefs.load();
@@ -37,14 +50,7 @@ void main() {
     final prefs = BottomNavPrefs();
     await prefs.load();
     expect(await prefs.hide('drama'), isTrue);
-    expect(prefs.visibleIds, [
-      'game',
-      'home',
-      'actress',
-      'live',
-      'library',
-      'mine',
-    ]);
+    expect(prefs.visibleIds, ['home', 'hiker', 'actress', 'live', 'library', 'mine']);
     await prefs.restore('drama');
     expect(prefs.visibleIds, kBottomNavDefaultOrder);
     expect(prefs.state.order, kBottomNavDefaultOrder);
@@ -66,7 +72,7 @@ void main() {
   test('hide 最后一个可见页签被守卫拦住且不落盘', () async {
     final prefs = BottomNavPrefs();
     await prefs.load();
-    for (final id in ['game', 'drama', 'actress', 'live', 'library', 'mine']) {
+    for (final id in ['drama', 'hiker', 'actress', 'live', 'library', 'mine']) {
       expect(await prefs.hide(id), isTrue);
     }
     expect(prefs.visibleIds, ['home']);
@@ -85,22 +91,15 @@ void main() {
     final state = await prefs.load();
     expect(state.order, [
       'home',
-      'game',
       'drama',
+      'hiker',
       'actress',
       'live',
       'library',
       'mine',
     ]);
     expect(state.hidden, {'live'});
-    expect(prefs.visibleIds, [
-      'home',
-      'game',
-      'drama',
-      'actress',
-      'library',
-      'mine',
-    ]);
+    expect(prefs.visibleIds, ['home', 'drama', 'hiker', 'actress', 'library', 'mine']);
   });
 
   test('move 带隐藏项：可见项重排，隐藏项相对位置不变', () async {
@@ -108,34 +107,27 @@ void main() {
     await prefs.load();
     await prefs.hide('drama');
     await prefs.move('mine', 0);
-    // 可见序列 [game, home, actress, live, library, mine] 把 mine
-    // 移到首位后按旧槽位填回，drama 仍占第 3 个槽位。
+    // 可见序列 [home, hiker, actress, live, library, mine] 把 mine
+    // 移到首位后按旧槽位填回，drama 仍占第 2 个槽位。
     expect(prefs.state.order, [
       'mine',
-      'game',
       'drama',
       'home',
+      'hiker',
       'actress',
       'live',
       'library',
     ]);
-    expect(prefs.state.order.indexOf('drama'), 2);
-    expect(prefs.visibleIds, [
-      'mine',
-      'game',
-      'home',
-      'actress',
-      'live',
-      'library',
-    ]);
+    expect(prefs.state.order.indexOf('drama'), 1);
+    expect(prefs.visibleIds, ['mine', 'home', 'hiker', 'actress', 'live', 'library']);
   });
 
   test('move 到末尾与越界下标夹紧', () async {
     final prefs = BottomNavPrefs();
     await prefs.load();
-    await prefs.move('game', 99);
-    expect(prefs.visibleIds.last, 'game');
-    await prefs.move('game', -5);
-    expect(prefs.visibleIds.first, 'game');
+    await prefs.move('home', 99);
+    expect(prefs.visibleIds.last, 'home');
+    await prefs.move('home', -5);
+    expect(prefs.visibleIds.first, 'home');
   });
 }

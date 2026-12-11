@@ -40,7 +40,6 @@ import 'package:flutter/material.dart';
 
 import '../models/media_item.dart' show Chapter;
 import '../pages/kernel_player_page.dart' show KernelPlayerPage;
-import '../services/cultivation.dart' show CultivationCategory;
 import '../services/library_store.dart' show LibraryStore;
 import '../services/local_media_proxy.dart' show LocalMediaProxy;
 import '../services/native_player.dart' show NativePlayer;
@@ -53,8 +52,7 @@ import 'actress_adapter_models.dart';
 import 'actress_avatar.dart';
 import 'actress_inline_player.dart';
 import 'actress_magnet_enrich.dart';
-import '../cloud_drive/magnet_cloud_play.dart'
-    show resolveMagnetViaParseCenter;
+import '../cloud_drive/magnet_cloud_play.dart' show resolveMagnetViaParseCenter;
 import 'actress_magnet_play.dart';
 import 'actress_models.dart';
 import 'actress_online_detail.dart';
@@ -732,7 +730,6 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
           // 借来的全屏页：退出全屏直接退页，回本页恢复内嵌续播。
           popOnFullscreenExit: true,
           shortSeries: false,
-          cultivationCategory: CultivationCategory.video,
           contentLoader: (_) async => {'video_url': url, 'key_hex': ''},
           playerFactory: widget.playerFactory,
         ),
@@ -1321,8 +1318,9 @@ class _MountedLibraryDetailPageState extends State<MountedLibraryDetailPage> {
                     key: const ValueKey('mounted-dead-domain-hint'),
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color:
-                          Theme.of(context).colorScheme.surfaceContainerHighest,
+                      color: Theme.of(
+                        context,
+                      ).colorScheme.surfaceContainerHighest,
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Column(

@@ -111,7 +111,6 @@ void main() {
     test('empty pool returns empty without touching clients', () async {
       var calls = 0;
       final entries = await fetchAdultMix(
-        xp: 0,
         sites: const [],
         clientForSite: (_) async {
           calls++;
@@ -125,7 +124,6 @@ void main() {
     test('fetches first-category page one, capped per site', () async {
       final seenCategories = <String, String>{};
       final entries = await fetchAdultMix(
-        xp: 30000,
         sites: const [(id: 'mjv011', name: 'MJ站', kind: 'video')],
         clientForSite: (id) async => _FakeMixClient(
           categoryList: const [
@@ -145,10 +143,9 @@ void main() {
       // 两条都是已验活的真地址。
       expect(seenCategories, {'mjv011': 'c1'});
       expect(entries.length, adultMixItemsPerSite);
-      expect(
-        {for (final e in entries) e.siteItem.id},
-        hasLength(adultMixItemsPerSite),
-      );
+      expect({
+        for (final e in entries) e.siteItem.id,
+      }, hasLength(adultMixItemsPerSite));
       for (final entry in entries) {
         expect(entry.siteId, 'mjv011');
         expect(entry.item.kind, 'film');
@@ -164,7 +161,6 @@ void main() {
       'a throwing client resolver yields no entries, never throws',
       () async {
         final entries = await fetchAdultMix(
-          xp: 30000,
           sites: const [(id: 'mjv011', name: 'MJ站', kind: 'video')],
           clientForSite: (_) async => throw StateError('模拟取客户端失败'),
           random: Random(6),
@@ -176,7 +172,6 @@ void main() {
 
     test('a failing site is skipped, the others still land', () async {
       final entries = await fetchAdultMix(
-        xp: 30000,
         sites: const [
           (id: 'mjv011', name: 'MJ站', kind: 'video'),
           (id: 'missav', name: 'MissAV', kind: 'video'),
@@ -196,7 +191,6 @@ void main() {
 
     test('empty catalogs and null clients yield no entries', () async {
       final entries = await fetchAdultMix(
-        xp: 30000,
         sites: const [
           (id: 'mjv011', name: 'MJ站', kind: 'video'),
           (id: 'missav', name: 'MissAV', kind: 'video'),
@@ -214,7 +208,6 @@ void main() {
     test('dead sites fall through to the next wave, bounded', () async {
       final picked = <String>{};
       final entries = await fetchAdultMix(
-        xp: 30000,
         sites: const [
           (id: 'mjv011', name: '站1', kind: 'video'),
           (id: 'missav', name: '站2', kind: 'video'),
@@ -239,7 +232,6 @@ void main() {
     test('categories failure falls back to all', () async {
       var catalogCategory = '';
       final entries = await fetchAdultMix(
-        xp: 30000,
         sites: const [(id: 'mjv011', name: 'MJ站', kind: 'video')],
         clientForSite: (_) async => _FakeMixClient(
           throwCategories: true,
@@ -254,35 +246,36 @@ void main() {
       expect(entries.single.playUrl, 'https://example.invalid/fb-play.mp4');
     });
 
-    test('a video that fails verification is skipped for the next one', () async {
-      final entries = await fetchAdultMix(
-        xp: 30000,
-        sites: const [(id: 'mjv011', name: 'MJ站', kind: 'video')],
-        clientForSite: (_) async => _FakeMixClient(
-          items: const [
-            DramaSiteItem(id: 'dead-v0', title: '死片', cover: ''),
-            DramaSiteItem(id: 'live-v1', title: '活片一', cover: ''),
-            DramaSiteItem(id: 'live-v2', title: '活片二', cover: ''),
-          ],
-          deadVideoIds: const {'dead-v0'},
-        ),
-        random: Random(7),
-        mapSource: _passThrough,
-      );
-      // 死片（详情无集）被换掉，两条活片都进卡，死片绝不进 feed。
-      expect(
-        {for (final e in entries) e.siteItem.id},
-        {'live-v1', 'live-v2'},
-      );
-      expect(
-        {for (final e in entries) e.playUrl},
-        {'https://example.invalid/live-play.mp4'},
-      );
-    });
+    test(
+      'a video that fails verification is skipped for the next one',
+      () async {
+        final entries = await fetchAdultMix(
+          sites: const [(id: 'mjv011', name: 'MJ站', kind: 'video')],
+          clientForSite: (_) async => _FakeMixClient(
+            items: const [
+              DramaSiteItem(id: 'dead-v0', title: '死片', cover: ''),
+              DramaSiteItem(id: 'live-v1', title: '活片一', cover: ''),
+              DramaSiteItem(id: 'live-v2', title: '活片二', cover: ''),
+            ],
+            deadVideoIds: const {'dead-v0'},
+          ),
+          random: Random(7),
+          mapSource: _passThrough,
+        );
+        // 死片（详情无集）被换掉，两条活片都进卡，死片绝不进 feed。
+        expect(
+          {for (final e in entries) e.siteItem.id},
+          {'live-v1', 'live-v2'},
+        );
+        expect(
+          {for (final e in entries) e.playUrl},
+          {'https://example.invalid/live-play.mp4'},
+        );
+      },
+    );
 
     test('a non-video play url is not a playable mix entry', () async {
       final entries = await fetchAdultMix(
-        xp: 30000,
         sites: const [(id: 'mjv011', name: 'MJ站', kind: 'video')],
         clientForSite: (_) async => _FakeMixClient(
           items: const [
@@ -296,15 +289,11 @@ void main() {
         random: Random(8),
         mapSource: _passThrough,
       );
-      expect(
-        [for (final e in entries) e.siteItem.id],
-        ['novel-v1'],
-      );
+      expect([for (final e in entries) e.siteItem.id], ['novel-v1']);
     });
 
     test('a dead first wave falls through to a live site', () async {
       final entries = await fetchAdultMix(
-        xp: 30000,
         sites: const [
           (id: 'mjv011', name: '死站一', kind: 'video'),
           (id: 'missav', name: '死站二', kind: 'video'),
@@ -382,9 +371,7 @@ class _FakeMixClient extends DramaSiteContentClient {
       id: seriesId,
       title: seriesId,
       cover: '',
-      episodes: [
-        DramaSiteEpisode(videoId: 'ep-$seriesId', title: '第1集'),
-      ],
+      episodes: [DramaSiteEpisode(videoId: 'ep-$seriesId', title: '第1集')],
     );
   }
 

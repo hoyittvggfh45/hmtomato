@@ -1,7 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/drama_site_content.dart';
 import 'package:fqapp/services/reading_zone_sites.dart';
 import 'package:fqapp/services/source_registry.dart';
@@ -21,16 +20,8 @@ import 'package:fqapp/widgets/site_grid_dialog.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  late bool wasDisabled;
-
   setUp(() {
-    wasDisabled = cultivationAdultTierGateDisabledForTesting;
-    cultivationAdultTierGateDisabledForTesting = true;
     SharedPreferences.setMockInitialValues({});
-  });
-
-  tearDown(() {
-    cultivationAdultTierGateDisabledForTesting = wasDisabled;
   });
 
   SourceEntry entry({
@@ -54,13 +45,25 @@ void main() {
 
   group('readingZoneSiteEntries 小说区', () {
     test('默认项打头 + 核心小说站全集（含 12 个成人站）', () {
-      final entries = readingZoneSiteEntries(ReadingZone.novel, const [], 0);
+      final entries = readingZoneSiteEntries(ReadingZone.novel, const []);
       final ids = idsOf(entries);
       expect(ids.first, readingZoneMergedSiteId);
       // 核心小说站 14 个全在（含成人站：锁临时关闭时不硬藏）。
       for (final id in [
-        '1000novel', '69story', 'aabook', 'buliang', 'canovel', 'cheniyo',
-        'cjg', 'h528', 'hwg4', 'jywx2', 'lbwen', 'ssxxs', 'ylxs', 'yinse',
+        '1000novel',
+        '69story',
+        'aabook',
+        'buliang',
+        'canovel',
+        'cheniyo',
+        'cjg',
+        'h528',
+        'hwg4',
+        'jywx2',
+        'lbwen',
+        'ssxxs',
+        'ylxs',
+        'yinse',
       ]) {
         expect(ids, contains(id), reason: '小说核心站 $id 应在小说区站表');
       }
@@ -68,7 +71,7 @@ void main() {
     });
 
     test('成人核心站进成人小说组、普通站进小说组', () {
-      final entries = readingZoneSiteEntries(ReadingZone.novel, const [], 0);
+      final entries = readingZoneSiteEntries(ReadingZone.novel, const []);
       SiteGridGroup groupOf(String id) =>
           entries.firstWhere((entry) => entry.id == id).group;
       expect(groupOf('aabook'), SiteGridGroup.novel);
@@ -83,12 +86,17 @@ void main() {
     });
 
     test('听书/漫画/视频核心站不串入小说表', () {
-      final ids = idsOf(
-        readingZoneSiteEntries(ReadingZone.novel, const [], 0),
-      );
+      final ids = idsOf(readingZoneSiteEntries(ReadingZone.novel, const []));
       for (final id in [
-        'tingyou', 'hsvoice31', 'hysxs', 'ximalaya', 'hongguo', 'shuyinfm',
-        'kuaikan', 'tencent', 'modu18',
+        'tingyou',
+        'hsvoice31',
+        'hysxs',
+        'ximalaya',
+        'hongguo',
+        'shuyinfm',
+        'kuaikan',
+        'tencent',
+        'modu18',
       ]) {
         expect(ids, isNot(contains(id)), reason: '$id 不该进小说区站表');
       }
@@ -100,7 +108,7 @@ void main() {
         entry(id: 'my-audio', type: 'audio'),
         entry(id: 'my-video', kind: SourceKind.pyImport, type: 'video'),
         entry(id: 'my-adult-novel', name: '🔞深夜书屋', type: 'novel'),
-      ], 0);
+      ]);
       final ids = idsOf(entries);
       expect(ids, contains('my-novel'));
       expect(ids, contains('my-adult-novel'));
@@ -116,17 +124,27 @@ void main() {
 
   group('readingZoneSiteEntries 听书区', () {
     test('核心听书站全集（含 4 个成人站），分组正确', () {
-      final entries = readingZoneSiteEntries(ReadingZone.audio, const [], 0);
+      final entries = readingZoneSiteEntries(ReadingZone.audio, const []);
       final ids = idsOf(entries);
       expect(ids.first, readingZoneMergedSiteId);
       for (final id in [
-        'tingyou', 'hsvoice31', 'hysxs', 'ximalaya', 'hongguo', 'shuyinfm',
-        'tingshuwang', 'lrts', 'bilibili', 'yuntu', 'bookan', 'asmrmoon',
+        'tingyou',
+        'hsvoice31',
+        'hysxs',
+        'ximalaya',
+        'hongguo',
+        'shuyinfm',
+        'tingshuwang',
+        'lrts',
+        'bilibili',
+        'yuntu',
+        'bookan',
+        'asmrmoon',
         'asmrhoney',
       ]) {
         expect(ids, contains(id), reason: '听书核心站 $id 应在听书区站表');
       }
-      expect(ids.length, 1 + 13);
+      expect(ids.length, 1 + 14); // 多源合并 + 13 核心听书站 + 1 jar 飞卢听书
       SiteGridGroup groupOf(String id) =>
           entries.firstWhere((entry) => entry.id == id).group;
       expect(groupOf('ximalaya'), SiteGridGroup.audio);
@@ -141,7 +159,7 @@ void main() {
       final entries = readingZoneSiteEntries(ReadingZone.audio, [
         entry(id: 'my-music', type: 'music'),
         entry(id: 'my-novel', type: 'novel'),
-      ], 0);
+      ]);
       final ids = idsOf(entries);
       expect(ids, contains('my-music'));
       expect(ids, isNot(contains('my-novel')));
@@ -152,13 +170,22 @@ void main() {
 
   group('readingZoneSiteEntries 漫画区', () {
     test('默认项打头 + 核心漫画站全集（含 4 个成人站）', () {
-      final entries = readingZoneSiteEntries(ReadingZone.comic, const [], 0);
+      final entries = readingZoneSiteEntries(ReadingZone.comic, const []);
       final ids = idsOf(entries);
       expect(ids.first, readingZoneMergedSiteId);
       // 核心漫画站 11 个全在（含成人站：锁临时关闭时不硬藏）。
       for (final id in [
-        '55comics', 'csmanhua', 'dongmanla', 'ho5ho', 'kmh001', 'kuaikan',
-        'kxmanhua', 'mhbl', 'modu18', 'nnhanman', 'tencent',
+        '55comics',
+        'csmanhua',
+        'dongmanla',
+        'ho5ho',
+        'kmh001',
+        'kuaikan',
+        'kxmanhua',
+        'mhbl',
+        'modu18',
+        'nnhanman',
+        'tencent',
       ]) {
         expect(ids, contains(id), reason: '漫画核心站 $id 应在漫画区站表');
       }
@@ -166,7 +193,7 @@ void main() {
     });
 
     test('成人核心站进成人漫画组、普通站进漫画组', () {
-      final entries = readingZoneSiteEntries(ReadingZone.comic, const [], 0);
+      final entries = readingZoneSiteEntries(ReadingZone.comic, const []);
       SiteGridGroup groupOf(String id) =>
           entries.firstWhere((entry) => entry.id == id).group;
       expect(groupOf('kuaikan'), SiteGridGroup.comic);
@@ -182,12 +209,15 @@ void main() {
     });
 
     test('小说/听书核心站不串入漫画表', () {
-      final ids = idsOf(
-        readingZoneSiteEntries(ReadingZone.comic, const [], 0),
-      );
+      final ids = idsOf(readingZoneSiteEntries(ReadingZone.comic, const []));
       for (final id in [
-        'aabook', 'yinse', '1000novel',
-        'tingyou', 'hsvoice31', 'ximalaya', 'asmrhoney',
+        'aabook',
+        'yinse',
+        '1000novel',
+        'tingyou',
+        'hsvoice31',
+        'ximalaya',
+        'asmrhoney',
       ]) {
         expect(ids, isNot(contains(id)), reason: '$id 不该进漫画区站表');
       }
@@ -200,7 +230,7 @@ void main() {
         entry(id: 'my-novel', type: 'novel'),
         entry(id: 'my-audio', type: 'audio'),
         entry(id: 'my-music', type: 'music'),
-      ], 0);
+      ]);
       final ids = idsOf(entries);
       expect(ids, contains('my-comic'));
       expect(ids, contains('my-adult-comic'));
@@ -219,7 +249,7 @@ void main() {
         for (final id in coreReadingSiteIds)
           if (coreReadingKinds[id] == 'comic') id,
       };
-      final entries = readingZoneSiteEntries(ReadingZone.comic, const [], 0);
+      final entries = readingZoneSiteEntries(ReadingZone.comic, const []);
       final builtinIds = {
         for (final entry in entries)
           if (entry.zone == SiteGridZone.builtin &&
@@ -230,84 +260,58 @@ void main() {
     });
   });
 
-  group('成人分档锁（与影视区同一把锁）', () {
-    test('锁生效 + 修为 0：高档成人核心站不进表，低档与普通站照常', () {
-      cultivationAdultTierGateDisabledForTesting = false;
+  group('无门禁：成人核心站全部进表（空壳版去游戏，2026-12-10）', () {
+    test('小说区：成人核心站全部在表', () {
       final novelIds = idsOf(
-        readingZoneSiteEntries(ReadingZone.novel, const [], 0),
+        readingZoneSiteEntries(ReadingZone.novel, const []),
       );
       expect(novelIds, contains('aabook'));
-      expect(novelIds, contains('1000novel')); // 第 1 档，门槛 0
-      expect(novelIds, isNot(contains('yinse'))); // 第 2 档，门槛 3000
-      final audioIds = idsOf(
-        readingZoneSiteEntries(ReadingZone.audio, const [], 0),
-      );
-      expect(audioIds, contains('ximalaya'));
-      expect(audioIds, contains('tingshuwang')); // 新补普通站恒可见
-      // hsvoice31/hysxs 现居第 3 档（门槛 8000；2026-12-02 名单
-      // 31→38 站后由第 4 档降档，名单相对公式的固有结果）。
-      expect(audioIds, isNot(contains('hsvoice31')));
-      expect(audioIds, isNot(contains('hysxs')));
-      expect(audioIds, isNot(contains('asmrmoon'))); // 第 4 档
-      expect(audioIds, isNot(contains('asmrhoney'))); // 第 4 档
+      expect(novelIds, contains('1000novel'));
+      expect(novelIds, contains('yinse'));
+      expect(novelIds.length, 1 + 14);
     });
 
-    test('锁生效 + 修为拉满：成人核心站全数回表', () {
-      cultivationAdultTierGateDisabledForTesting = false;
+    test('听书区：成人核心站全部在表', () {
       final audioIds = idsOf(
-        readingZoneSiteEntries(ReadingZone.audio, const [], 15000),
+        readingZoneSiteEntries(ReadingZone.audio, const []),
       );
+      expect(audioIds, contains('ximalaya'));
+      expect(audioIds, contains('tingshuwang'));
       expect(audioIds, contains('hsvoice31'));
       expect(audioIds, contains('hysxs'));
       expect(audioIds, contains('asmrmoon'));
       expect(audioIds, contains('asmrhoney'));
+      expect(audioIds.length, 1 + 14); // 多源合并 + 13 核心听书站 + 1 jar 飞卢听书
     });
 
-    test('导入成人源不受境界控制：锁生效 + 修为 0 也在表', () {
-      cultivationAdultTierGateDisabledForTesting = false;
+    test('导入成人源在表', () {
       final entries = readingZoneSiteEntries(ReadingZone.novel, [
         entry(id: 'imp-adult', name: '🔞导入成人书', type: 'novel'),
-      ], 0);
+      ]);
       expect(idsOf(entries), contains('imp-adult'));
     });
 
-    test('漫画区同锁：修为 0 成人漫画站全不在、3000 次档回、8000 全回', () {
-      cultivationAdultTierGateDisabledForTesting = false;
-      final at0 = idsOf(readingZoneSiteEntries(ReadingZone.comic, const [], 0));
-      expect(at0, contains('kuaikan'));
-      expect(at0, contains('tencent'));
-      // 55comics/csmanhua/ho5ho 第 2 档（3000）、modu18 第 3 档
-      // （8000）：修为 0 一个都不出现。
+    test('漫画区：成人漫画站全部在表', () {
+      final at = idsOf(readingZoneSiteEntries(ReadingZone.comic, const []));
+      expect(at, contains('kuaikan'));
+      expect(at, contains('tencent'));
       for (final id in ['55comics', 'csmanhua', 'ho5ho', 'modu18']) {
-        expect(at0, isNot(contains(id)), reason: '$id 修为 0 不该进漫画表');
+        expect(at, contains(id), reason: '$id 应进漫画表');
       }
-      final at3000 = idsOf(
-        readingZoneSiteEntries(ReadingZone.comic, const [], 3000),
-      );
-      expect(at3000, contains('55comics'));
-      expect(at3000, contains('csmanhua'));
-      expect(at3000, contains('ho5ho'));
-      expect(at3000, isNot(contains('modu18')));
-      final at8000 = idsOf(
-        readingZoneSiteEntries(ReadingZone.comic, const [], 8000),
-      );
-      expect(at8000, contains('modu18'));
+      expect(at.length, 1 + 11);
     });
 
     test('无回归：加漫画区后小说/听书表构成不变', () {
-      cultivationAdultTierGateDisabledForTesting = false;
-      // 锁生效 + 修为 0 下两区表长与补漫画前一致（默认项 + 可见
-      // 核心站）：小说 1 + 11（普通 2 站 + 第 1 档成人站 9 个：
-      // 登记下标 0–9 的成人小说站档位公式都落第 1 档、门槛 0）、
-      // 听书 1 + 9（普通站全集，成人听书站在第 3/4 档不出现）。
+      // 两区表长与补漫画前一致（默认项 + 可见核心站）：小说 1 + 14、
+      // 听书 1 + 13（门禁已删，成人站全数在表）。
       final novelIds = idsOf(
-        readingZoneSiteEntries(ReadingZone.novel, const [], 0),
+        readingZoneSiteEntries(ReadingZone.novel, const []),
       );
-      expect(novelIds.length, 1 + 11);
+      expect(novelIds.length, 1 + 14);
       final audioIds = idsOf(
-        readingZoneSiteEntries(ReadingZone.audio, const [], 0),
+        readingZoneSiteEntries(ReadingZone.audio, const []),
       );
-      expect(audioIds.length, 1 + 9);
+      expect(audioIds.length, 1 + 14); // 多源合并 + 13 核心听书站 + 1 jar 飞卢听书
       // 漫画核心站不因新区分流漏进这两张表。
       for (final id in ['kuaikan', '55comics', 'modu18']) {
         expect(novelIds, isNot(contains(id)));
@@ -321,7 +325,6 @@ void main() {
       final entries = readingZoneSiteEntries(
         ReadingZone.novel,
         const [],
-        0,
         isBuiltinEnabled: (id) => id != 'aabook',
       );
       final ids = idsOf(entries);
@@ -332,7 +335,7 @@ void main() {
     test('登记行与核心站撞 id 只出一行（核心优先）', () {
       final entries = readingZoneSiteEntries(ReadingZone.novel, [
         entry(id: 'aabook', type: 'novel'),
-      ], 0);
+      ]);
       expect(idsOf(entries).where((id) => id == 'aabook').length, 1);
       expect(
         entries.firstWhere((e) => e.id == 'aabook').zone,
@@ -344,7 +347,6 @@ void main() {
       final entries = readingZoneSiteEntries(
         ReadingZone.comic,
         const [],
-        0,
         isBuiltinEnabled: (id) => id != 'kuaikan',
       );
       final ids = idsOf(entries);
@@ -357,7 +359,7 @@ void main() {
       // 形态：与 11 个核心站同表、互不去重。
       final entries = readingZoneSiteEntries(ReadingZone.comic, [
         entry(id: 'seed_legado_7621_0', name: '🐸漫蛙', type: 'comic'),
-      ], 0);
+      ]);
       final ids = idsOf(entries);
       expect(ids, contains('seed_legado_7621_0'));
       expect(ids.length, 1 + 11 + 1);
@@ -399,7 +401,7 @@ void main() {
         for (final id in coreReadingSiteIds)
           if (coreReadingKinds[id] == 'novel') id,
       };
-      final entries = readingZoneSiteEntries(ReadingZone.novel, const [], 0);
+      final entries = readingZoneSiteEntries(ReadingZone.novel, const []);
       final builtinIds = {
         for (final entry in entries)
           if (entry.zone == SiteGridZone.builtin &&

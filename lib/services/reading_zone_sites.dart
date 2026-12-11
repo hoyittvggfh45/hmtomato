@@ -34,11 +34,7 @@ const readingZoneMergedSiteId = '__merged__';
 /// 成人站不在此列（成人区照旧按境界锁走导入区那一套）。
 const List<({String id, String name, ReadingZone zone})>
 builtinJarReadingStations = [
-  (
-    id: 'jar:zakatv:go_tingshu',
-    name: '飞卢听书',
-    zone: ReadingZone.audio,
-  ),
+  (id: 'jar:zakatv:go_tingshu', name: '飞卢听书', zone: ReadingZone.audio),
 ];
 
 /// 阅读区站表（纯函数，可单测）：「多源合并」默认项 + 本区内置
@@ -58,8 +54,7 @@ builtinJarReadingStations = [
 ///   （消费端按核心阅读客户端解析该 id，与核心站表口径一致）。
 List<SiteGridEntry> readingZoneSiteEntries(
   ReadingZone zone,
-  List<SourceEntry> customEntries,
-  int xp, {
+  List<SourceEntry> customEntries, {
   bool Function(String siteId)? isBuiltinEnabled,
 }) {
   final isEnabled =
@@ -86,7 +81,6 @@ List<SiteGridEntry> readingZoneSiteEntries(
   for (final id in coreReadingSiteIds) {
     if (!coreReadingSiteInZone(id, zone)) continue;
     if (!isEnabled(id)) continue;
-    if (!coreReadingSiteVisibleInZone(id, xp)) continue;
     if (!seen.add(id)) continue;
     entries.add((
       id: id,

@@ -50,9 +50,9 @@ class SiteImportFlowResult {
 
 /// 跑完整条分流：分流框 → 本地多选或远程配置（含各自的进度 /
 /// 汇总 / 成功提示框）。用户取消或没导成任何站时返回空结果。
-/// [includeHikerRoute] 只在影视区两个调用点传 true：分流框多出
-/// 「导入海阔规则」一路（文件/口令/链接），导完的海阔站 id 带
-/// `hiker:` 前缀回给调用方落插件区定位；其余区不传、行为不变。
+/// [includeHikerRoute] 只在「海阔」页签调用点传 true：分流框多出
+/// 「导入海阔规则」一路（文件/口令/链接），导完的海阔规则 id 带
+/// `hiker:` 前缀回给调用方在海阔页签里刷新；其余区不传、行为不变。
 Future<SiteImportFlowResult> runSiteImportFlow(
   BuildContext context, {
   bool includeHikerRoute = false,
@@ -98,7 +98,7 @@ Future<SiteImportFlowResult> runSiteImportFlow(
               leading: Icon(Icons.waves_outlined, color: XpPalette.iconAccent),
               title: const Text('导入海阔规则', style: TextStyle(fontSize: 15)),
               subtitle: const Text(
-                '海阔小程序规则：选文件、粘贴口令或填链接，导入后进站点列表「扩展区」',
+                '海阔小程序规则：选文件、粘贴口令或填链接，导入后进「海阔」页签',
                 style: TextStyle(fontSize: 12),
               ),
               onTap: () => Navigator.pop(dialogContext, 'hiker'),

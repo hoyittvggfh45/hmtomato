@@ -54,30 +54,32 @@ void main() {
     ),
   ];
 
-  Map<SiteGridZone, List<String>> zoneIds(List<SourceEntry> rows, int xp) {
+  Map<SiteGridZone, List<String>> zoneIds(List<SourceEntry> rows) {
     final out = <SiteGridZone, List<String>>{};
-    for (final entry in videoZoneSiteEntries(rows, xp)) {
+    for (final entry in videoZoneSiteEntries(rows)) {
       out.putIfAbsent(entry.zone, () => []).add(entry.id);
     }
     return out;
   }
 
-  group('分账：站点库行在表里时 xp=0 必有区不为 0', () {
-    test('打包态：普通站与第 1 档站进内置区，第 4 档（missav）不露', () {
+  group('分账：站点库行在表里时必有区不为 0（门禁已删，2026-12-10）', () {
+    test('打包态：普通站与成人站全进内置区（门禁已删，成人站不再分档藏）', () {
       final rows = buildSqlSiteEntries(sampleStations(), bundled: true);
-      final at0 = zoneIds(rows, 0);
-      expect(at0[SiteGridZone.builtin], containsAll(['seed_zzplain1', 'seed_mjv011']));
-      expect(at0[SiteGridZone.builtin], isNot(contains('seed_missav')));
+      final at0 = zoneIds(rows);
+      expect(
+        at0[SiteGridZone.builtin],
+        containsAll(['seed_zzplain1', 'seed_mjv011', 'seed_missav']),
+      );
       expect(at0[SiteGridZone.import] ?? const [], isEmpty);
-      // 第 4 档新门槛 15000 到位后 missav 出现。
-      final at15000 = zoneIds(rows, 15000);
-      expect(at15000[SiteGridZone.builtin], contains('seed_missav'));
     });
 
     test('非打包态：同一批行全进导入区（基线口径随 bundled 变，不变的是不为 0）', () {
       final rows = buildSqlSiteEntries(sampleStations(), bundled: false);
-      final at0 = zoneIds(rows, 0);
-      expect(at0[SiteGridZone.import], containsAll(['seed_zzplain1', 'seed_mjv011']));
+      final at0 = zoneIds(rows);
+      expect(
+        at0[SiteGridZone.import],
+        containsAll(['seed_zzplain1', 'seed_mjv011']),
+      );
       expect(at0[SiteGridZone.builtin] ?? const [], isEmpty);
     });
 
@@ -89,9 +91,12 @@ void main() {
         kind: SourceKind.idjPlugin,
         extra: const {'contentType': 'video'},
       );
-      final at0 = zoneIds([...rows, plugin], 0);
+      final at0 = zoneIds([...rows, plugin]);
       expect(at0[SiteGridZone.plugin], ['plug_1']);
-      expect(at0[SiteGridZone.builtin], containsAll(['seed_zzplain1', 'seed_mjv011']));
+      expect(
+        at0[SiteGridZone.builtin],
+        containsAll(['seed_zzplain1', 'seed_mjv011']),
+      );
     });
 
     test('登记表里没有站点库行时三区全 0（真机事故态的成因面）', () {
@@ -103,11 +108,11 @@ void main() {
       );
       // 只剩插件行（= 截图 15609 的登记表形态）：内置/导入恒 0，
       // 与 xp 无关——问题在行没进来，不在分类。
-      final at0 = zoneIds([plugin], 0);
+      final at0 = zoneIds([plugin]);
       expect(at0[SiteGridZone.builtin] ?? const [], isEmpty);
       expect(at0[SiteGridZone.import] ?? const [], isEmpty);
       expect(at0[SiteGridZone.plugin], ['plug_1']);
-      expect(videoZoneSiteEntries(const [], 0), isEmpty);
+      expect(videoZoneSiteEntries(const []), isEmpty);
     });
   });
 

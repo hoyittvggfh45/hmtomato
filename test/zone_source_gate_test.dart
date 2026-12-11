@@ -1,6 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/source_registry.dart';
 import 'package:fqapp/services/zone_source_gate.dart';
 
@@ -36,53 +35,29 @@ void main() {
 
   group('homeAvatarSiteActionForTabLabel', () {
     test('影视分类切影视站', () {
-      expect(
-        homeAvatarSiteActionForTabLabel('影视'),
-        HomeAvatarSiteAction.film,
-      );
+      expect(homeAvatarSiteActionForTabLabel('影视'), HomeAvatarSiteAction.film);
     });
 
     test('短剧分类切短剧站', () {
-      expect(
-        homeAvatarSiteActionForTabLabel('短剧'),
-        HomeAvatarSiteAction.drama,
-      );
+      expect(homeAvatarSiteActionForTabLabel('短剧'), HomeAvatarSiteAction.drama);
     });
 
     test('推荐与漫剧的内容源就是短剧站，沿用短剧切换面', () {
-      expect(
-        homeAvatarSiteActionForTabLabel('推荐'),
-        HomeAvatarSiteAction.drama,
-      );
-      expect(
-        homeAvatarSiteActionForTabLabel('漫剧'),
-        HomeAvatarSiteAction.drama,
-      );
+      expect(homeAvatarSiteActionForTabLabel('推荐'), HomeAvatarSiteAction.drama);
+      expect(homeAvatarSiteActionForTabLabel('漫剧'), HomeAvatarSiteAction.drama);
     });
 
     test('小说切小说源、听书切听书源（各区切各区的源）', () {
-      expect(
-        homeAvatarSiteActionForTabLabel('小说'),
-        HomeAvatarSiteAction.novel,
-      );
-      expect(
-        homeAvatarSiteActionForTabLabel('听书'),
-        HomeAvatarSiteAction.audio,
-      );
+      expect(homeAvatarSiteActionForTabLabel('小说'), HomeAvatarSiteAction.novel);
+      expect(homeAvatarSiteActionForTabLabel('听书'), HomeAvatarSiteAction.audio);
     });
 
     test('漫画切漫画源（各区切各区的源）', () {
-      expect(
-        homeAvatarSiteActionForTabLabel('漫画'),
-        HomeAvatarSiteAction.comic,
-      );
+      expect(homeAvatarSiteActionForTabLabel('漫画'), HomeAvatarSiteAction.comic);
     });
 
     test('网盘不弹', () {
-      expect(
-        homeAvatarSiteActionForTabLabel('网盘'),
-        HomeAvatarSiteAction.none,
-      );
+      expect(homeAvatarSiteActionForTabLabel('网盘'), HomeAvatarSiteAction.none);
     });
 
     test('null 与未知标签不弹', () {
@@ -366,82 +341,6 @@ void main() {
       expect(coreReadingSiteInZone('ximalaya', ReadingZone.comic), isFalse);
       expect(coreReadingSiteInZone('no-such-site', ReadingZone.novel), isFalse);
       expect(coreReadingSiteInZone('no-such-site', ReadingZone.comic), isFalse);
-    });
-  });
-
-  group('coreReadingSiteVisibleInZone（成人分档，与影视区同一把锁）', () {
-    late bool wasDisabled;
-
-    setUp(() {
-      wasDisabled = cultivationAdultTierGateDisabledForTesting;
-    });
-
-    tearDown(() {
-      cultivationAdultTierGateDisabledForTesting = wasDisabled;
-    });
-
-    test('非成人核心站恒可见（锁开、修为 0）', () {
-      cultivationAdultTierGateDisabledForTesting = false;
-      expect(coreReadingSiteVisibleInZone('aabook', 0), isTrue);
-      expect(coreReadingSiteVisibleInZone('ximalaya', 0), isTrue);
-      expect(coreReadingSiteVisibleInZone('tingyou', 0), isTrue);
-      expect(coreReadingSiteVisibleInZone('kuaikan', 0), isTrue);
-      expect(coreReadingSiteVisibleInZone('dongmanla', 0), isTrue);
-      expect(coreReadingSiteVisibleInZone('tencent', 0), isTrue);
-    });
-
-    test('漫画成人站按同一把锁分档（登记下标定档）', () {
-      cultivationAdultTierGateDisabledForTesting = false;
-      // 55comics 下标 14、csmanhua 15、ho5ho 17 → 第 2 档
-      // （门槛 3000）：0 不可见、3000 可见。
-      expect(coreReadingSiteVisibleInZone('55comics', 0), isFalse);
-      expect(coreReadingSiteVisibleInZone('55comics', 3000), isTrue);
-      expect(coreReadingSiteVisibleInZone('csmanhua', 0), isFalse);
-      expect(coreReadingSiteVisibleInZone('csmanhua', 3000), isTrue);
-      expect(coreReadingSiteVisibleInZone('ho5ho', 0), isFalse);
-      expect(coreReadingSiteVisibleInZone('ho5ho', 3000), isTrue);
-      // modu18 下标 22 → 第 3 档（门槛 8000）：3000 不可见、
-      // 8000 可见。
-      expect(coreReadingSiteVisibleInZone('modu18', 3000), isFalse);
-      expect(coreReadingSiteVisibleInZone('modu18', 8000), isTrue);
-    });
-
-    test('锁生效时成人站按登记下标分档：低档先开、高档后开', () {
-      cultivationAdultTierGateDisabledForTesting = false;
-      // 1000novel 在登记表下标 0 → 第 1 档（门槛 0），修为 0 可见。
-      expect(coreReadingSiteVisibleInZone('1000novel', 0), isTrue);
-      // yinse 下标 13 → 第 2 档（门槛 3000）：0 不可见、3000 可见。
-      expect(coreReadingSiteVisibleInZone('yinse', 0), isFalse);
-      expect(coreReadingSiteVisibleInZone('yinse', 3000), isTrue);
-      // hsvoice31 下标 26 → 第 3 档（门槛 8000）：2026-12-02
-      // 听书补齐后名单 31→38 站，其档位由第 4 档降为第 3 档
-      // （名单相对公式的固有结果，锁与门槛未动）。
-      expect(coreReadingSiteVisibleInZone('hsvoice31', 0), isFalse);
-      expect(coreReadingSiteVisibleInZone('hsvoice31', 8000), isTrue);
-      expect(coreReadingSiteVisibleInZone('hsvoice31', 15000), isTrue);
-      expect(coreReadingSiteVisibleInZone('hysxs', 8000), isTrue);
-      expect(coreReadingSiteVisibleInZone('hysxs', 15000), isTrue);
-      // 新补成人听书站 asmrmoon/asmrhoney 下标 36/37 → 第 4 档
-      // （门槛 15000）：8000 不可见、15000 可见。
-      expect(coreReadingSiteVisibleInZone('asmrmoon', 8000), isFalse);
-      expect(coreReadingSiteVisibleInZone('asmrmoon', 15000), isTrue);
-      expect(coreReadingSiteVisibleInZone('asmrhoney', 8000), isFalse);
-      expect(coreReadingSiteVisibleInZone('asmrhoney', 15000), isTrue);
-      // 新补普通听书站恒可见。
-      expect(coreReadingSiteVisibleInZone('tingshuwang', 0), isTrue);
-      expect(coreReadingSiteVisibleInZone('lrts', 0), isTrue);
-      expect(coreReadingSiteVisibleInZone('bilibili', 0), isTrue);
-      expect(coreReadingSiteVisibleInZone('yuntu', 0), isTrue);
-      expect(coreReadingSiteVisibleInZone('bookan', 0), isTrue);
-    });
-
-    test('锁临时关闭时全部成人站可见（现行口径，不硬藏）', () {
-      cultivationAdultTierGateDisabledForTesting = true;
-      expect(coreReadingSiteVisibleInZone('yinse', 0), isTrue);
-      expect(coreReadingSiteVisibleInZone('hsvoice31', 0), isTrue);
-      expect(coreReadingSiteVisibleInZone('hysxs', 0), isTrue);
-      expect(coreReadingSiteVisibleInZone('55comics', 0), isTrue);
-      expect(coreReadingSiteVisibleInZone('modu18', 0), isTrue);
     });
   });
 }

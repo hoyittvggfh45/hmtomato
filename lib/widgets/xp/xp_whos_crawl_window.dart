@@ -8,7 +8,6 @@ import '../../actress/whos_crawl_settings.dart';
 import '../../actress/whos_parse.dart' show WhosActressEntry;
 import '../../pages/video_page.dart' show visibleVideoZoneSites;
 import '../../services/source_registry.dart';
-import '../plugin_zone_view.dart' show currentCultivationXp;
 import 'xp_import_progress_dialog.dart';
 import 'xp_window_kit.dart';
 
@@ -44,10 +43,7 @@ Future<List<WhosCrawlTargetSite>> loadDefaultWhosCrawlTargetSites() async {
     final registry = SourceRegistry.instance;
     await registry.load();
     final byId = {for (final e in registry.custom) e.id: e};
-    for (final site in visibleVideoZoneSites(
-      registry.custom,
-      currentCultivationXp(),
-    )) {
+    for (final site in visibleVideoZoneSites(registry.custom)) {
       if (site.id == WhosCrawlTargetSite.whosDefault.id) continue;
       var base = '';
       final entry = byId[site.id];
@@ -312,8 +308,8 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
       WhosCrawlTargetSite.whosDefault,
     ];
     try {
-      final loaded = await (widget.targetSitesLoader ??
-          loadDefaultWhosCrawlTargetSites)();
+      final loaded =
+          await (widget.targetSitesLoader ?? loadDefaultWhosCrawlTargetSites)();
       if (loaded.isNotEmpty) targetSites = loaded;
     } catch (_) {
       // 站点清单读不出来就只剩 whos 本站一项。
@@ -422,9 +418,7 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('清空断点？'),
-        content: const Text(
-          '已爬到的页和条目记录会清掉，下次从头爬。已经并进库里的数据不动。',
-        ),
+        content: const Text('已爬到的页和条目记录会清掉，下次从头爬。已经并进库里的数据不动。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
@@ -709,9 +703,7 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
             spacing: 4,
             children: [
               for (final sub in whosRankingSubs)
-                _checkRow(sub.label, s.catRankingSubs.contains(sub.slug), (
-                  v,
-                ) {
+                _checkRow(sub.label, s.catRankingSubs.contains(sub.slug), (v) {
                   setState(() {
                     v
                         ? s.catRankingSubs.add(sub.slug)
@@ -892,11 +884,7 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
               const SizedBox(width: 8),
               SizedBox(
                 width: 76,
-                child: _textField(
-                  _fullActressLimitCtrl,
-                  '全部',
-                  numeric: true,
-                ),
+                child: _textField(_fullActressLimitCtrl, '全部', numeric: true),
               ),
               const SizedBox(width: 6),
               const Text('页（空＝全部）', style: TextStyle(fontSize: 12)),
@@ -1034,8 +1022,7 @@ class _WhosCrawlWindowState extends State<_WhosCrawlWindow> {
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight:
-                              state.currentPhase == p.phase &&
-                                  state.running
+                              state.currentPhase == p.phase && state.running
                               ? FontWeight.w700
                               : FontWeight.w400,
                         ),

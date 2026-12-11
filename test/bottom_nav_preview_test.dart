@@ -76,66 +76,66 @@ Widget _dockScene({
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                   child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (showToolbar) ...[
-                  Container(
-                    decoration: BoxDecoration(
-                      color: moyiSheetFill,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.16),
-                        width: 0.8,
-                      ),
-                    ),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 4,
-                    ),
-                    child: Row(
-                      children: [
-                        const Expanded(
-                          child: Text(
-                            '拖动排序 · 点 － 隐藏',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              color: Colors.white,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (showToolbar) ...[
+                        Container(
+                          decoration: BoxDecoration(
+                            color: moyiSheetFill,
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.16),
+                              width: 0.8,
                             ),
                           ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 4,
+                          ),
+                          child: Row(
+                            children: [
+                              const Expanded(
+                                child: Text(
+                                  '拖动排序 · 点 － 隐藏',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: () {},
+                                child: const Text('管理'),
+                              ),
+                              TextButton(
+                                onPressed: () {},
+                                child: const Text('完成'),
+                              ),
+                            ],
+                          ),
                         ),
-                        TextButton(
-                          onPressed: () {},
-                          child: const Text('管理'),
-                        ),
-                        TextButton(
-                          onPressed: () {},
-                          child: const Text('完成'),
-                        ),
+                        const SizedBox(height: 8),
                       ],
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                ],
-                Container(
-                  decoration: BoxDecoration(
-                    color: moyiSheetFill,
-                    borderRadius: BorderRadius.circular(28),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.16),
-                      width: 0.8,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.38),
-                        blurRadius: 22,
-                        offset: const Offset(0, 8),
+                      Container(
+                        decoration: BoxDecoration(
+                          color: moyiSheetFill,
+                          borderRadius: BorderRadius.circular(28),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.16),
+                            width: 0.8,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.38),
+                              blurRadius: 22,
+                              offset: const Offset(0, 8),
+                            ),
+                          ],
+                        ),
+                        child: bar,
                       ),
                     ],
                   ),
-                  child: bar,
-                ),
-                  ],
-                ),
                 ),
               ),
             ),
@@ -155,21 +155,19 @@ void main() {
     addTearDown(tester.view.reset);
   }
 
-  testWidgets('预览1：默认态（8 页签，演员库未解锁显锁）', (tester) async {
+  testWidgets('预览1：默认态（7 页签，海阔在列）', (tester) async {
     barViewport(tester);
     await loadPreviewFonts(tester, lucide: true);
     await tester.pumpWidget(
       _dockScene(
-        tabs: bottomNavTabDefs(
-          kBottomNavDefaultOrder,
-          actressUnlocked: false,
-        ),
+        tabs: bottomNavTabDefs(kBottomNavDefaultOrder),
         selectedId: 'home',
         editing: false,
       ),
     );
     await tester.pump();
     expect(find.text('演员库'), findsOneWidget);
+    expect(find.text('海阔'), findsOneWidget);
     await _capture(tester, 'preview_nav_default');
   });
 
@@ -178,10 +176,7 @@ void main() {
     await loadPreviewFonts(tester, lucide: true);
     await tester.pumpWidget(
       _dockScene(
-        tabs: bottomNavTabDefs(
-          kBottomNavDefaultOrder,
-          actressUnlocked: false,
-        ),
+        tabs: bottomNavTabDefs(kBottomNavDefaultOrder),
         selectedId: 'home',
         editing: true,
         showToolbar: true,
@@ -198,7 +193,7 @@ void main() {
     final order = List<String>.of(kBottomNavDefaultOrder);
     await tester.pumpWidget(
       _dockScene(
-        tabs: bottomNavTabDefs(order, actressUnlocked: true),
+        tabs: bottomNavTabDefs(order),
         selectedId: 'home',
         editing: true,
         showToolbar: true,
@@ -230,10 +225,7 @@ void main() {
     await loadPreviewFonts(tester, lucide: true);
     await tester.pumpWidget(
       _dockScene(
-        tabs: bottomNavTabDefs(
-          const ['home', 'live', 'library', 'mine'],
-          actressUnlocked: true,
-        ),
+        tabs: bottomNavTabDefs(const ['home', 'live', 'library', 'mine']),
         selectedId: 'live',
         editing: false,
       ),
@@ -248,16 +240,19 @@ void main() {
     addTearDown(tester.view.reset);
     await loadPreviewFonts(tester, lucide: true);
     SharedPreferences.setMockInitialValues(<String, Object>{
-      kBottomNavHiddenKey: ['game', 'drama'],
+      kBottomNavHiddenKey: ['hiker', 'drama'],
     });
     final prefs = BottomNavPrefs();
     await prefs.load();
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData(brightness: Brightness.dark, fontFamily: 'NotoSansCJK'),
+        theme: ThemeData(
+          brightness: Brightness.dark,
+          fontFamily: 'NotoSansCJK',
+        ),
         home: RepaintBoundary(
           key: _boundaryKey,
-          child: BottomNavManagePage(prefs: prefs, actressUnlocked: false),
+          child: BottomNavManagePage(prefs: prefs),
         ),
       ),
     );

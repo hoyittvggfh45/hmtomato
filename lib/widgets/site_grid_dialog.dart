@@ -6,7 +6,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../hiker/haikuo_clipboard.dart';
 import '../hiker/hiker_sites.dart';
-import '../services/cultivation.dart';
+import '../services/site_id_utils.dart';
 import '../services/idj_plugin_store.dart';
 import '../services/playlet_share.dart';
 import '../services/site_detect_batch.dart';
@@ -450,8 +450,9 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     if (SiteDetectResults.instance.running.value) return;
     final targets = detectTargetsFor(_entries.map((entry) => entry.id));
     if (targets.isEmpty) {
-      ScaffoldMessenger.maybeOf(context)
-          ?.showSnackBar(const SnackBar(content: Text('这里没有可检测的站')));
+      ScaffoldMessenger.maybeOf(
+        context,
+      )?.showSnackBar(const SnackBar(content: Text('这里没有可检测的站')));
       return;
     }
     // 2026-12-08 用户令第二版：用户点了不知道这是检测、也不知道在后台跑，
@@ -542,10 +543,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
           if (entry.zone == SiteGridZone.plugin) entry.id: entry.group,
       };
       final fresh = [
-        for (final entry in pluginZoneEntriesFromInstalled(
-          installed,
-          currentCultivationXp(),
-        ))
+        for (final entry in pluginZoneEntriesFromInstalled(installed))
           (
             id: entry.id,
             name: entry.name,

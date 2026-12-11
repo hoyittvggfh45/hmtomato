@@ -19,7 +19,6 @@ import '../models/media_id.dart';
 import '../models/search_discovery.dart';
 import '../models/shuqi_book.dart';
 import '../services/api_client.dart';
-import '../services/cultivation.dart';
 import '../services/backend_transport.dart';
 import '../services/drama_site_play.dart';
 import '../services/drama_site_search.dart';
@@ -39,7 +38,9 @@ import '../widgets/search/search_discovery.dart';
 import '../widgets/search/search_scope_bar.dart';
 import 'detail_page.dart';
 import 'search_shuqi.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
+
 import '../widgets/xp/xp_window_kit.dart';
 
 typedef SearchPageLoader =
@@ -786,11 +787,8 @@ class _SearchPageState extends State<SearchPage> {
     unawaited(_refreshMagnetIndexSection());
   }
 
-  /// 演员库段门禁：与演员库页签同一道锁（元婴 xp≥3000）。
-  /// 没到境界整段不存在——不查库、不出段，不许借搜索绕门禁。
-  bool get _actressSearchEnabled =>
-      widget.actressSearchEnabled ??
-      CultivationService.instance.snapshot.unlockedVideo;
+  /// 演员库段常开（门禁已删，空壳版去游戏，2026-12-10）。
+  bool get _actressSearchEnabled => widget.actressSearchEnabled ?? true;
 
   /// 演员库段取数：注入优先；没注入但页面带了别的 loader
   /// （离线/测试形态）时不走生产，与联想词/热搜同一约定。
@@ -1324,35 +1322,40 @@ class _SearchPageState extends State<SearchPage> {
                       ),
                       sliver: SliverGrid(
                         gridDelegate: homeShelfDelegate(context, width),
-                        delegate: SliverChildBuilderDelegate((context, i) {
-                          final item = group.items[i];
-                          // 列表滑动（12.80）：顺手预取后 6 张封面；离屏卡不保活。
-                          CoverPrefetcher.instance.prefetchUpcoming(
-                            context,
-                            itemCount: group.items.length,
-                            index: i,
-                            coverOf: (j) => group.items[j].cover,
-                          );
-                          return HomeMediaCard(
-                            item: MediaItem(
-                              id: item.id,
-                              title: item.title,
-                              cover: item.cover,
-                              author: '',
-                              badge: '',
-                              ep: item.remark,
-                              kind: videoCardKindForSite(
-                                group.siteId,
-                                group.siteName,
+                        delegate: SliverChildBuilderDelegate(
+                          (context, i) {
+                            final item = group.items[i];
+                            // 列表滑动（12.80）：顺手预取后 6 张封面；离屏卡不保活。
+                            CoverPrefetcher.instance.prefetchUpcoming(
+                              context,
+                              itemCount: group.items.length,
+                              index: i,
+                              coverOf: (j) => group.items[j].cover,
+                            );
+                            return HomeMediaCard(
+                              item: MediaItem(
+                                id: item.id,
+                                title: item.title,
+                                cover: item.cover,
+                                author: '',
+                                badge: '',
+                                ep: item.remark,
+                                kind: videoCardKindForSite(
+                                  group.siteId,
+                                  group.siteName,
+                                ),
                               ),
-                            ),
-                            coverWidth: homeShelfCardWidth(context, width),
-                            onTap: () =>
-                                openDramaSiteItem(context, group.siteId, item),
-                          );
-                        },
-                        childCount: group.items.length,
-                        addAutomaticKeepAlives: false),
+                              coverWidth: homeShelfCardWidth(context, width),
+                              onTap: () => openDramaSiteItem(
+                                context,
+                                group.siteId,
+                                item,
+                              ),
+                            );
+                          },
+                          childCount: group.items.length,
+                          addAutomaticKeepAlives: false,
+                        ),
                       ),
                     ),
                   ],
@@ -1404,23 +1407,25 @@ class _SearchPageState extends State<SearchPage> {
                     )
                   : SliverGrid(
                       gridDelegate: homeShelfDelegate(context, width),
-                      delegate: SliverChildBuilderDelegate((context, i) {
-                        final item = items[i];
-                        // 列表滑动（12.80）：顺手预取后 6 张封面。
-                        CoverPrefetcher.instance.prefetchUpcomingMedia(
-                          context,
-                          items,
-                          i,
-                        );
-                        return HomeMediaCard(
-                          item: item,
-                          coverWidth: homeShelfCardWidth(context, width),
-                          showLength: true,
-                          onTap: () => _openItem(item),
-                        );
-                      },
-                      childCount: items.length,
-                      addAutomaticKeepAlives: false),
+                      delegate: SliverChildBuilderDelegate(
+                        (context, i) {
+                          final item = items[i];
+                          // 列表滑动（12.80）：顺手预取后 6 张封面。
+                          CoverPrefetcher.instance.prefetchUpcomingMedia(
+                            context,
+                            items,
+                            i,
+                          );
+                          return HomeMediaCard(
+                            item: item,
+                            coverWidth: homeShelfCardWidth(context, width),
+                            showLength: true,
+                            onTap: () => _openItem(item),
+                          );
+                        },
+                        childCount: items.length,
+                        addAutomaticKeepAlives: false,
+                      ),
                     ),
             ),
             ..._actressSectionSlivers(context, width),
@@ -1683,34 +1688,38 @@ class _SearchPageState extends State<SearchPage> {
               padding: const EdgeInsets.symmetric(horizontal: homeGutter),
               sliver: SliverGrid(
                 gridDelegate: homeShelfDelegate(context, width),
-                delegate: SliverChildBuilderDelegate((context, i) {
-                  final item = group.items[i];
-                  // 列表滑动（12.80）：顺手预取后 6 张封面；离屏卡不保活。
-                  CoverPrefetcher.instance.prefetchUpcoming(
-                    context,
-                    itemCount: group.items.length,
-                    index: i,
-                    coverOf: (j) => group.items[j].cover,
-                  );
-                  return HomeMediaCard(
-                    item: MediaItem(
-                      id: item.id,
-                      title: item.title,
-                      cover: item.cover,
-                      author: '',
-                      badge: '',
-                      ep: item.remark,
-                      kind: _globalCardKind(group),
-                    ),
-                    coverWidth: homeShelfCardWidth(context, width),
-                    onTap: () => openDramaSiteItem(
+                delegate: SliverChildBuilderDelegate(
+                  (context, i) {
+                    final item = group.items[i];
+                    // 列表滑动（12.80）：顺手预取后 6 张封面；离屏卡不保活。
+                    CoverPrefetcher.instance.prefetchUpcoming(
                       context,
-                      group.siteId,
-                      item,
-                      readingCore: group.readingCore,
-                    ),
-                  );
-                }, childCount: group.items.length, addAutomaticKeepAlives: false),
+                      itemCount: group.items.length,
+                      index: i,
+                      coverOf: (j) => group.items[j].cover,
+                    );
+                    return HomeMediaCard(
+                      item: MediaItem(
+                        id: item.id,
+                        title: item.title,
+                        cover: item.cover,
+                        author: '',
+                        badge: '',
+                        ep: item.remark,
+                        kind: _globalCardKind(group),
+                      ),
+                      coverWidth: homeShelfCardWidth(context, width),
+                      onTap: () => openDramaSiteItem(
+                        context,
+                        group.siteId,
+                        item,
+                        readingCore: group.readingCore,
+                      ),
+                    );
+                  },
+                  childCount: group.items.length,
+                  addAutomaticKeepAlives: false,
+                ),
               ),
             ),
           ],

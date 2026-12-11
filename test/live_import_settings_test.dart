@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/pages/live_page.dart';
 import 'package:fqapp/pages/settings_page.dart';
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/live_platform.dart';
 import 'package:fqapp/services/live_settings.dart';
 import 'package:fqapp/services/live_sleep_timer.dart';
@@ -24,13 +23,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// ④ 直播设置：睡眠默认落盘且直播侧读得到（applyLiveSleepDefault
 ///   起算）；2026-11-27 起设置页直播分类已摘除，睡眠默认改在
 ///   直播睡眠定时弹窗的「默认时长」行里改。
-const _m3uA = '#EXTM3U\n'
+const _m3uA =
+    '#EXTM3U\n'
     '#EXTINF:-1 group-title="新闻",导入频道甲\n'
     'https://example.com/a.m3u8\n'
     '#EXTINF:-1 group-title="新闻",导入频道乙\n'
     'https://example.com/b.m3u8\n';
 
-const _txtA = '新闻,#genre#\n'
+const _txtA =
+    '新闻,#genre#\n'
     '文本频道甲,https://example.com/t1.m3u8\n'
     '文本频道乙,https://example.com/t2.m3u8\n';
 
@@ -44,8 +45,6 @@ void main() {
     LiveSettingsStore.instance.resetForTest();
     LiveSleepTimer.instance.cancel();
     liveLocalFilePickerForTest = null;
-    await CultivationService.instance.resetForTest();
-    await CultivationService.instance.ensureInitialized();
     playerEvents = StreamController<dynamic>.broadcast();
     PlatformChannels.invoke = (channel, method, args) async {
       if (method == 'create') {
@@ -83,7 +82,6 @@ void main() {
     await playerEvents.close();
     PlatformChannels.invoke = null;
     PlatformChannels.events = null;
-    await CultivationService.instance.resetForTest();
   });
 
   Future<bool> pumpUntil(
@@ -105,10 +103,6 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: LivePage()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    CultivationService.instance.snapshotNotifier.value =
-        const CultivationSnapshot(
-          seconds: {CultivationCategory.novel: 6000.0},
-        );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
   }
@@ -120,13 +114,13 @@ void main() {
     await tester.pump(const Duration(seconds: 31));
   }
 
-  Future<void> scrollPickerIntoView(
-    WidgetTester tester,
-    Finder finder,
-  ) async {
+  Future<void> scrollPickerIntoView(WidgetTester tester, Finder finder) async {
     // 切源弹窗先等站点库装载（最多 3 秒）才开。
     for (var i = 0; i < 20; i++) {
-      if (find.byKey(const ValueKey('site-picker-list')).evaluate().isNotEmpty) {
+      if (find
+          .byKey(const ValueKey('site-picker-list'))
+          .evaluate()
+          .isNotEmpty) {
         break;
       }
       await tester.pump(const Duration(milliseconds: 300));
@@ -160,10 +154,7 @@ void main() {
         content: _txtA,
         fileName: 'b.txt',
       );
-      expect(store.channelsFor(txt).map((c) => c.title), [
-        '文本频道甲',
-        '文本频道乙',
-      ]);
+      expect(store.channelsFor(txt).map((c) => c.title), ['文本频道甲', '文本频道乙']);
 
       // 落盘：重置内存后重新读盘，两条都还在。
       store.resetForTest();
@@ -180,7 +171,8 @@ void main() {
       expect(sub.name, 'example.com');
       expect(sub.channelCount, 2);
 
-      served = '#EXTM3U\n'
+      served =
+          '#EXTM3U\n'
           '#EXTINF:-1,刷新后频道\n'
           'https://example.com/c.m3u8\n';
       final updated = await store.refreshRemote(sub);
@@ -285,10 +277,7 @@ void main() {
       liveLocalFilePickerForTest = () async =>
           (name: '我的源.m3u', content: _m3uA);
       await pumpUnlocked(tester);
-      expect(
-        find.byKey(const ValueKey('live-import-add')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('live-import-add')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('live-import-add')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('live-import-local')));
@@ -327,10 +316,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('live-import-add')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('live-import-local')));
-      expect(
-        await pumpUntil(tester, find.textContaining('未解析到任何频道')),
-        isTrue,
-      );
+      expect(await pumpUntil(tester, find.textContaining('未解析到任何频道')), isTrue);
       expect(LiveSubscriptionStore.instance.items, isEmpty);
       await drainRetireTimer(tester);
     });
@@ -450,9 +436,7 @@ void main() {
       );
       await tester.tap(find.byKey(const ValueKey('live-sleep-default')));
       await tester.pumpAndSettle();
-      await tester.tap(
-        find.byKey(const ValueKey('live-sleep-default-30')),
-      );
+      await tester.tap(find.byKey(const ValueKey('live-sleep-default-30')));
       await tester.pumpAndSettle();
       expect(LiveSettingsStore.instance.sleepDefaultMinutes, 30);
       final prefs = await SharedPreferences.getInstance();

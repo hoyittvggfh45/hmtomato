@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/actress/whos_local_library.dart';
 import 'package:fqapp/pages/live_page.dart';
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/live_sources.dart';
 import 'package:fqapp/services/platform_channel.dart';
 import 'package:fqapp/services/whos_live_bridge.dart';
@@ -32,7 +31,10 @@ void injectSqlLiveFixture() {
       name: '秀果',
       description: '主播直播 · 实时开播',
       protocol: LiveProtocol.pingtai,
-      endpoints: ['http://api.vipmisss.com:81/xcdsw', 'http://api.hclyz.com:81/mf'],
+      endpoints: [
+        'http://api.vipmisss.com:81/xcdsw',
+        'http://api.hclyz.com:81/mf',
+      ],
       adult: true,
     ),
     const LiveSource(
@@ -40,7 +42,10 @@ void injectSqlLiveFixture() {
       name: '欲火聚合',
       description: '欲火移植 · 平台动态聚合 · 实时开播',
       protocol: LiveProtocol.pingtai,
-      endpoints: ['http://api.maiyoux.com:81/mf', 'http://api.vipmisss.com:81/xcdsw'],
+      endpoints: [
+        'http://api.maiyoux.com:81/mf',
+        'http://api.vipmisss.com:81/xcdsw',
+      ],
       adult: true,
     ),
     const LiveSource(
@@ -118,8 +123,6 @@ void main() {
           src,
     ];
     SharedPreferences.setMockInitialValues({});
-    await CultivationService.instance.resetForTest();
-    await CultivationService.instance.ensureInitialized();
     // 假原生播放器：create 回 playerId，事件流补 created /
     // videoSize / firstFrame，起播不再挂 MissingPluginException，
     // 也不留 10 秒超时 FakeTimer。
@@ -128,11 +131,7 @@ void main() {
       if (method == 'create') {
         final id = ++nextPlayerId;
         scheduleMicrotask(() {
-          playerEvents.add({
-            'playerId': id,
-            'type': 'created',
-            'value': 1,
-          });
+          playerEvents.add({'playerId': id, 'type': 'created', 'value': 1});
           playerEvents.add({
             'playerId': id,
             'type': 'videoSize',
@@ -154,7 +153,6 @@ void main() {
     PlatformChannels.invoke = null;
     PlatformChannels.events = null;
     whosLibTestLibrary = null;
-    await CultivationService.instance.resetForTest();
   });
 
   WhosLocalLibrary libraryOf(int count) {
@@ -193,10 +191,6 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: LivePage()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    CultivationService.instance.snapshotNotifier.value =
-        const CultivationSnapshot(
-      seconds: {CultivationCategory.novel: 6000.0},
-    );
   }
 
   Finder pickerTiles() => find.byWidgetPredicate(
@@ -207,16 +201,10 @@ void main() {
 
   Future<void> openPicker(WidgetTester tester) async {
     await tester.tap(find.byTooltip('切换直播源'));
-    expect(
-      await pumpUntil(tester, find.text('切换直播源')),
-      true,
-    );
+    expect(await pumpUntil(tester, find.text('切换直播源')), true);
   }
 
-  Future<void> scrollPickerIntoView(
-    WidgetTester tester,
-    Finder finder,
-  ) async {
+  Future<void> scrollPickerIntoView(WidgetTester tester, Finder finder) async {
     for (var i = 0; i < 20; i++) {
       if (finder.evaluate().isNotEmpty) return;
       await tester.drag(
@@ -231,23 +219,15 @@ void main() {
   /// 弹窗里点选内置片库，再等第一页频道出来。
   Future<void> pickWhosLib(WidgetTester tester) async {
     // 先等解锁帧建出来（切源按钮进树），再开弹窗。
-    expect(
-      await pumpUntil(tester, find.byTooltip('切换直播源')),
-      true,
-    );
+    expect(await pumpUntil(tester, find.byTooltip('切换直播源')), true);
     await openPicker(tester);
     await scrollPickerIntoView(
       tester,
       find.byKey(const ValueKey('site-picker-row-whos_lib')),
     );
-    await tester.tap(
-      find.byKey(const ValueKey('site-picker-row-whos_lib')),
-    );
+    await tester.tap(find.byKey(const ValueKey('site-picker-row-whos_lib')));
     expect(
-      await pumpUntil(
-        tester,
-        find.byKey(const ValueKey('live-channel-0')),
-      ),
+      await pumpUntil(tester, find.byKey(const ValueKey('live-channel-0'))),
       true,
     );
   }
@@ -263,9 +243,7 @@ void main() {
     final row = find.byKey(ValueKey<String>(key));
     if (row.evaluate().isEmpty) return const [];
     return tester
-        .widgetList<Text>(
-          find.descendant(of: row, matching: find.byType(Text)),
-        )
+        .widgetList<Text>(find.descendant(of: row, matching: find.byType(Text)))
         .map((text) => text.data ?? '')
         .toList();
   }
@@ -308,19 +286,13 @@ void main() {
                         title: '平台源',
                         entries: [
                           for (final source in LiveSources.builtin)
-                            SourcePickerEntry(
-                              id: source.id,
-                              name: source.name,
-                            ),
+                            SourcePickerEntry(id: source.id, name: source.name),
                         ],
                       ),
                       const SourcePickerGroup(
                         title: '导入源',
                         entries: [
-                          SourcePickerEntry(
-                            id: 'imported',
-                            name: '导入的频道',
-                          ),
+                          SourcePickerEntry(id: 'imported', name: '导入的频道'),
                         ],
                       ),
                     ],
@@ -369,9 +341,10 @@ void main() {
     expect(page2.length, 10);
     expect(page2.last.title, 'SSIS-130 标题130');
     expect(
-      page1.map((c) => c.title).toSet().intersection(
-        page2.map((c) => c.title).toSet(),
-      ),
+      page1
+          .map((c) => c.title)
+          .toSet()
+          .intersection(page2.map((c) => c.title).toSet()),
       isEmpty,
     );
   });
@@ -404,16 +377,16 @@ void main() {
       tester,
       find.byKey(const ValueKey('site-picker-row-m3u_riben')),
     );
-    await tester.tap(
-      find.byKey(const ValueKey('site-picker-row-m3u_riben')),
-    );
+    await tester.tap(find.byKey(const ValueKey('site-picker-row-m3u_riben')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     // 弹窗已关、页面已切源：旧源（内置片库）的频道列表消失，
     // 新源（本地文件 m3u）进入加载态（转圈）——文件读在 FakeAsync
     // 区不完成，加载态就是本环境能验到的最远状态。
-    expect(find.byKey(const ValueKey('site-picker-row-m3u_riben')),
-        findsNothing);
+    expect(
+      find.byKey(const ValueKey('site-picker-row-m3u_riben')),
+      findsNothing,
+    );
     expect(find.byKey(const ValueKey('live-channel-list')), findsNothing);
     expect(find.byType(CircularProgressIndicator), findsWidgets);
     await drainRetireTimer(tester);
@@ -424,7 +397,8 @@ void main() {
     final file = File('${dir.path}/riben.m3u');
     final buf = StringBuffer('#EXTM3U x-tvg-url=""\n');
     buf.writeln(
-        '#EXTINF:-1 tvg-id="" tvg-name="CAWD-969 探针" group-title="日本有码",CAWD-969 探针');
+      '#EXTINF:-1 tvg-id="" tvg-name="CAWD-969 探针" group-title="日本有码",CAWD-969 探针',
+    );
     buf.writeln('http://example.test/riben/1.m3u8');
     for (var i = 2; i <= 65; i++) {
       buf.writeln('#EXTINF:-1 group-title="日本有码",频道$i');
@@ -478,28 +452,19 @@ void main() {
     // 滑到底翻本地第 2 页（120 条）：先等 60 号行建出来确认翻页。
     await dragUntil(find.byKey(const ValueKey('live-channel-60')));
     expect(
-      await pumpUntil(
-        tester,
-        find.byKey(const ValueKey('live-channel-60')),
-      ),
+      await pumpUntil(tester, find.byKey(const ValueKey('live-channel-60'))),
       true,
     );
     // 再滑到底见到 119 号行（本地 120 条的末尾）。
     await dragUntil(find.byKey(const ValueKey('live-channel-119')));
     expect(
-      await pumpUntil(
-        tester,
-        find.byKey(const ValueKey('live-channel-119')),
-      ),
+      await pumpUntil(tester, find.byKey(const ValueKey('live-channel-119'))),
       true,
     );
     // 再滑到底：本地表见底，远端续载第 2 页（130 条）。
     await dragUntil(find.byKey(const ValueKey('live-channel-129')));
     expect(
-      await pumpUntil(
-        tester,
-        find.byKey(const ValueKey('live-channel-129')),
-      ),
+      await pumpUntil(tester, find.byKey(const ValueKey('live-channel-129'))),
       true,
     );
     expect(find.text('SSIS-130 标题130'), findsOneWidget);
@@ -538,9 +503,7 @@ void main() {
     expect(await pumpUntil(tester, find.text('切换直播源')), true);
     expect(
       find.byWidgetPredicate(
-        (widget) =>
-            widget is SitePickerDialog &&
-            widget.sectionName == '直播',
+        (widget) => widget is SitePickerDialog && widget.sectionName == '直播',
       ),
       findsOneWidget,
     );

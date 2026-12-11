@@ -651,8 +651,8 @@ class LiveSources {
     // 2026-11-22 魔蚁合入：哔哩哔哩（唯一非成人直播源，adult: false）。
     // 走 LiveProtocol.api：分类与房间列表调 B 站公开接口，播放时按
     // roomId 现取播放地址（见 lib/services/live_api.dart）。
-    // 注意：直播页整页仍由 unlockedVideo（元婴）门禁守着，bilibili
-    // 目前也随整页上锁，拆分门禁是后续待定项，见 live_REPORT.md。
+    // 注意：直播页整页直接显示（门禁已删，空壳版去游戏，2026-12-10），
+    // bilibili 与成人源同页显示。
     LiveSource(
       id: 'bilibili',
       name: '哔哩哔哩',

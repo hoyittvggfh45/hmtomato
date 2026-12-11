@@ -25,10 +25,9 @@
 
 import 'package:flutter/foundation.dart';
 
-import '../services/cultivation.dart' show adultSiteIdForUnifiedId;
+import '../services/site_id_utils.dart' show adultSiteIdForUnifiedId;
 import '../services/drama_sites.dart' show dramaSites, isShortDramaSite;
-import '../services/source_registry.dart'
-    show ContentType, SourceRegistry;
+import '../services/source_registry.dart' show ContentType, SourceRegistry;
 import 'actress_adapter_models.dart' show SourceSite;
 
 class LocalStore extends ChangeNotifier {
@@ -57,10 +56,8 @@ class LocalStore extends ChangeNotifier {
             site.id,
             site.name,
             '',
-            section: isShortDramaSite(
-                  adultSiteIdForUnifiedId(site.id),
-                  site.name,
-                )
+            section:
+                isShortDramaSite(adultSiteIdForUnifiedId(site.id), site.name)
                 ? SourceSite.sectionDrama
                 : SourceSite.sectionVideo,
           ),

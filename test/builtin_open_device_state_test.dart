@@ -21,6 +21,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'support/stripped_site_library.dart';
+
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -133,7 +134,6 @@ void main() {
     expect(sqlRows, hasLength(561), reason: '可建登记行的站点数');
     final dialog = videoZoneSiteEntries(
       registry.custom,
-      0,
       isBuiltinEnabled: (_) => true,
     );
     final builtinCount = dialog

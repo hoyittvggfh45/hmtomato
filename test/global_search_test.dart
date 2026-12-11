@@ -195,8 +195,8 @@ void main() {
     expect(targets.map((t) => t.id), ['dj69']);
   });
 
-  test('门禁：高档成人站修为够了才放行，第 1 档与表外站 xp=0 可见', () {
-    List<String> idsAt(int xp) => globalSearchTargets(
+  test('无门禁：成人站与阅读成人站全部可搜（空壳版去游戏，2026-12-10）', () {
+    final ids = globalSearchTargets(
       dramaSiteRows: const [
         DramaSite('mjv011', '🔞mjv011'),
         DramaSite('missav', '🔞MissAV'),
@@ -204,56 +204,20 @@ void main() {
       ],
       customEntries: const [],
       isBuiltinEnabled: (_) => true,
-      xp: xp,
       includeReadingCore: false,
     ).map((t) => t.id).toList();
+    expect(ids, containsAll(['mjv011', 'missav', 'plain1']));
 
-    // mjv011 是分档表首站（第 1 档；2026-11-29 门槛放低一级后
-    // xp 0 即开）；missav 钉在第 4 档（放低后 15000 开）。
-    expect(idsAt(0), ['mjv011', 'plain1']);
-    expect(idsAt(8000), containsAll(['mjv011', 'plain1']));
-    expect(idsAt(8000), isNot(contains('missav')));
-    expect(idsAt(15000), containsAll(['mjv011', 'missav', 'plain1']));
-  });
-
-  test('门禁：阅读成人站按阅读登记顺序分档，非成人阅读站始终可见', () {
-    List<String> readingIdsAt(int xp) => globalSearchTargets(
+    final readingIds = globalSearchTargets(
       dramaSiteRows: const [],
       customEntries: const [],
       isBuiltinEnabled: (_) => true,
-      xp: xp,
     ).map((t) => t.id).toList();
-
-    // 阅读成人站按登记顺序分档：buliang 居第 1 档（2026-11-29
-    // 放低后 xp 0 即开）；hsvoice31 居第 3 档（8000 开；
-    // 2026-12-02 听书补齐后名单 31→38 站、其下标档位随之
-    // 由第 4 档降为第 3 档，名单相对公式的固有结果）；
-    // aabook 不在成人表里，始终可见。
     expect(coreAdultReadingSiteIds, contains('buliang'));
     expect(coreAdultReadingSiteIds, contains('hsvoice31'));
-    expect(readingIdsAt(0), contains('buliang'));
-    expect(readingIdsAt(0), isNot(contains('hsvoice31')));
-    expect(readingIdsAt(0), contains('aabook'));
-    expect(readingIdsAt(15000), contains('hsvoice31'));
-  });
-
-  test('门禁谓词与影视区口径一致：归一化 id 同样被拦', () {
-    // 种子 id 与 jar id 归一化后撞上分档表，同样按档位拦（本谓词
-    // 只供内置侧站点用；用户导入站的豁免在 globalSearchTargets
-    // 里按条目来源限定，见 zone_gate_scope_test）。
-    expect(
-      globalSearchSiteVisible('seed_mjv011', 0, readingCore: false),
-      isTrue, // 第 1 档 2026-11-29 放低后门槛为 xp 0
-    );
-    expect(
-      globalSearchSiteVisible('seed_missav', 0, readingCore: false),
-      isFalse,
-    );
-    expect(
-      globalSearchSiteVisible('seed_missav', 15000, readingCore: false),
-      isTrue,
-    );
-    expect(globalSearchSiteVisible('plain1', 0, readingCore: false), isTrue);
+    expect(readingIds, contains('buliang'));
+    expect(readingIds, contains('hsvoice31'));
+    expect(readingIds, contains('aabook'));
   });
 
   test('聚合：三家假站都出结果 → 三组，站名/类型/阅读标记正确', () async {
@@ -360,11 +324,7 @@ void main() {
 
   test('searchAllSites 限定站：站 id 不在站表里时直接回空，不联网', () async {
     SharedPreferences.setMockInitialValues({});
-    final results = await searchAllSites(
-      '神瞳',
-      siteIds: {'no-such-site'},
-      xp: 0,
-    );
+    final results = await searchAllSites('神瞳', siteIds: {'no-such-site'});
     expect(results, isEmpty);
   });
 
@@ -374,7 +334,6 @@ void main() {
     final results = await searchAllSites(
       '神瞳',
       types: {ContentType.audio},
-      xp: 30000,
       clientResolver: (target) async {
         seen.add(target.id);
         return _FakeClient(items: [_item('1', '神瞳·${target.name}')]);

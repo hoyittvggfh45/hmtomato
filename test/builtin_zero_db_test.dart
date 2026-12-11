@@ -73,7 +73,7 @@ void main() {
     registry.debugSqlBundledOverride = true;
     await registry.syncSqlSites();
     // 可显示：进切站弹窗内置区。
-    final entries = videoZoneSiteEntries(registry.custom, 0);
+    final entries = videoZoneSiteEntries(registry.custom);
     final shown = entries.where((e) => e.id == 'seed_zzplain1');
     expect(shown, hasLength(1));
     expect(shown.single.zone, SiteGridZone.builtin);
