@@ -136,9 +136,11 @@ RegExpMatch? _pan115GuardedFirst(
 }
 
 /// 站点广告域名正则（与 pan_scrape_identify 的 _adDomainPattern
-/// 同口径：域名段 + 常见 TLD；只剥带点的域名段，不动无点文本）。
+/// 同口径：域名段 + 常见 TLD；只剥带点的域名段，不动无点文本。
+/// TLD 表唯一来源是 cloud_drive_types.dart 的 [panAdDomainTlds]，
+/// 此处只拼正则，不另立表）。
 final _panAdDomainPattern = RegExp(
-  r'[\w-]+(?:\.[\w-]+)*\.(?:com|net|org|cc|xyz|tv|la|app|club|site|info|io|me|co|top|vip|live|online)(?:\.cn)?',
+  '[\\w-]+(?:\\.[\\w-]+)*\\.(?:${panAdDomainTlds.join('|')})(?:\\.cn)?',
   caseSensitive: false,
 );
 

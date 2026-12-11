@@ -46,6 +46,7 @@ import 'cloud_cover_scrape.dart';
 import 'cloud_drive_client.dart';
 import 'cloud_drive_engine.dart';
 import 'cloud_drive_factory.dart';
+import 'cloud_drive_types.dart';
 import 'pan_scrape_adapter.dart';
 import 'pan_scrape_ad_disposal.dart';
 import 'pan_scrape_archiver.dart';
@@ -592,6 +593,13 @@ class _CloudMultimediaBodyState extends State<CloudMultimediaBody> {
     _PanEntry entry, {
     required bool force,
   }) async {
+    // 广告类扩展名（2026-12-11：txt/html/apk/exe 刮出来基本是
+    // 游戏推广广告）：不发刮削请求、不写缓存记录，与自动队列
+    // 入队筛同一口径。文件夹不拦（夹名可能带点，刮名补封面）。
+    if (!entry.item.id.startsWith('folder:') &&
+        panAutoAdExtensions.contains(fileExtension(entry.item.title))) {
+      return;
+    }
     final identity = panIdentify(entry.item.title);
     final PanScrapeOutcome outcome;
     if (!_scrapeSettings.autoScrape && !force) {

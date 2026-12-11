@@ -1264,6 +1264,12 @@ class CloudDriveEngine {
     final visible = <CloudDriveFile>[];
     for (final file in rest) {
       if (!isListableDriveFile(file)) continue;
+      // 文件名本身就是广告域名（2026-12-11 xuu62.com.mp4 报障）：
+      // 确定性广告，不进目录列表；与 _folderDetail 同一过滤。
+      if (panNameIsAdDomainFile(file.name)) {
+        hiddenAds++;
+        continue;
+      }
       if (isSuspectedAdVideo(file) && !_showSuspectedAds()) {
         hiddenAds++;
         continue;
@@ -1632,6 +1638,10 @@ class CloudDriveEngine {
       if (child.isFolder) continue;
       if (child.kind != CloudFileKind.video) continue;
       if (!isListableDriveFile(child)) continue;
+      // 文件名本身就是广告域名（2026-12-11 xuu62.com.mp4 报障）：
+      // 确定性广告，不进剧集；不走「疑似广告」开关（那是启发式
+      // 评分的藏显，域名文件不需要第二信号也不用放回）。
+      if (panNameIsAdDomainFile(child.name)) continue;
       if (isSuspectedAdVideo(child) && !_showSuspectedAds()) continue;
       videos.add(child);
     }
