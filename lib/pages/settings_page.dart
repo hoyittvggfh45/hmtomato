@@ -37,7 +37,6 @@ import 'app_update_page.dart';
 import 'bytevc2_verify_page.dart';
 import 'cached_books_page.dart';
 import 'cached_dramas_page.dart';
-import 'cultivation_titles_page.dart';
 import 'hongguo_device_page.dart';
 import 'hongguo_login_page.dart';
 import 'hongguo_route_status_page.dart';
@@ -229,22 +228,6 @@ class SettingsPage extends StatelessWidget {
           ),
           // 2026-12-10 设置分类重排（1280）：「音频输出设备」已按功能
           // 迁入新建的「播放」分类，本分类不再重复挂同一行。
-        ],
-      ),
-      SettingsCategory(
-        icon: LucideIcons.sparkles,
-        title: '修仙',
-        subtitle: '修为与境界',
-        items: [
-          SettingsItem(
-            icon: LucideIcons.trophy,
-            title: '称号排行',
-            subtitle: '按修为排的 14 档称号，前三是特效称号',
-            onTap: (context, _) => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const CultivationTitlesPage()),
-            ),
-          ),
         ],
       ),
       SettingsCategory(
@@ -452,8 +435,6 @@ class SettingsPage extends StatelessWidget {
       ),
     );
   }
-
-  // ── 修仙 ──────────────────────────────────────────────────────────────
 
   // ── 书源 ──────────────────────────────────────────────────────────────
 

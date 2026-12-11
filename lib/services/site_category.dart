@@ -10,9 +10,8 @@ import 'site_library.dart';
 /// 再按来源形态（kind）二级分组：Python 站 / Jar 站 / 书源站 /
 /// 原生站 / 直播源。
 ///
-/// 本模块只做分类与分组，不决定可见性：成人站的境界分档门禁仍由
-/// 调用方原有逻辑（visibleSiteIds 等）在组表前过滤，分类只对已
-/// 可见的站排版，绝不把未解锁的站带进列表。
+/// 本模块只做分类与分组，不决定可见性：门禁已删（空壳版去游戏，
+/// 2026-12-10），全部站都可见，分类只管排版。
 enum SiteCategory {
   film,
   adultFilm,
@@ -159,21 +158,13 @@ List<SiteKindSection<T>> groupStationsByKind<T>(
   }
   final kinds = byKind.keys.toList()
     ..sort((a, b) => _kindRank(a).compareTo(_kindRank(b)));
-  return [
-    for (final kind in kinds) SiteKindSection(kind, byKind[kind]!),
-  ];
+  return [for (final kind in kinds) SiteKindSection(kind, byKind[kind]!)];
 }
 
 /// 站点库行 → 分类元数据。
-SiteCategoryMeta siteCategoryMetaOfStation(SiteLibraryStation station) => (
-  zone: station.zone,
-  adult: station.isAdult,
-  kind: station.kind,
-);
+SiteCategoryMeta siteCategoryMetaOfStation(SiteLibraryStation station) =>
+    (zone: station.zone, adult: station.isAdult, kind: station.kind);
 
 /// 随包名单行 → 分类元数据。
-SiteCategoryMeta siteCategoryMetaOfRoster(SiteLibraryRosterEntry entry) => (
-  zone: entry.zone,
-  adult: entry.adult,
-  kind: entry.kind,
-);
+SiteCategoryMeta siteCategoryMetaOfRoster(SiteLibraryRosterEntry entry) =>
+    (zone: entry.zone, adult: entry.adult, kind: entry.kind);

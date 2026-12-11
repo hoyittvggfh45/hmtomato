@@ -78,10 +78,6 @@ class DesktopAppFrame extends StatelessWidget {
                   ),
                   destinations: const [
                     NavigationRailDestination(
-                      icon: Icon(LucideIcons.gamepad),
-                      label: Text('游戏'),
-                    ),
-                    NavigationRailDestination(
                       icon: Icon(LucideIcons.house),
                       label: Text('首页'),
                     ),

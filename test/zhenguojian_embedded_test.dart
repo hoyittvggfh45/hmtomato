@@ -10,7 +10,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/drama_sites.dart';
 import 'package:fqapp/services/source_registry.dart';
 

@@ -6,7 +6,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../hiker/haikuo_clipboard.dart';
 import '../hiker/hiker_sites.dart';
-import '../services/cultivation.dart';
+import '../services/site_id_utils.dart';
 import '../services/idj_plugin_store.dart';
 import '../services/playlet_share.dart';
 import '../services/site_detect_batch.dart';
@@ -542,10 +542,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
           if (entry.zone == SiteGridZone.plugin) entry.id: entry.group,
       };
       final fresh = [
-        for (final entry in pluginZoneEntriesFromInstalled(
-          installed,
-          currentCultivationXp(),
-        ))
+        for (final entry in pluginZoneEntriesFromInstalled(installed))
           (
             id: entry.id,
             name: entry.name,

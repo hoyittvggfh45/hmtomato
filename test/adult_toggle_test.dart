@@ -1,7 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/drama_adult_channel.dart';
 import 'package:fqapp/services/drama_feed_adult_mix.dart';
 import 'package:fqapp/services/midnight_gate.dart';

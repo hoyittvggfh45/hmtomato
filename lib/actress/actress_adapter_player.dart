@@ -15,7 +15,6 @@
 // - 选集：PlayerPage 的 eps 就是详情的集表，切集走仓储 resolve；
 // - shortSeries=false：女优库是横屏影视（电影形态），不用短剧竖屏形态；
 // - bookId 前缀 'actress:'：播放进度/历史键与正片隔离，不混进书架；
-// - cultivationCategory=video：修为记账按影视记。
 // - 注意：本入口不另收元宝（影视区详情页进片收 20 元宝是详情页的扣费
 //   点；女优库点播是否收、收多少是产品口径，合并工程不定，见报告）。
 
@@ -23,7 +22,6 @@ import 'package:flutter/material.dart';
 
 import '../models/media_item.dart' show Chapter;
 import '../pages/kernel_player_page.dart' show KernelPlayerPage;
-import '../services/cultivation.dart' show CultivationCategory;
 import '../services/native_player.dart' show NativePlayer;
 import 'actress_adapter_models.dart'
     show AppFailure, DramaDetail, Episode, PlaybackPlan;
@@ -51,11 +49,7 @@ Future<T?> pushPlayer<T>(
   final safeIndex = initialIndex.clamp(0, episodes.length - 1);
   final chapters = [
     for (var i = 0; i < episodes.length; i++)
-      Chapter(
-        itemId: episodes[i].id,
-        title: episodes[i].title,
-        volumeName: '',
-      ),
+      Chapter(itemId: episodes[i].id, title: episodes[i].title, volumeName: ''),
   ];
 
   Future<Map<String, dynamic>> contentLoader(Chapter chapter) async {
@@ -87,7 +81,6 @@ Future<T?> pushPlayer<T>(
             ? Duration(milliseconds: (initialPosition * 1000).round())
             : null,
         shortSeries: false,
-        cultivationCategory: CultivationCategory.video,
         contentLoader: contentLoader,
         playerFactory: playerFactory,
       ),

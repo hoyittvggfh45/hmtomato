@@ -11,7 +11,6 @@ import 'package:fqapp/models/media_item.dart';
 import 'package:fqapp/pages/drama_page.dart';
 import 'package:fqapp/pages/home_provider.dart';
 import 'package:fqapp/services/api_client.dart';
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/digg_store.dart';
 import 'package:fqapp/services/drama_adult_channel.dart';
 import 'package:fqapp/services/drama_channel_preferences.dart';

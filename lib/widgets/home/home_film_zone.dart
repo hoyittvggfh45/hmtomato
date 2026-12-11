@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import '../../models/media_item.dart';
 import '../../pages/video_page.dart';
 import '../../services/api_client.dart';
-import '../../services/cultivation.dart';
 import '../../services/drama_site_content.dart';
 import '../../services/drama_site_play.dart';
 import '../../services/source_registry.dart';
@@ -82,9 +81,7 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
 
   /// 影视池：只留视频站（kind == 'video'），短剧与阅读站不在此列。
   List<({String id, String name, String kind})> get _pool {
-    final sites =
-        widget.sites ??
-        visibleFilmZoneSites(CultivationService.instance.snapshot.totalXp);
+    final sites = widget.sites ?? visibleFilmZoneSites();
     return [
       for (final site in sites)
         if (site.kind == 'video') site,
@@ -104,30 +101,12 @@ class _HomeFilmZoneState extends State<HomeFilmZone> {
   @override
   void initState() {
     super.initState();
-    if (widget.sites == null) {
-      CultivationService.instance.snapshotNotifier.addListener(
-        _onCultivationChanged,
-      );
-    }
     // 打开推荐页即取第一窗推荐，不等用户点站。
-    unawaited(_loadWindow());
-  }
-
-  void _onCultivationChanged() {
-    if (!mounted) return;
-    // 修为变化（解锁新档位）时池子变了：窗口回首窗，重新取数，
-    // 解锁的新站自动出现在推荐里，未解锁的站完全不显示。
-    _windowStart = 0;
     unawaited(_loadWindow());
   }
 
   @override
   void dispose() {
-    if (widget.sites == null) {
-      CultivationService.instance.snapshotNotifier.removeListener(
-        _onCultivationChanged,
-      );
-    }
     super.dispose();
   }
 

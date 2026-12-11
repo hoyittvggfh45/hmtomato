@@ -19,7 +19,6 @@ import '../models/media_id.dart';
 import '../models/search_discovery.dart';
 import '../models/shuqi_book.dart';
 import '../services/api_client.dart';
-import '../services/cultivation.dart';
 import '../services/backend_transport.dart';
 import '../services/drama_site_play.dart';
 import '../services/drama_site_search.dart';
@@ -39,7 +38,9 @@ import '../widgets/search/search_discovery.dart';
 import '../widgets/search/search_scope_bar.dart';
 import 'detail_page.dart';
 import 'search_shuqi.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
+
 import '../widgets/xp/xp_window_kit.dart';
 
 typedef SearchPageLoader =
@@ -786,11 +787,8 @@ class _SearchPageState extends State<SearchPage> {
     unawaited(_refreshMagnetIndexSection());
   }
 
-  /// 演员库段门禁：与演员库页签同一道锁（元婴 xp≥3000）。
-  /// 没到境界整段不存在——不查库、不出段，不许借搜索绕门禁。
-  bool get _actressSearchEnabled =>
-      widget.actressSearchEnabled ??
-      CultivationService.instance.snapshot.unlockedVideo;
+  /// 演员库段常开（门禁已删，空壳版去游戏，2026-12-10）。
+  bool get _actressSearchEnabled => widget.actressSearchEnabled ?? true;
 
   /// 演员库段取数：注入优先；没注入但页面带了别的 loader
   /// （离线/测试形态）时不走生产，与联想词/热搜同一约定。

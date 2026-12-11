@@ -10,7 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../cloud_drive/cloud_drive_client.dart';
 import '../cloud_drive/cloud_drive_stations.dart';
 import '../hiker/hiker_sites.dart';
-import 'cultivation.dart';
+import 'site_id_utils.dart';
 import 'drama_site_content.dart';
 import 'drama_sites.dart';
 import 'engine_site_content.dart';
@@ -1028,7 +1028,7 @@ class SourceRegistry {
   /// 与登记表，裸 id 就能取到客户端。
   ///
   /// 顺序：直连条目 → 种子条目 → jar 内置条目（key 按
-  /// cultivation.dart 的 adultJarKeyToCoreId 归一化，如
+  /// site_id_utils.dart 的 adultJarKeyToCoreId 归一化，如
   /// `ZakaHgdj`→`hgdj`、`ZakaHddj`→`hddj`）。用户自导的 jar 也算，
   /// 不只认 builtin。调用前须已 load（clientFor 内已 load；
   /// 同步调用方须保证登记表已加载，与 customById 同款约定）。

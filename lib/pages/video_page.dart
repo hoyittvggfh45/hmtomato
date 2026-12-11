@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import '../actress/whos_crawl_launcher.dart';
 
 import 'package:flutter/material.dart';
@@ -9,7 +10,7 @@ import '../hiker/hiker_sites.dart';
 import '../actress/actress_adapter_store.dart';
 import '../actress/actress_list_page.dart';
 import '../services/api_client.dart';
-import '../services/cultivation.dart';
+import '../services/site_id_utils.dart';
 import '../services/midnight_gate.dart';
 import '../services/drama_sites.dart';
 import '../services/drama_site_content.dart';
@@ -26,7 +27,6 @@ import '../widgets/site_grid_dialog.dart';
 import '../widgets/site_import_flow.dart';
 import 'category_page.dart';
 import 'local_library_page.dart';
-import 'mine_page.dart';
 import 'source_management_page.dart';
 import 'web_scrape_page.dart';
 
@@ -169,43 +169,19 @@ Set<String> builtinVideoZoneIds(List<SourceEntry> customEntries) => {
       entry.id,
 };
 
-/// 影视区可见站表。**分档门禁只作用于内置区**（[builtinVideoZoneIds]）：
-/// 内置成人站按分档表（adultVideoSiteOrder，2026-11-29 放低一级：
-/// 初始境界开第 1 档、元婴 3000 第 2 档、化神 8000 第 3 档、炼虚
-/// 15000 全开）未解锁的完全隐藏，不灰掉、不占位、不露站名，修为
-/// 到了自动出现；种子行 `seed_<id>` 与 jar 行 `jar:<jarId>:<key>`
-/// 查档位时先归一化成核心站 id（见 adultSiteIdForUnifiedId）。
+/// 影视区可见站表。**门禁已删（空壳版去游戏，2026-12-10）**：
+/// 全部站直接可见，不再按修为分档；种子行 `seed_<id>` 与 jar 行
+/// `jar:<jarId>:<key>` 查开关时先归一化成核心站 id
+/// （见 adultSiteIdForUnifiedId）。
 /// **导入区与插件区的站不受境界控制**（用户 2026-11-29 19:49 令）：
 /// 第四路用户导入站、用户自导站点库行、插件站任何境界全数保留——
 /// 哪怕其 id 归一化后撞上分档表也不许拦。
 List<({String id, String name})> visibleVideoZoneSites(
   List<SourceEntry> customEntries,
-  int xp,
 ) {
   // 18 开关关：没有任何站点（影视区整区隐藏）。
   if (!MidnightGate.activated.value) return const [];
-  final all = unifiedVideoZoneSites(customEntries);
-  final builtinIds = builtinVideoZoneIds(customEntries);
-  final pluginIds = <String>{
-    for (final entry in customEntries)
-      if (entry.kind == SourceKind.idjPlugin) entry.id,
-  };
-  final gatedVisible = visibleSiteIds(
-    [
-      for (final site in all)
-        if (builtinIds.contains(site.id) && !pluginIds.contains(site.id))
-          site.id,
-    ],
-    adultVideoSiteOrder,
-    xp,
-  ).toSet();
-  return [
-    for (final site in all)
-      if (!builtinIds.contains(site.id) ||
-          pluginIds.contains(site.id) ||
-          gatedVisible.contains(site.id))
-        site,
-  ];
+  return unifiedVideoZoneSites(customEntries);
 }
 
 /// 影视/午夜区切换弹窗用的带区·分组条目（纯函数，可单测）：
@@ -228,8 +204,7 @@ List<({String id, String name})> visibleVideoZoneSites(
 /// [isBuiltinEnabled] 默认读 `SourceRegistry.instance.isBuiltinEnabled`，
 /// 单测可注入。
 List<SiteGridEntry> videoZoneSiteEntries(
-  List<SourceEntry> customEntries,
-  int xp, {
+  List<SourceEntry> customEntries, {
   bool Function(String siteId)? isBuiltinEnabled,
 }) {
   final isEnabled =
@@ -257,7 +232,7 @@ List<SiteGridEntry> videoZoneSiteEntries(
   };
   final adultOrderIds = adultVideoSiteOrder.toSet();
   final entries = <SiteGridEntry>[];
-  for (final site in visibleVideoZoneSites(customEntries, xp)) {
+  for (final site in visibleVideoZoneSites(customEntries)) {
     final zone = pluginIds.contains(site.id)
         ? SiteGridZone.plugin
         : builtinIds.contains(site.id)
@@ -327,30 +302,23 @@ SiteGridGroup builtinVideoCategoryGroup({
 /// 阅读站按登记表顺序拼在一起，视频在前、阅读在后；阅读内部按
 /// 小说、漫画、听书的登记顺序。
 ///
-/// 视频站用 [visibleVideoZoneSites]（内嵌影视站，已摘短剧，按修为
-/// 分 4 档）；阅读成人站按在阅读登记表里的下标分同样的 4 档
-/// （[adultTierForIndex] / [adultTierUnlocked]），非成人阅读站
-/// 始终显示。未解锁的站完全不出现，不灰掉、不占位、不露站名。
+/// 视频站用 [visibleVideoZoneSites]（内嵌影视站，已摘短剧）；阅读站
+/// 全部显示，门禁已删（空壳版去游戏，2026-12-10）。
 /// 视频站表默认读 SourceRegistry.instance.custom（种子 + jar 内嵌站
 /// 现取），单测可传 customEntries 注入；加站减站自动跟着变。
-List<({String id, String name, String kind})> visibleFilmZoneSites(
-  int xp, [
+List<({String id, String name, String kind})> visibleFilmZoneSites([
   List<SourceEntry>? customEntries,
 ]) {
   final entries = withCloudDriveSites(
     customEntries ?? SourceRegistry.instance.custom,
   );
   final out = <({String id, String name, String kind})>[
-    for (final site in visibleVideoZoneSites(entries, xp))
+    for (final site in visibleVideoZoneSites(entries))
       (id: site.id, name: site.name, kind: 'video'),
   ];
   final readingOrder = coreReadingSiteIds.toList();
   for (final id in readingOrder) {
     final kind = coreReadingKinds[id] ?? 'novel';
-    // 成人分档可见性走区判据单点（zone_source_gate 的
-    // coreReadingSiteVisibleInZone，与小说 / 听书区站表同一公式、
-    // 同一把锁；非成人站在该函数里恒可见，行为与旧内联一致）。
-    if (!coreReadingSiteVisibleInZone(id, xp)) continue;
     out.add((id: id, name: coreReadingSiteNames[id] ?? id, kind: kind));
   }
   return out;
@@ -366,12 +334,9 @@ List<({String id, String name, String kind})> visibleFilmZoneSites(
 /// **境界分档锁不作用于用户自导站**（用户 2026-11-29 19:49 令：
 /// 导入区不受境界控制）：哪怕行 id 归一化后撞上分档表也原样保留，
 /// 任何境界全数可见。此前这里过 visibleSiteIds 按档位拦用户站，
-/// 属门禁漏出内置区、已按令摘除；[xp] 参数仅为兼容既有调用点保留，
+/// 属门禁漏出内置区、已按令摘除；门禁已删（空壳版去游戏，2026-12-10）。
 /// 不再参与过滤。
-List<SourceEntry> visibleVideoPagePlayableSites(
-  List<SourceEntry> entries,
-  int xp,
-) {
+List<SourceEntry> visibleVideoPagePlayableSites(List<SourceEntry> entries) {
   final playable = videoPagePlayableSites(entries);
   return [
     for (final entry in playable)
@@ -380,11 +345,7 @@ List<SourceEntry> visibleVideoPagePlayableSites(
 }
 
 class VideoPage extends StatefulWidget {
-  /// 点它翻转切回游戏（右上角金色「游戏」大钮）。
-  /// 不传时顶栏不显示切换钮（老调用点与测试用）。
-  const VideoPage({super.key, this.onOpenGame});
-
-  final VoidCallback? onOpenGame;
+  const VideoPage({super.key});
 
   @override
   State<VideoPage> createState() => _VideoPageState();
@@ -408,10 +369,6 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // 修为变化时重建：解锁新档位后站自动出现（未解锁的站完全不显示）。
-    CultivationService.instance.snapshotNotifier.addListener(
-      _onCultivationChanged,
-    );
     _load();
   }
 
@@ -428,24 +385,9 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     unawaited(maybePromptHaikuoClipboardImport(context));
   }
 
-  void _onCultivationChanged() {
-    if (!mounted) return;
-    // 修为变化（解锁新档位）时可见表变了：当前选中的站若已不在可见
-    // 表里（或未选站但已有可见站），回到第一个可见站；修为只涨不跌，
-    // 已解锁的站不会再锁住，选中站一般不受影响。
-    final sites = _playableSites();
-    if (_selectedId == null || !sites.any((site) => site.id == _selectedId)) {
-      _selectedId = sites.isEmpty ? null : sites.first.id;
-    }
-    setState(() {});
-  }
-
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    CultivationService.instance.snapshotNotifier.removeListener(
-      _onCultivationChanged,
-    );
     super.dispose();
   }
 
@@ -461,8 +403,7 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     } catch (_) {}
     if (!mounted) return;
     final sites = _playableSites();
-    // 只从已解锁的站里选：修为不到的站完全不显示，保存过的选择若在
-    // 未解锁档里也回落到第一个已解锁站。海阔壳内站不在登记表里，
+    // 保存过的选择若不在统一表里，回落到首站。海阔壳内站不在登记表里，
     // 单独认：保存的是可壳内一体化的海阔站就原样恢复（二期）。
     final savedIsHikerShell = await isHikerShellSiteId(savedVideoZoneId);
     if (savedIsHikerShell) {
@@ -470,10 +411,8 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
       await hikerPluginZoneEntries();
     }
     if (!mounted) return;
-    final xp = CultivationService.instance.snapshot.totalXp;
     final videoZone = visibleVideoZoneSites(
       withCloudDriveSites(SourceRegistry.instance.custom),
-      xp,
     );
     setState(() {
       _loading = false;
@@ -519,11 +458,8 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
   }
 
   List<SourceEntry> _playableSites() {
-    // 用户自导站也过一遍现有可见性逻辑：能归一化到分档表里的成人站
-    // 按档位解锁，未解锁的不进列表；不在表里的站原样保留。
     return visibleVideoPagePlayableSites(
       withCloudDriveSites(SourceRegistry.instance.custom),
-      CultivationService.instance.snapshot.totalXp,
     );
   }
 
@@ -564,14 +500,12 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     // 口令先弹窗导入，导完的站直接进下面的条目表。
     await maybePromptHaikuoClipboardImport(context);
     if (!mounted) return;
-    final xp = CultivationService.instance.snapshot.totalXp;
     // 同影视弹窗：站点库行缺席时包内资产直读兜底组表，装载
     // 失败原因上弹窗空态（2026-11-29 考古定案三修法）。
     final entries = videoZoneSiteEntries(
       withCloudDriveSites(
         await SourceRegistry.instance.customWithBundledRosterFallback(),
       ),
-      xp,
     );
     final loadFailureHint = await SiteLibraryService.instance
         .bundledLoadFailureHintZh();
@@ -652,10 +586,8 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
 
   /// 弹窗里删/藏了当前午夜站：当前站不在可见表里就回落到首站（或空）。
   Future<void> _fallBackVideoZoneSiteIfHidden() async {
-    final xp = CultivationService.instance.snapshot.totalXp;
     final entries = videoZoneSiteEntries(
       withCloudDriveSites(SourceRegistry.instance.custom),
-      xp,
     );
     final resolved = resolveCurrentSiteId(_videoZoneId, [
       for (final entry in entries) entry.id,
@@ -712,72 +644,6 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
     if (mounted) setState(() {});
   }
 
-  /// 未到元婴期时的上锁页：不露源名与站名，只写还差多少修为。
-  /// 与直播区锁页同款写法（见 LivePage._lockedBody）：大锁图标 +
-  /// 「影视源需要元婴期」+ 还差多少修为（约几集短剧）+ 去我的页看进度。
-  /// 门槛与换算直接读修为快照：[CultivationSnapshot.unlockedVideo]
-  ///（元婴 3000 修为）、[CultivationSnapshot.xpToVideoZone]、
-  /// [CultivationSnapshot.episodesToVideoZone]，不硬写数字。
-  Widget _lockedBody(BuildContext context) {
-    final snapshot = CultivationService.instance.snapshot;
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.lock_outline, size: 48, color: moyiMutedOnDark),
-            const SizedBox(height: 16),
-            const Text(
-              '影视源需要元婴期',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-                color: Colors.white,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              '还差 ${snapshot.xpToVideoZone} 修为（约 ${snapshot.episodesToVideoZone} 集短剧）解锁，修为到了自动显示影视源。',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: moyiBodyOnDark),
-            ),
-            const SizedBox(height: 16),
-            MoyiGradientButton(
-              label: '去我的页看进度',
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute<void>(builder: (_) => const MinePage()),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// 右上角金色「游戏」切换钮：点一下 3D 翻转切回游戏界面。
-  /// 游戏在后台继续挂机；onOpenGame 没传时不显示。
-  Widget _gameSwitchButton() {
-    final onOpenGame = widget.onOpenGame;
-    if (onOpenGame == null) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(right: 4),
-      child: FilledButton.icon(
-        onPressed: onOpenGame,
-        icon: const Icon(Icons.sports_esports, size: 18),
-        label: const Text('游戏'),
-        style: FilledButton.styleFrom(
-          backgroundColor: moyiGold,
-          foregroundColor: Colors.black,
-          minimumSize: const Size(0, 36),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     // 全页深紫蓝渐变底：网格卡片等内层组件靠深色主题取浅色字（与首页同款
@@ -797,37 +663,15 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
         ),
       );
     }
-    // 未到元婴期（3000 修为）时整页上锁：与直播区锁页同款，不露任何
-    // 站名与内容；修为到了自动显示影视源（页面监听修为快照）。
-    final snapshot = CultivationService.instance.snapshot;
-    if (!snapshot.unlockedVideo) {
-      return Theme(
-        data: pageTheme,
-        child: Scaffold(
-          backgroundColor: Colors.transparent,
-          appBar: AppBar(
-            title: const Text('影视'),
-            backgroundColor: Colors.transparent,
-            surfaceTintColor: Colors.transparent,
-            scrolledUnderElevation: 0,
-            foregroundColor: Colors.white,
-            actions: [_gameSwitchButton()],
-          ),
-          body: MoyiPageBackground(child: _lockedBody(context)),
-        ),
-      );
-    }
     final sites = _playableSites();
     final remoteJson = [
       for (final entry in SourceRegistry.instance.custom)
         if (entry.kind == SourceKind.remoteJson && entry.enabled) entry,
     ];
-    // 影视区只列已解锁的站（未解锁的完全隐藏）；直播源不在影视区
-    // 出现（秀果/欲火聚合/百年直播只在直播 tab，影视区不混直播）。
-    final xp = CultivationService.instance.snapshot.totalXp;
+    // 直播源不在影视区出现（秀果/欲火聚合/百年直播只在直播 tab，
+    // 影视区不混直播）。
     final unifiedSites = visibleVideoZoneSites(
       withCloudDriveSites(SourceRegistry.instance.custom),
-      xp,
     );
 
     return Theme(
@@ -841,7 +685,6 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
           scrolledUnderElevation: 0,
           foregroundColor: Colors.white,
           actions: [
-            _gameSwitchButton(),
             TextButton(
               onPressed: _videoZoneId == null ? null : _openVideoCategoryPage,
               style: TextButton.styleFrom(foregroundColor: Colors.white),
@@ -903,9 +746,7 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
                   ),
                   // 女优库入口（魔蚁合入，2026-11-22）：一张通往演员库的卡片，
                   // 点进 ActressListPage（4 页签：首页/分类/女优/收藏）。
-                  // 门禁：本分支已在元婴期（unlockedVideo）之后，修为不到
-                  // 时整页是上锁页、这张卡根本不出现，不另立门禁；成人站
-                  // 分档口径仍以 cultivation.dart 为准。
+                  // 成人站不再分档，全部可见。
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),

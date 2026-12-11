@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../services/actress_drop_service.dart';
 import '../widgets/film_strip/film_strip_preview.dart';
 import '../widgets/film_strip/hourly_rotation.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
@@ -39,7 +38,7 @@ import 'whos_local_library.dart';
 /// 在线站与本地数据库同一套分类与标签索引）。
 ///
 /// 版式照 nvku-8m2c 的网页来：深色底 + 顶栏品牌/条数徽标 + 搜索框 +
-/// 底部四个页签（首页 / 分类 / 女优 / 收藏）。数据两条腿：
+/// 底部三个页签（首页 / 女优 / 本地数据库）。数据两条腿：
 /// - 在线：nvku 内置源（32 万条、有码/无码/4K/其它），分类与条数取自
 ///   站点自己的 meta；
 /// - 本地：用户本地 whos 库 + 用户视频库（MYTV/db），分类/厂牌标签与
@@ -891,7 +890,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     if (outcome.added > 0) unawaited(_loadWorks(reset: true));
   }
 
-
   /// 落盘缓存恢复时重建挂载回查表：条目从 Drama 的暂存
   /// 字段还原（播放走 description 里暂存的原始链接）。
   void _rebuildMountedLookup(List<Drama> rows) {
@@ -1431,13 +1429,13 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
               _topBar(),
               // 入口行提升到页面级常驻（2026-11-29 用户令删底部
               // 导航后，这里是唯一的页签切换入口）：它原来埋在
-              // 首页列表内部，切到女优/收藏页就看不见，先对齐
+              // 首页列表内部，切到女优页就看不见，先对齐
               // 再删底栏。
               // 源切换条已撤（2026-11-29 合并令）：合并视图是
               // 唯一门面，顶部不再有按来源切换的入口。
               if (_query.isEmpty) _entranceRow(),
               Expanded(
-                // 进库不重载（内层）：四个页签用 IndexedStack 常驻，切走
+                // 进库不重载（内层）：三个页签用 IndexedStack 常驻，切走
                 // 再回来状态还在——女优列表页不再每次重跑 _bootstrap，
                 // 首页的滚动位置也保住。女优 tab 第一次点到时才建
                 // （_actressTabVisited），不提前跑它的开库流程；
@@ -1449,7 +1447,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
                     _actressTabVisited
                         ? _actressTab()
                         : const SizedBox.shrink(),
-                    _favoriteTab(),
                     _localDbVisited ? _localDbTab() : const SizedBox.shrink(),
                   ],
                 ),
@@ -1465,7 +1462,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   void _selectTab(int index) {
     setState(() {
       if (index == 1) _actressTabVisited = true;
-      if (index == 3) _localDbVisited = true;
+      if (index == 2) _localDbVisited = true;
       _tab = index;
     });
   }
@@ -1607,11 +1604,12 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   }
 
   /// 快捷入口行（2026-11-26 照 AvPlay 首页入口排的摆法）：
-  /// 圆角方块（魔蚁卡片装饰）里图标在上、文字在下，一排五件：
-  /// 全部 / 女优 / 排行榜 / 本地数据库 / 收藏。AvPlay 那排第
-  /// 四个是「磁力」，我们没有磁力功能，不编——换成排行榜（与
-  /// 女优页签内工具栏奖杯钮打开的是同一个页）；「全部」回首页
-  /// 最新上架。除排行榜是推页外其余四件都是本页内切页签：
+  /// 圆角方块（魔蚁卡片装饰）里图标在上、文字在下，一排四件：
+  /// 全部 / 女优 / 排行榜 / 本地数据库（收藏随游戏摘除，
+  /// 2026-12-10）。AvPlay 那排第四个是「磁力」，我们没有磁力
+  /// 功能，不编——换成排行榜（与女优页签内工具栏奖杯钮打开的
+  /// 是同一个页）；「全部」回首页最新上架。除排行榜是推页外
+  /// 其余三件都是本页内切页签：
   /// 本地数据库 2026-12-04 起也改本页内切换（原是推独立页）。
   /// 2026-11-29 再缩小一档（用户令「框框还要缩小」）：内边
   /// 距 10→6、图标 23→20、图标与文字间隔 5→3、字号 12→11，
@@ -1689,13 +1687,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
             keyName: 'nvku-entrance-local-db',
             iconSlot: iconOf(Icons.storage_rounded),
             label: '本地数据库',
-            onTap: () => _selectTab(3),
-          ),
-          const SizedBox(width: 8),
-          item(
-            keyName: 'nvku-entrance-fav',
-            iconSlot: iconOf(Icons.star_border_rounded),
-            label: '收藏',
             onTap: () => _selectTab(2),
           ),
         ],
@@ -1889,67 +1880,69 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
               controller: _scroll,
               padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
               children: [
-          // 索引下钻态：返回行（回分类合并流）＋当前条目名。
-          if (_drillId != null && _query.isEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(0, 6, 0, 0),
-              child: Row(
-                children: [
-                  TextButton.icon(
-                    key: const ValueKey('nvku-drill-back'),
-                    onPressed: _exitDrill,
-                    icon: const Icon(Icons.arrow_back, size: 18),
-                    label: const Text('返回分类'),
-                  ),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: Text(
-                      _drillName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        color: AvStyle.text,
-                      ),
+                // 索引下钻态：返回行（回分类合并流）＋当前条目名。
+                if (_drillId != null && _query.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(0, 6, 0, 0),
+                    child: Row(
+                      children: [
+                        TextButton.icon(
+                          key: const ValueKey('nvku-drill-back'),
+                          onPressed: _exitDrill,
+                          icon: const Icon(Icons.arrow_back, size: 18),
+                          label: const Text('返回分类'),
+                        ),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            _drillName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              color: AvStyle.text,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ],
-              ),
-            ),
-          _sectionTitle(
-            _query.isEmpty
-                ? (_drillId != null ? _drillName : _currentCategoryLabel())
-                : '“$_query”的搜索结果',
-            _query.isEmpty ? _worksSubtitle : '',
-          ),
-          if (_loading)
-            Padding(
-              padding: EdgeInsets.symmetric(vertical: 40),
-              child: Center(
-                child: CircularProgressIndicator(color: AvStyle.accent),
-              ),
-            )
-          else if (_works.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 40),
-              child: Center(
-                child: _query.isEmpty
-                    ? _emptyCategoryNote()
-                    : Text(
-                        '没有找到“$_query”',
-                        style: TextStyle(color: AvStyle.dim),
-                      ),
-              ),
-            )
-          else
-            _workGrid(_works, height: null),
-          if (_loadingMore)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              child: Center(
-                child: CircularProgressIndicator(color: AvStyle.accent),
-              ),
-            ),
+                _sectionTitle(
+                  _query.isEmpty
+                      ? (_drillId != null
+                            ? _drillName
+                            : _currentCategoryLabel())
+                      : '“$_query”的搜索结果',
+                  _query.isEmpty ? _worksSubtitle : '',
+                ),
+                if (_loading)
+                  Padding(
+                    padding: EdgeInsets.symmetric(vertical: 40),
+                    child: Center(
+                      child: CircularProgressIndicator(color: AvStyle.accent),
+                    ),
+                  )
+                else if (_works.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 40),
+                    child: Center(
+                      child: _query.isEmpty
+                          ? _emptyCategoryNote()
+                          : Text(
+                              '没有找到“$_query”',
+                              style: TextStyle(color: AvStyle.dim),
+                            ),
+                    ),
+                  )
+                else
+                  _workGrid(_works, height: null),
+                if (_loadingMore)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    child: Center(
+                      child: CircularProgressIndicator(color: AvStyle.accent),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -2100,8 +2093,8 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 分类带字幕的带橙字「字幕」）+ 日期灰字。列表卡照截图
   /// 不放中央播放键（详情页海报播放键不动）。点卡行为不变
   /// （走 _play）。【整搬批切片 4】原卡片右上角的星标收藏
-  /// 随凡人游戏收藏口径撤下：收藏页签只显游戏爆到的演员
-  /// （见 _favoriteTab），星标那套本地收藏不再有展示面。
+  /// 随凡人游戏收藏口径撤下（游戏已摘，收藏页签一并去掉，
+  /// 2026-12-10），星标那套本地收藏不再有展示面。
   Widget _workCard(Drama drama) {
     var code = drama.tags.isNotEmpty ? drama.tags.first : '';
     var cover = drama.cover;
@@ -2154,10 +2147,7 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
                     .timeout(const Duration(seconds: 4));
                 return plan.url.isEmpty
                     ? null
-                    : FilmStripSource(
-                        plan.url,
-                        keyHex: plan.decryptionKey,
-                      );
+                    : FilmStripSource(plan.url, keyHex: plan.decryptionKey);
               } catch (_) {
                 return null;
               }
@@ -2188,146 +2178,6 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       // 性别行不再另摆齿轮。
       onSettingsOpener: (opener) => _actressSettingsOpener = opener,
     );
-  }
-
-  /// 收藏页签（整搬批切片 4 graft 凡人游戏收藏口径）：只
-  /// 显示游戏里爆到自动入库的人（没爆到的不出现在这里；
-  /// 全库浏览在「女优」页签、不受影响）。最新爆的在前；
-  /// 点卡回首页按名字搜她的作品。数据听 ActressDropService
-  /// 刷新，不走本页作品流加载。原 nvku 星标收藏页签随凡人
-  /// 口径撤下（见 _workCard 注记）。
-  Widget _favoriteTab() {
-    final service = ActressDropService.instance;
-    return AnimatedBuilder(
-      animation: service,
-      builder: (context, _) {
-        final entries = service.collectedEntries;
-        return Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-              child: Row(
-                children: [
-                  Text(
-                    '游戏爆到的演员',
-                    style: TextStyle(
-                      color: AvStyle.text,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const Spacer(),
-                  Text(
-                    service.progressLabel,
-                    style: TextStyle(color: AvStyle.dim, fontSize: 12),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: entries.isEmpty
-                  ? Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            service.poolLoaded
-                                ? '还没爆到演员——去游戏里打怪、推图、爬塔，爆到自动入库'
-                                : '女优库未导入，导入后打怪就能爆演员',
-                            style: TextStyle(color: AvStyle.dim),
-                            textAlign: TextAlign.center,
-                          ),
-                          const SizedBox(height: 10),
-                          OutlinedButton(
-                            onPressed: () => unawaited(service.reloadPool()),
-                            child: const Text('刷新'),
-                          ),
-                        ],
-                      ),
-                    )
-                  : GridView.builder(
-                      key: const ValueKey('nvku-collection-grid'),
-                      padding: const EdgeInsets.fromLTRB(12, 6, 12, 24),
-                      itemCount: entries.length,
-                      gridDelegate:
-                          const SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: 3,
-                            mainAxisSpacing: 12,
-                            crossAxisSpacing: 10,
-                            childAspectRatio: 0.78,
-                          ),
-                      itemBuilder: (context, index) {
-                        final entry = entries[index];
-                        return InkWell(
-                          key: ValueKey('nvku-collection-${entry.name}'),
-                          onTap: () => _openCollectedWorks(entry.name),
-                          borderRadius: BorderRadius.circular(10),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              vertical: 10,
-                              horizontal: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AvStyle.softBg,
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: AvStyle.border),
-                            ),
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                SizedBox(
-                                  width: 52,
-                                  height: 52,
-                                  child: ClipOval(
-                                    child: ActressAvatar(
-                                      name: entry.name,
-                                      avatarUrl:
-                                          ActressDropService.collectedImageUrl(
-                                            entry,
-                                          ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  entry.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    color: AvStyle.text,
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  entry.workCount >= 0
-                                      ? '作品 ${entry.workCount} 部'
-                                      : '已入库',
-                                  style: TextStyle(
-                                    color: AvStyle.dim,
-                                    fontSize: 11,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  /// 收藏页签点人：回首页按名字搜她的作品（本页搜索同一条
-  /// 链，作品流按名命中）。
-  void _openCollectedWorks(String name) {
-    _search.text = name;
-    setState(() => _tab = 0);
-    _submitSearch(name);
   }
 }
 

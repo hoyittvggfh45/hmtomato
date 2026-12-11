@@ -8,7 +8,6 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show FontLoader;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fqapp/pages/live_page.dart';
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/live_epg.dart';
 import 'package:fqapp/services/live_platform.dart';
 import 'package:fqapp/services/live_sources.dart';
@@ -68,8 +67,6 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    await CultivationService.instance.resetForTest();
-    await CultivationService.instance.ensureInitialized();
     playerEvents = StreamController<dynamic>.broadcast();
     PlatformChannels.invoke = (channel, method, args) async {
       if (method == 'create') {
@@ -150,7 +147,6 @@ void main() {
     await playerEvents.close();
     PlatformChannels.invoke = null;
     PlatformChannels.events = null;
-    await CultivationService.instance.resetForTest();
   });
 
   Future<bool> pumpUntil(
@@ -187,10 +183,6 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    CultivationService.instance.snapshotNotifier.value =
-        const CultivationSnapshot(
-          seconds: {CultivationCategory.novel: 6000.0},
-        );
     expect(
       await pumpUntil(tester, find.byKey(const ValueKey('live-channel-0'))),
       true,
@@ -205,12 +197,8 @@ void main() {
     expect(find.byKey(const ValueKey('live-refresh-button')), findsNothing);
     // 「+」在全部线路格下沿之下、贴右（右边距 12）：测试频道有
     // 两条线路，「+」须落在「线路2」格下方，不压任何线路格。
-    final lineRect = tester.getRect(
-      find.byKey(const ValueKey('live-line-0')),
-    );
-    final line2Rect = tester.getRect(
-      find.byKey(const ValueKey('live-line-1')),
-    );
+    final lineRect = tester.getRect(find.byKey(const ValueKey('live-line-0')));
+    final line2Rect = tester.getRect(find.byKey(const ValueKey('live-line-1')));
     final addRect = tester.getRect(
       find.byKey(const ValueKey('live-import-add')),
     );

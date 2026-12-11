@@ -3,7 +3,7 @@ import 'dart:math';
 
 import '../models/media_item.dart';
 import 'api_client.dart';
-import 'cultivation.dart';
+import 'site_id_utils.dart';
 import 'drama_site_content.dart';
 import 'drama_sites.dart';
 import 'midnight_gate.dart';
@@ -19,9 +19,8 @@ import 'source_registry.dart';
 /// 站池 = 短剧区自己的站表（[SourceRegistry.visibleShortDramaSites]，
 /// 内置 + 已启用导入站），成人判据与全仓同款（显示名 🔞 前缀，
 /// `readingZoneIsAdultEntry` 的条目判据在 DramaSite 形态下只剩名字
-/// 一路）。门禁只读现行境界分档锁：在分档表里的站过
-/// [adultTierUnlocked]（与影视区站表、混入池同一把锁、同一公式，
-/// 未解锁完全不进池）；不在表里的短剧站按短剧区既有惯例不另设锁
+/// 一路）。门禁已删（空壳版去游戏，2026-12-10）：在分档表里的站
+/// 全部进池；不在表里的短剧站按短剧区既有惯例不另设锁
 /// （短剧区不分档，jar/种子独占短剧站多不在表里）。调用方据池子
 /// 是否为空决定这一档进不进频道条。
 ///
@@ -79,10 +78,9 @@ bool isAdultDramaSite(DramaSite site) => site.name.trimLeft().startsWith('🔞')
 /// [sites] 为空时读短剧区现行站表（内置 + 已启用导入站，已按短剧
 /// 判据过滤）；测试注入假站表。同一裸 id 只留一行（种子/jar 行在
 /// 站表层已去重，这里再兜一层，防注入表重复）。
-/// 在分档表里的站：修为不够该档门槛就剔除（与影视区「未解锁的站
-/// 完全不出现」同款）；不在表里的站原样保留（短剧区不分档的既有
-/// 惯例）。当前总开关临时关门禁时 [adultTierUnlocked] 恒真，自然全过。
-List<DramaSite> adultDramaPool({required int xp, List<DramaSite>? sites}) {
+/// 在分档表里的站与不在表里的站一律原样保留（门禁已删，空壳版去游戏，
+/// 2026-12-10；短剧区不分档的既有惯例）。
+List<DramaSite> adultDramaPool({List<DramaSite>? sites}) {
   if (!MidnightGate.activated.value) return const [];
   final source =
       sites ??
@@ -95,8 +93,6 @@ List<DramaSite> adultDramaPool({required int xp, List<DramaSite>? sites}) {
     if (!isAdultDramaSite(site)) continue;
     final bareId = adultSiteIdForUnifiedId(site.id);
     if (!seen.add(bareId)) continue;
-    final tier = adultTierForSiteId(bareId, adultVideoSiteOrder);
-    if (tier != null && !adultTierUnlocked(tier, xp)) continue;
     out.add(site);
   }
   return out;
@@ -132,13 +128,12 @@ List<AdultDramaEntry> interleaveAdultDramaSites(
 /// 抛错只会变成未处理异步错误）。`sites` 与 `clientForSite` 是测试
 /// 注入缝；`random` 为空时用默认随机源。
 Future<List<AdultDramaEntry>> fetchAdultDramaMix({
-  required int xp,
   List<DramaSite>? sites,
   Future<DramaSiteContentClient?> Function(String siteId)? clientForSite,
   Random? random,
 }) async {
   try {
-    final pool = adultDramaPool(xp: xp, sites: sites);
+    final pool = adultDramaPool(sites: sites);
     if (pool.isEmpty) return const [];
     final shuffled = pool.toList()..shuffle(random ?? Random());
     final perSite = <List<AdultDramaEntry>>[];

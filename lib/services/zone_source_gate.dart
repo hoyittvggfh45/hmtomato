@@ -1,4 +1,3 @@
-import 'cultivation.dart';
 import 'drama_site_content.dart';
 import 'source_registry.dart';
 
@@ -27,10 +26,8 @@ import 'source_registry.dart';
 ///    切换概念，头像不弹。
 /// 3. 阅读区判据（[ReadingZone] 起）：核心阅读站按登记类型
 ///    （coreReadingKinds）归区、登记条目按 contentType 归区；成人
-///    源不硬藏、也不绕锁——核心成人阅读站按阅读登记表下标分档、
-///    过 [adultTierUnlocked] 这把与影视区同源的境界锁（与
-///    video_page 的 `visibleFilmZoneSites` 阅读段同一公式），导入
-///    条目照影视区规矩不受境界控制、任何境界全数进名单。
+///    源不硬藏——核心成人阅读站全部可见（门禁已删，空壳版去游戏，
+///    2026-12-10），导入条目照影视区规矩全数进名单。
 
 /// 某区的切换列表要不要弹：可切换源数 ≥2 才弹。
 ///
@@ -142,17 +139,3 @@ bool readingZoneIsAdultEntry(SourceEntry entry) =>
 /// （coreReadingKinds），不看站名。
 bool coreReadingSiteInZone(String siteId, ReadingZone zone) =>
     coreReadingKinds[siteId] == zone.coreKindKey;
-
-/// 核心阅读站在当前修为下可不可见（纯函数）：非成人站恒可见；
-/// 成人站按它在核心阅读登记表（coreReadingSiteIds 全表，含漫画）
-/// 里的下标分 4 档、过 [adultTierUnlocked]——与影视区站表
-/// （video_page 的 `visibleFilmZoneSites`）阅读段同一公式同一把锁：
-/// 锁生效时未解锁的完全不进名单、不占位、不露站名；锁临时关闭
-/// （cultivationAdultTierGateDisabledForTesting）时
-/// [adultTierUnlocked] 对全部档位返回 true，自然全数可见。
-bool coreReadingSiteVisibleInZone(String siteId, int xp) {
-  if (!coreAdultReadingSiteIds.contains(siteId)) return true;
-  final order = coreReadingSiteIds.toList();
-  final tier = adultTierForIndex(order.indexOf(siteId), order.length);
-  return adultTierUnlocked(tier, xp);
-}

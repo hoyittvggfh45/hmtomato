@@ -8,7 +8,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:fqapp/pages/source_management_page.dart';
-import 'package:fqapp/services/cultivation.dart';
 import 'package:fqapp/services/site_library.dart';
 import 'package:fqapp/services/source_registry.dart';
 
@@ -58,8 +57,6 @@ void main() {
           const MethodChannel('plugins.flutter.io/path_provider'),
           (call) async => supportDir.path,
         );
-    CultivationService.instance.snapshotNotifier.value =
-        const CultivationSnapshot(bonusXp: 99999);
   });
 
   tearDown(() async {
@@ -68,8 +65,6 @@ void main() {
           const MethodChannel('plugins.flutter.io/path_provider'),
           null,
         );
-    CultivationService.instance.snapshotNotifier.value =
-        CultivationSnapshot.empty;
     SourceRegistry.instance.debugSqlStationsOverride = null;
     SourceRegistry.instance.debugSqlImportedOverride = null;
     if (supportDir.existsSync()) supportDir.deleteSync(recursive: true);
@@ -163,8 +158,7 @@ void main() {
       ),
     ];
     await pumpPage(tester);
-    await tester.scrollUntilVisible(find.text('预览影视站'), 500,
-        maxScrolls: 300);
+    await tester.scrollUntilVisible(find.text('预览影视站'), 500, maxScrolls: 300);
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('预览影视站'), findsOneWidget);
     await _capture(tester, 'preview_3_imported_list');

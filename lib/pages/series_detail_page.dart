@@ -43,7 +43,6 @@ import '../services/backend_transport.dart';
 import '../services/bilibili_preview.dart';
 import '../services/detail_wallpaper_scope.dart';
 import '../services/poster_video_source_preferences.dart';
-import '../services/cultivation.dart';
 import '../services/drama_site_content.dart' show DramaSiteItem;
 import '../services/detail_stills_resolver.dart';
 import '../services/film_detail_fill.dart';
@@ -1258,8 +1257,6 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
           eps: _episodes,
           startIndex: target,
           shortSeries: true,
-          // 全集播放页是短剧，记 drama（看完一集 +300、时长记短剧）。
-          cultivationCategory: CultivationCategory.drama,
           initialSeriesDetail: _detail,
           historyStore: widget.historyStore,
           // 内嵌全屏交接：进页即全屏、退出全屏直接退页；普通选集

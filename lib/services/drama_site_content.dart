@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart';
 import 'package:html/dom.dart' as dom;
 
 import 'aes_cipher.dart';
+
 import 'package:html/parser.dart' as html_parser;
 import 'package:http/http.dart' as http;
 
@@ -59,8 +60,10 @@ class DramaSiteItem {
   /// 候选链补图，不停在首字占位。
   bool get isActressFolder =>
       kind == 'folder' &&
-      RegExp(r'女优|女優|演员|演員|actress|model', caseSensitive: false)
-          .hasMatch(category);
+      RegExp(
+        r'女优|女優|演员|演員|actress|model',
+        caseSensitive: false,
+      ).hasMatch(category);
 
   const DramaSiteItem({
     required this.id,
@@ -4111,8 +4114,8 @@ class HuangdouContentClient implements DramaSiteContentClient {
 /// 3 站；删站前这里是 201 站，其余 198 站已转成内嵌版 py/jar，另有
 /// yaguo 那个模块也已删、但它从不在这份分档表里）。
 /// 只用于核心路由（dramaSiteContentClient）与影视区核心站表
-/// （videoZoneSites）；成人分档不再读这里，改读 adultVideoSiteOrder
-/// （分档登记顺序，删核心前的顺序，见 cultivation.dart）。
+/// （videoZoneSites）；成人登记改读 adultVideoSiteOrder
+/// （见 site_id_utils.dart）。
 const coreVideoSiteIds = <String>{'hgdjv', 'hgdj', 'hgdj58'};
 
 /// 只走核心的午夜视频站：没有 Dart 版客户端，核心报错时直接把错

@@ -1,5 +1,7 @@
 import 'dart:async';
+
 import '../actress/whos_crawl_launcher.dart';
+
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -16,7 +18,6 @@ import '../services/app_update.dart';
 import '../services/book_open_preferences.dart';
 import '../services/chapter_cache_store.dart';
 import '../services/core_novel_categories.dart';
-import '../services/cultivation.dart';
 import '../services/desktop_platform.dart';
 import '../services/drama_site_content.dart';
 import '../services/drama_site_play.dart';
@@ -67,6 +68,7 @@ import 'home_provider.dart';
 import 'home_tab_switch.dart';
 import 'video_page.dart';
 import '../widgets/site_import_flow.dart';
+
 import 'package:fqapp/widgets/xp/xp_dialog_shell.dart';
 import 'package:fqapp/widgets/xp/xp_window_kit.dart';
 
@@ -293,16 +295,15 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// 影视站选择：与底部导航影视区同一把选择（`video_zone_site_id`），
   /// 站表走影视区现有的统一表（`visibleVideoZoneSites`，含午夜区站，
-  /// 按修为分档过滤，未解锁的站完全不出现）。保存过的选择若不在已解锁
-  /// 表里，回落到第一个已解锁站；一个已解锁站都没有时保持空，影视
-  /// tab 显示空态。登记表读不到也不让首页崩：失败就当没有站。
+  /// 门禁已删、全部站直接可见）。保存过的选择若不在表里，回落到
+  /// 第一个站；一个站都没有时保持空，影视 tab 显示空态。登记表读
+  /// 不到也不让首页崩：失败就当没有站。
   Future<void> _loadFilmSite() async {
     String? picked;
     try {
       await SourceRegistry.instance.load();
       final saved = await currentVideoZoneSiteId();
-      final xp = CultivationService.instance.snapshot.totalXp;
-      final sites = visibleVideoZoneSites(SourceRegistry.instance.custom, xp);
+      final sites = visibleVideoZoneSites(SourceRegistry.instance.custom);
       // 海阔壳内站不在登记表里，单独认：保存的是可壳内一体化的
       // 海阔站就原样恢复（二期），并顺手焐热站名缓存供站名片同步取。
       final savedIsHikerShell = await isHikerShellSiteId(saved);
@@ -358,11 +359,9 @@ class _HomePageState extends ConsumerState<HomePage> {
         await SourceRegistry.instance.load();
         final saved = await savedReadingZoneSiteId(zone);
         if (saved != null) {
-          final xp = CultivationService.instance.snapshot.totalXp;
           final entries = readingZoneSiteEntries(
             zone,
             SourceRegistry.instance.custom,
-            xp,
           );
           if (entries.any((entry) => entry.id == saved)) {
             picked = saved;
@@ -470,11 +469,9 @@ class _HomePageState extends ConsumerState<HomePage> {
     await SourceRegistry.instance.syncSqlSites();
     await SourceRegistry.instance.load();
     if (!mounted) return;
-    final xp = CultivationService.instance.snapshot.totalXp;
     final entries = readingZoneSiteEntries(
       zone,
       await SourceRegistry.instance.customWithBundledRosterFallback(),
-      xp,
     );
     // 装载失败原因直接上弹窗空态（同影视口径）。
     final loadFailureHint = await SiteLibraryService.instance
@@ -488,7 +485,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     // 源分区定版：可选项只有「多源合并」一个（本区一个真源都
     // 没有）时不弹。阅读区核心站常驻、真源恒 ≥1，此闸主要防站表
     // 异常全空时弹个只有默认项的空弹窗。
-    if (!shouldOpenZoneSourcePicker(entries.length)) {
+    if (!shouldOpenZoneSourcePicker(entriesWithHiker.length)) {
       await _fallBackReadingSiteIfHidden(zone);
       return;
     }
@@ -556,11 +553,9 @@ class _HomePageState extends ConsumerState<HomePage> {
   Future<void> _fallBackReadingSiteIfHidden(ReadingZone zone) async {
     final currentId = _readingSiteIdOf(zone);
     if (currentId == null) return;
-    final xp = CultivationService.instance.snapshot.totalXp;
     final entries = readingZoneSiteEntries(
       zone,
       SourceRegistry.instance.custom,
-      xp,
     );
     if (entries.any((entry) => entry.id == currentId)) return;
     await saveReadingZoneSiteId(zone, null);
@@ -689,12 +684,10 @@ class _HomePageState extends ConsumerState<HomePage> {
     // 与影视页切换面同口径）：有新口令先弹窗导入。
     await maybePromptHaikuoClipboardImport(context);
     if (!mounted) return;
-    final xp = CultivationService.instance.snapshot.totalXp;
     // 站点库行缺席（静默装库失败）时用包内资产直读兜底组表：
     // 内置站显示不押在装库成败上（2026-11-29 考古定案）。
     final entries = videoZoneSiteEntries(
       await SourceRegistry.instance.customWithBundledRosterFallback(),
-      xp,
     );
     // 装载失败原因直接上弹窗空态（同批修法）：真空时用户截
     // 图即可定案，不再无声全 0。
@@ -712,7 +705,7 @@ class _HomePageState extends ConsumerState<HomePage> {
     // 源分区定版（2026-12-01）：可切换的影视站为 0、或只有当前
     // 在用这一个时不弹列表——只做一次当前站回落校正（刚导入唯一
     // 新站时它在这里成为当前站）就返回，点按不弹空列表。
-    if (!shouldOpenZoneSourcePicker(entriesWithHiker.length)) {
+    if (!shouldOpenZoneSourcePicker(entries.length)) {
       await _fallBackFilmSiteIfHidden();
       return;
     }
@@ -766,8 +759,7 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   /// 弹窗里删/藏了当前影视站：当前站不在可见表里就回落到首站（或空）。
   Future<void> _fallBackFilmSiteIfHidden() async {
-    final xp = CultivationService.instance.snapshot.totalXp;
-    final entries = videoZoneSiteEntries(SourceRegistry.instance.custom, xp);
+    final entries = videoZoneSiteEntries(SourceRegistry.instance.custom);
     final resolved = resolveCurrentSiteId(_filmSiteId, [
       for (final entry in entries) entry.id,
       // 海阔壳内站不在登记表里：不补这份名单，当前站是海阔站
@@ -1304,37 +1296,37 @@ class _HomePageState extends ConsumerState<HomePage> {
         ? homeCategories[tabIndex].label
         : null;
     return SwipeStationary(
-        child: HomeHero(
-          key: _heroKey,
-          onSearch: _openSearch,
-          onRefresh: _refresh,
-          onCategory: _openCategory,
-          brandSubtitle: label == '短剧'
-              ? dramaSiteById(_dramaSiteId).name
-              : label == '影视'
-              ? _filmSiteName
-              : label == '小说'
-              ? (_readingSiteNameOf(ReadingZone.novel) ?? label)
-              : label == '听书'
-              ? (_readingSiteNameOf(ReadingZone.audio) ?? label)
-              : label == '漫画'
-              ? (_readingSiteNameOf(ReadingZone.comic) ?? label)
-              : label,
-          onSiteTap: switch (homeAvatarSiteActionForTabLabel(label)) {
-            HomeAvatarSiteAction.film => _openFilmSiteList,
-            HomeAvatarSiteAction.drama => _openSiteList,
-            HomeAvatarSiteAction.novel => () => _openReadingSiteList(
-              ReadingZone.novel,
-            ),
-            HomeAvatarSiteAction.audio => () => _openReadingSiteList(
-              ReadingZone.audio,
-            ),
-            HomeAvatarSiteAction.comic => () => _openReadingSiteList(
-              ReadingZone.comic,
-            ),
-            HomeAvatarSiteAction.none => null,
-          },
-        ),
+      child: HomeHero(
+        key: _heroKey,
+        onSearch: _openSearch,
+        onRefresh: _refresh,
+        onCategory: _openCategory,
+        brandSubtitle: label == '短剧'
+            ? dramaSiteById(_dramaSiteId).name
+            : label == '影视'
+            ? _filmSiteName
+            : label == '小说'
+            ? (_readingSiteNameOf(ReadingZone.novel) ?? label)
+            : label == '听书'
+            ? (_readingSiteNameOf(ReadingZone.audio) ?? label)
+            : label == '漫画'
+            ? (_readingSiteNameOf(ReadingZone.comic) ?? label)
+            : label,
+        onSiteTap: switch (homeAvatarSiteActionForTabLabel(label)) {
+          HomeAvatarSiteAction.film => _openFilmSiteList,
+          HomeAvatarSiteAction.drama => _openSiteList,
+          HomeAvatarSiteAction.novel => () => _openReadingSiteList(
+            ReadingZone.novel,
+          ),
+          HomeAvatarSiteAction.audio => () => _openReadingSiteList(
+            ReadingZone.audio,
+          ),
+          HomeAvatarSiteAction.comic => () => _openReadingSiteList(
+            ReadingZone.comic,
+          ),
+          HomeAvatarSiteAction.none => null,
+        },
+      ),
     );
   }
 
@@ -1560,36 +1552,36 @@ class _HomePageState extends ConsumerState<HomePage> {
       }
     }
     return SizedBox(
-        height: 48,
-        child: ListView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-          children: [
-            for (final category in inline) _filmCategoryChip(category),
-            if (overflow)
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: GestureDetector(
-                  key: const ValueKey('film-category-all-button'),
-                  onTap: () => _openFilmCategoryPicker(categories),
-                  child: Container(
-                    alignment: Alignment.center,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    decoration: BoxDecoration(
-                      border: Border.all(
-                        color: moyiBodyOnDark.withValues(alpha: 0.35),
-                      ),
-                      borderRadius: BorderRadius.circular(20),
+      height: 48,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+        children: [
+          for (final category in inline) _filmCategoryChip(category),
+          if (overflow)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: GestureDetector(
+                key: const ValueKey('film-category-all-button'),
+                onTap: () => _openFilmCategoryPicker(categories),
+                child: Container(
+                  alignment: Alignment.center,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: moyiBodyOnDark.withValues(alpha: 0.35),
                     ),
-                    child: Text(
-                      '全部分类 ${categories.length}',
-                      style: TextStyle(fontSize: 12, color: moyiBodyOnDark),
-                    ),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    '全部分类 ${categories.length}',
+                    style: TextStyle(fontSize: 12, color: moyiBodyOnDark),
                   ),
                 ),
               ),
-          ],
-        ),
+            ),
+        ],
+      ),
     );
   }
 
