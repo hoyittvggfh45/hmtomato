@@ -103,10 +103,6 @@ class _LivePageState extends State<LivePage> {
     setState(() => _subscriptions = LiveSubscriptionStore.instance.items);
   }
 
-  /// 默认源加载是否已经启动过（进页立即启动，不再等导入频道
-  /// 前置门；境界刚解锁时由监听补启动一次）。
-  bool _sourceLoadStarted = false;
-
   /// 起播停滞看门狗计时器（arm/disarm 见 _subscribe / _loadInline）。
   Timer? _bufferWatchdog;
 
@@ -201,7 +197,6 @@ class _LivePageState extends State<LivePage> {
     // 默认源立即启动，订阅列表就绪后只合并进源列表
     // （_pickSource 读 _subscriptions），不再挡首屏。订阅
     // 机件首次 load 时顺带把老单槽导入迁成一条订阅。
-    _sourceLoadStarted = true;
     unawaited(_loadSource(_source));
     LiveSubscriptionStore.instance.load().then((subs) {
       if (!mounted) return;
