@@ -10,6 +10,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fqapp/services/site_id_utils.dart';
 import 'package:fqapp/services/drama_sites.dart';
 import 'package:fqapp/services/source_registry.dart';
 
@@ -58,8 +59,7 @@ void main() {
     final segment = adultVideoSiteOrder.sublist(275, 281);
     expect(segment, newStations.keys.toList());
     for (final id in newStations.keys) {
-      expect(adultTierForSiteId(id, adultVideoSiteOrder), isNotNull,
-          reason: id);
+      expect(isAdultVideoSiteId(id), isTrue, reason: id);
     }
   });
 
