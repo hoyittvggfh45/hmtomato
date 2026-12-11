@@ -1268,6 +1268,70 @@ class HaikuoStaleResult implements Exception {
   String toString() => 'HaikuoStaleResult: 已有更新的请求，本次结果已丢弃';
 }
 
+/// 规则执行失败的短原因（2026-12-11 切站失败批）：通用「规则执行
+/// 失败，请稍后重试」把真正原因藏起来了——用户截图上永远看不出是
+/// 站死了、网断了、超时了还是规则本身写错，下一轮定根只能靠猜。
+/// 取行号换算后的报错首行，去异常外壳、截断，拼进文案；拿不到就
+/// 回空串，调用方回落通用说法。网络类与超时类先归成人话，不贴
+/// 英文异常原文。
+String haikuoShortFailureCause(String adjusted) {
+  var text = adjusted.trim();
+  if (text.isEmpty) return '';
+  // 只要首行：JS 栈与多行报错不进界面。
+  final firstLine = text.split('\n').first.trim();
+  if (firstLine.isEmpty) return '';
+  final lower = firstLine.toLowerCase();
+  if (lower.contains('socketexception') ||
+      lower.contains('failed host lookup') ||
+      lower.contains('connection refused') ||
+      lower.contains('connection reset') ||
+      lower.contains('network is unreachable') ||
+      lower.contains('httpexception') ||
+      lower.contains('clientexception') ||
+      lower.contains('connection closed')) {
+    return '网络异常，站方可能暂时不可达';
+  }
+  if (lower.contains('timeoutexception') || lower.contains('timed out')) {
+    return '加载超时';
+  }
+  var cause = firstLine;
+  // 循环剥外壳：'$e' 对 StateError 会拼出 "Bad state: TypeError: …"
+  // 这种双层前缀，一次只剥一层会残留。
+  var stripped = true;
+  while (stripped) {
+    stripped = false;
+    for (final prefix in <String>[
+      'Bad state: ',
+      'StateError: ',
+      'Exception: ',
+      'Error: ',
+      'TypeError: ',
+    ]) {
+      if (cause.startsWith(prefix)) {
+        cause = cause.substring(prefix.length).trim();
+        stripped = true;
+        break;
+      }
+    }
+  }
+  // 截断：JS 报错行可能很长，界面只留前 100 字。
+  if (cause.length > 100) cause = '${cause.substring(0, 100)}…';
+  return cause;
+}
+
+/// 规则执行失败文案（带短原因）：有原因就拼括号里，没原因回落
+/// 通用说法。调用方不再直接写死「规则执行失败，请稍后重试」。
+String haikuoRuleFailureMessage(String adjusted) {
+  final cause = haikuoShortFailureCause(adjusted);
+  return cause.isEmpty ? '规则执行失败，请稍后重试' : '规则执行失败，请稍后重试（$cause）';
+}
+
+/// 播放解析失败文案（带短原因），与上同口径。
+String haikuoPlayFailureMessage(String adjusted) {
+  final cause = haikuoShortFailureCause(adjusted);
+  return cause.isEmpty ? '播放解析失败，请稍后重试' : '播放解析失败，请稍后重试（$cause）';
+}
+
 class HaikuoSiteContentClient extends DramaSiteContentClient {
   HaikuoSiteContentClient({
     required this.program,
@@ -1444,7 +1508,7 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
             throw StateError('规则执行失败：壳内暂未提供「$name」，这条规则的这一面先用不了');
           }
         }
-        throw StateError('规则执行失败，请稍后重试');
+        throw StateError(haikuoRuleFailureMessage(adjusted));
       }
     }
     if (result is! Map) {
@@ -2270,7 +2334,11 @@ class HaikuoSiteContentClient extends DramaSiteContentClient {
             '海阔 lazy 解析失败（${program.name}）：'
             '${haikuoAdjustErrorLine('$e', _preLineOf(assembled))}',
           );
-          throw StateError('播放解析失败，请稍后重试');
+          throw StateError(
+            haikuoPlayFailureMessage(
+              haikuoAdjustErrorLine('$e', _preLineOf(assembled)),
+            ),
+          );
         }
       }
       if (result is! Map) throw StateError('播放解析没有返回结果');

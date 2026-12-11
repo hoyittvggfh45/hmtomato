@@ -623,11 +623,17 @@ class _HomePageState extends ConsumerState<HomePage> {
   /// 十几秒，旧写法只等 3 秒就退化到「只有名字的名单」，点站必打
   /// 不开。现在显式转圈等到装完（上限 120 秒）再出弹窗；装过一次
   /// 之后走站表索引缓存，几百毫秒即回。
+  ///
+  /// 跳过（2026-12-11 切站失败批）：等的过程用户只能干看转圈，
+  /// 装载一慢每次点开切换站点都卡在这里。弹窗里给「先打开站点列
+  /// 表」：点后不等装完，直接按包内名单开切换弹窗（装载在后台继
+  /// 续，点站时登记表那侧再等在飞的那一程）；装完才出弹窗的默认
+  /// 行为不变。
   Future<void> _awaitSiteLibraryReady() async {
     final library = SiteLibraryService.instance;
     if (library.imported && library.stations.isNotEmpty) return;
     var closed = false;
-    final dialog = showDialog<void>(
+    final dialog = showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) => PopScope(
@@ -638,16 +644,33 @@ class _HomePageState extends ConsumerState<HomePage> {
           contentColor: XpPalette.beige,
           child: Padding(
             padding: EdgeInsets.symmetric(horizontal: 24, vertical: 22),
-            child: Row(
+            child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                const SizedBox(
-                  width: 22,
-                  height: 22,
-                  child: CircularProgressIndicator(strokeWidth: 2.4),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    const SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(strokeWidth: 2.4),
+                    ),
+                    const SizedBox(width: 16),
+                    Text(
+                      '正在装载站点库…',
+                      style: TextStyle(color: XpPalette.ink),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 16),
-                Text('正在装载站点库…', style: TextStyle(color: XpPalette.ink)),
+                const SizedBox(height: 12),
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(true),
+                  child: Text(
+                    '先打开站点列表',
+                    style: TextStyle(color: XpPalette.iconAccent),
+                  ),
+                ),
               ],
             ),
           ),
@@ -655,7 +678,11 @@ class _HomePageState extends ConsumerState<HomePage> {
       ),
     ).then((_) => closed = true);
     try {
-      await library.ensureLoadedForRead().timeout(const Duration(seconds: 120));
+      // 装载与跳过谁先到算谁：用户点了跳过就不等装完，直接开弹窗。
+      await Future.any([
+        library.ensureLoadedForRead().timeout(const Duration(seconds: 120)),
+        dialog.then((_) {}),
+      ]);
     } catch (_) {
       // 超时/失败都不挡后续（弹窗会带装载失败原因出来）。
     } finally {

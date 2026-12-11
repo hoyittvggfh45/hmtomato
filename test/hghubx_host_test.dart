@@ -306,7 +306,10 @@ void main() {
       expect(vars['linecur'], '{"base":"https://m.example.com"}');
     });
 
-    test('执行失败：规则报错只给通用中文、原文不进异常', () async {
+    // 2026-12-11 切站失败批：旧口径「规则报错只给通用中文、原文不进
+    // 异常」已改——规则自己报的错直接带出来，否则用户截图上永远看不
+    // 出规则到底报了什么，下一轮定根只能靠猜。
+    test('执行失败：规则自带的报错进文案', () async {
       Future<dynamic> failing(String script, {int timeoutMs = 30000}) async {
         return {
           '__hgEnvelope': 1,
@@ -330,7 +333,7 @@ void main() {
           isA<StateError>().having(
             (e) => e.message,
             'message',
-            '规则执行失败，请稍后重试',
+            '规则执行失败：something english',
           ),
         ),
       );
