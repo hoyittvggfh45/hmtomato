@@ -8,7 +8,8 @@ import '../services/drama_site_content.dart';
 import '../services/drama_sites.dart';
 import '../services/js_bridge.dart';
 import 'haikuo_program.dart';
-import 'haikuo_site_client.dart' show HaikuoEvalFn, HaikuoVarsStore;
+import 'haikuo_site_client.dart'
+    show HaikuoEvalFn, HaikuoVarsStore, haikuoRuleFailureMessage, haikuoShortFailureCause;
 import 'hghubx_js_prelude.dart';
 
 /// HGhubX 壳内一体化（海阔三期）：HGhubX 格式规则 → 壳站点
@@ -227,7 +228,7 @@ class HghubxSiteContentClient extends DramaSiteContentClient {
       result = await _evalFn(assembled, timeoutMs: timeoutMs);
     } catch (e) {
       debugPrint('HGhubX 规则执行失败（${program.name}/$op）：$e');
-      throw StateError('规则执行失败，请稍后重试');
+      throw StateError(haikuoRuleFailureMessage('$e'));
     }
     if (result is! Map) throw StateError('规则没有返回数据');
     final envelope = {for (final e in result.entries) '${e.key}': e.value};
@@ -248,7 +249,12 @@ class HghubxSiteContentClient extends DramaSiteContentClient {
     );
     if (errorCode == 'NO_METHOD') throw HghubxNoMethodException(op);
     if (errorCode == 'UNSUPPORTED') throw HghubxUnsupportedException(op);
-    throw StateError('规则执行失败，请稍后重试');
+    // 规则自己报的错直接带出来（2026-12-11 切站失败批）：原先这里
+    // 也只给通用说法，截图上看不出规则到底报了什么。
+    final ruleCause = haikuoShortFailureCause('${envelope['error'] ?? ''}');
+    throw StateError(
+      ruleCause.isEmpty ? '规则执行失败，请稍后重试' : '规则执行失败：$ruleCause',
+    );
   }
 
   @override

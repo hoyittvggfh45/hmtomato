@@ -557,7 +557,13 @@ class _VideoPageState extends State<VideoPage> with WidgetsBindingObserver {
   }) async {
     // 算计数前先走装载就绪口＋对账（2026-11-29 复盘）：冷启
     // 那程没装上时在这里补装，不再整场全 0。
-    await SiteLibraryService.instance.ensureLoadedForRead();
+    // 装载无界等待会让弹窗永远打不开（装载卡住时用户点切站没反应，
+    // 直播页同款口径，2026-12-11 切站失败批）：最多等 3 秒，超时
+    // 先按现有站表开弹窗（下面有包内名单兜底），装载在后台继续、
+    // 下次打开即齐；点站时登记表那侧再等在飞的那一程。
+    await SiteLibraryService.instance
+        .ensureLoadedForRead()
+        .timeout(const Duration(seconds: 3), onTimeout: () {});
     await SourceRegistry.instance.syncSqlSites();
     if (!mounted) return;
     // 打开站点列表时查一次剪切板海阔口令（触发点之一）：有新

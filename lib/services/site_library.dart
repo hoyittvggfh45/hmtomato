@@ -1724,9 +1724,56 @@ class SiteLibraryService {
   /// 盘上库索引格式版本：字段有增删就加一，旧索引自动作废。
   static const _dbIndexFormat = 1;
 
-  /// 读站表索引缓存（2026-12-01 快路）：资产内容戳对得上、且每站
-  /// 的代码文件都真在盘上，才认这份缓存；任一不满足就返回 false
-  /// 走完整解析重装（缓存坏/代码被清都自愈）。
+  /// 站表索引缓存缺文件容忍（2026-12-11 切站失败批）：缺失数
+  /// 同时超过 10 个且超过总数 10% 时整份缓存仍否决、走全量读
+  /// 自愈（代码目录被清的场景）；少量缺失只置空对应路径。
+  static const _stationCacheMissingBudget = 10;
+
+  /// 缓存里一站的代码/ext 文件缺失时，只把该站的对应路径置空
+  /// （站照常进表、点开时按无代码失败），返回缺失数。旧口径是
+  /// 任一站缺文件就整份否决缓存、冷启每次都重解 45MB 转储再落
+  /// 588 份代码，切站弹窗每次都转圈；新口径只在缺失过多时否决。
+  Future<({SiteLibraryStation station, int missing})>
+  _tolerateStationCacheMissingFiles(SiteLibraryStation station) async {
+    var missing = 0;
+    var codePath = station.codeFilePath;
+    if (codePath != null && !await File(codePath).exists()) {
+      codePath = null;
+      missing++;
+    }
+    var extPath = station.extFilePath;
+    if (extPath != null && !await File(extPath).exists()) {
+      extPath = null;
+      missing++;
+    }
+    if (missing == 0) return (station: station, missing: 0);
+    return (
+      station: SiteLibraryStation(
+        siteId: station.siteId,
+        canonId: station.canonId,
+        name: station.name,
+        kind: station.kind,
+        zone: station.zone,
+        contentType: station.contentType,
+        isAdult: station.isAdult,
+        sortOrder: station.sortOrder,
+        verifyNote: station.verifyNote,
+        fileName: station.fileName,
+        codeSha256: station.codeSha256,
+        className: station.className,
+        jarAssetId: station.jarAssetId,
+        ext: station.ext,
+        codeFilePath: codePath,
+        extFilePath: extPath,
+      ),
+      missing: missing,
+    );
+  }
+
+  /// 读站表索引缓存（2026-12-01 快路）：资产内容戳对得上才认这份
+  /// 缓存；个别站的代码文件缺失只置空该站路径（2026-12-11 缺文件
+  /// 容忍），缺失过多才返回 false 走完整解析重装（缓存坏/代码被
+  /// 清都自愈）。
   Future<bool> _tryLoadStationCache(
     Directory dir, {
     required String assetSha,
@@ -1742,16 +1789,31 @@ class SiteLibraryService {
       final list = raw['stations'];
       if (list is! List) return false;
       final stations = <SiteLibraryStation>[];
+      var missingFiles = 0;
       for (final entry in list) {
         if (entry is! Map) return false;
-        final station = _stationFromCache(entry);
-        final codePath = station.codeFilePath;
-        if (codePath != null && !await File(codePath).exists()) {
-          return false;
-        }
-        stations.add(station);
+        final checked = await _tolerateStationCacheMissingFiles(
+          _stationFromCache(entry),
+        );
+        missingFiles += checked.missing;
+        stations.add(checked.station);
       }
       if (stations.isEmpty) return false;
+      // 缺失过多仍整份否决、走全量读自愈（代码目录被清的场景）。
+      if (missingFiles > _stationCacheMissingBudget &&
+          missingFiles * 10 > stations.length) {
+        AppLog.w(
+          'site-library',
+          '站表索引缓存缺文件过多（$missingFiles/${stations.length} 站），回落全量解析',
+        );
+        return false;
+      }
+      if (missingFiles > 0) {
+        AppLog.w(
+          'site-library',
+          '站表索引缓存缺 $missingFiles 个代码/ext 文件，已置空对应路径、其余站照常复用',
+        );
+      }
       _stations = stations;
       _imported = true;
       _bundledLoad = true;
@@ -1842,9 +1904,9 @@ class SiteLibraryService {
   }
 
   /// 冷启复用盘上库站表索引：索引在、库文件内容指纹与索引
-  /// 落盘时一致、且每站的代码/ext 文件都真在盘上，才认这份
-  /// 索引，状态按 load() 全量读成功同口径赋值（imported/站
-  /// 表/版本/文件戳齐全），免开库。任一不满足返回 false 走
+  /// 落盘时一致才认这份索引，状态按 load() 全量读成功同口径赋值（imported/站
+  /// 表/版本/文件戳齐全），免开库。个别站的代码/ext 文件缺失只置空
+  /// 该站路径（2026-12-11 缺文件容忍），缺失过多才返回 false 走
   /// 全量读（索引坏/库被换/代码被清都自愈）。
   Future<bool> _tryRestoreDbIndex(
     Directory dir,
@@ -1880,20 +1942,31 @@ class SiteLibraryService {
       final list = raw['stations'];
       if (list is! List) return false;
       final stations = <SiteLibraryStation>[];
+      var missingFiles = 0;
       for (final entry in list) {
         if (entry is! Map) return false;
-        final station = _stationFromCache(entry);
-        final codePath = station.codeFilePath;
-        if (codePath != null && !await File(codePath).exists()) {
-          return false;
-        }
-        final extPath = station.extFilePath;
-        if (extPath != null && !await File(extPath).exists()) {
-          return false;
-        }
-        stations.add(station);
+        final checked = await _tolerateStationCacheMissingFiles(
+          _stationFromCache(entry),
+        );
+        missingFiles += checked.missing;
+        stations.add(checked.station);
       }
       if (stations.isEmpty) return false;
+      // 缺失过多仍整份否决、走全量读自愈（代码目录被清的场景）。
+      if (missingFiles > _stationCacheMissingBudget &&
+          missingFiles * 10 > stations.length) {
+        AppLog.w(
+          'site-library',
+          '站表索引（DB 指纹）缺文件过多（$missingFiles/${stations.length} 站），回落全量读库',
+        );
+        return false;
+      }
+      if (missingFiles > 0) {
+        AppLog.w(
+          'site-library',
+          '站表索引（DB 指纹）缺 $missingFiles 个代码/ext 文件，已置空对应路径、其余站照常复用',
+        );
+      }
       _stations = stations;
       _imported = true;
       _directBundledMode = false;
