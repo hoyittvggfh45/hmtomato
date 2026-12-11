@@ -146,6 +146,9 @@ void main() {
         find.byKey(const ValueKey('pan-media-wrap-pan115|cloud:pan115:f1')),
       );
       await _settle(tester);
+      // 2026-12-11 补移动入口批：长按改出操作单，重刮走单里的「重新刮削」。
+      await tester.tap(find.byKey(const ValueKey('pan-entry-action-rescrape')));
+      await _settle(tester);
       card = tester.widget<HomeMediaCard>(find.byType(HomeMediaCard).first);
       expect(card.item.cover, 'https://img.example/late.jpg');
       // 分类行出现「有码」筛选（刮后分类归档的虚拟视图）。
