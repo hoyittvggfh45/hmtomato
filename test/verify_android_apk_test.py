@@ -50,6 +50,7 @@ class SignatureClassificationTest(unittest.TestCase):
             args = argparse.Namespace(apk=str(apk), build_tools=str(tools),
                                       abi=verify_abi,
                                       allow_unsigned=True, expected_signer_sha256=None,
+                                      expected_signers_sha256=None,
                                       expected_version_name=None)
             report = {"checks": {}}
 
