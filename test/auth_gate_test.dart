@@ -13,6 +13,11 @@ const cloudSig =
 const localSig =
     'a764586f92d2ddbb5e62dc3c05484d3d397e3fd21a715a77baef9890bae23ec7';
 
+/// 12.85 新钥（CN=Wanyuan Tongguan）：core_1285.bin 就是按这把钥生成的。
+/// 12.85 单签这把钥，自身签名恒为它，解 core_1285.bin。
+const rotationSig =
+    '125853244920f7ae668c78858530c306cfc1e5e75dde9a69be60033da9ba8125';
+
 String feedText({
   String status = '正常',
   String sig = cloudSig,
@@ -328,6 +333,41 @@ void main() {
       final tampered = Uint8List.fromList(blob);
       tampered[tampered.length - 1] ^= 0x01;
       expect(AuthGate.decryptCore(tampered, cloudSig, cloudSig), isNull);
+    });
+
+    test('轮换新钥核心能解开（core_1285.bin），旧钥解不开它', () async {
+      final blob = await File('assets/auth/core_1285.bin').readAsBytes();
+      final ok = AuthGate.decryptCore(
+        Uint8List.fromList(blob),
+        rotationSig,
+        rotationSig,
+      );
+      expect(ok, isNotNull);
+      final boot = AuthBoot.parse(utf8.decode(ok!));
+      expect(boot, isNotNull);
+      expect(boot!.seed.length, 64);
+      // 交叉：旧云端钥解不开轮换核心；轮换钥解不开旧核心。
+      expect(
+        AuthGate.decryptCore(Uint8List.fromList(blob), cloudSig, cloudSig),
+        isNull,
+      );
+      final oldBlob = await File('assets/auth/core.bin').readAsBytes();
+      expect(
+        AuthGate.decryptCore(
+          Uint8List.fromList(oldBlob),
+          rotationSig,
+          rotationSig,
+        ),
+        isNull,
+      );
+      // 帖里三把钥都在：12.85 设备走签名3放行。
+      final text = await File('auth/feed.txt').readAsString();
+      final feed = AuthFeed.parseText(text);
+      expect(feed, isNotNull);
+      expect(
+        feed!.signatures,
+        containsAll(<String>[cloudSig, localSig, rotationSig]),
+      );
     });
 
     test('缓存往返保留全部发布钥（第二把钥断网不误判）', () {

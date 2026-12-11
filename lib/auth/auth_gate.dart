@@ -33,8 +33,11 @@ const int kAuthMaxSignatures = 4;
 
 /// 鉴权核心候选文件：按自身签名命中哪把钥各自解密。
 /// core.bin = 云端发布钥；core_local.bin = 本地构建钥。
+/// core_1285.bin = 12.85 新钥（包名改回 com.hongmeng.shijie 后单签新钥，
+/// 自身签名恒为新钥，解 core_1285.bin；旧核心留作候选，解不开即跳过）。
 const List<String> kAuthCoreAssets = <String>[
   'assets/auth/core.bin',
+  'assets/auth/core_1285.bin',
   'assets/auth/core_local.bin',
 ];
 

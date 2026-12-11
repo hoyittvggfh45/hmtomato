@@ -9,6 +9,7 @@ const EMBEDDED = `🔐鉴权
 状态：正常
 签名：8da4a353c3c42fd3efd800d1ae2cd1140d12cb6e47226d5ab7d6f1e5804e72f2
 签名2：a764586f92d2ddbb5e62dc3c05484d3d397e3fd21a715a77baef9890bae23ec7
+签名3：125853244920f7ae668c78858530c306cfc1e5e75dde9a69be60033da9ba8125
 `;
 
 function looksValid(text) {
