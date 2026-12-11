@@ -634,6 +634,13 @@ class PanScrapeAutoQueue {
     this.maxAttempts = 3,
     this.maxErrorStreak = 4,
     this.maxWaitStreak = 10,
+    // 单件看门狗（2026-12-10 切页续跑批）：刮削链每段取数
+    // 都有 15–25 秒超时，但站锁链／本地库／头像索引仍可能
+    // 悬住——一件悬住占一个并发槽，3 个槽占满整队冻住、
+    // 发现轮卡在等页单位。15 分钟是合法最坏链（约 8 站 ×
+    // 3 次 × 25 秒 ≈ 10 分钟）之上的余量：到时按抛错退
+    // 避、重试耗尽后掉队由 resumeUnfinished 再喂。
+    this.jobTimeout = const Duration(minutes: 15),
     this.backoffs = const [
       Duration(seconds: 30),
       Duration(minutes: 2),
@@ -697,6 +704,10 @@ class PanScrapeAutoQueue {
   /// 链抛错连续几次放弃本轮（不判终局，下轮发现再喂）。
   final int maxErrorStreak;
 
+  /// 单件刮削最长耗时（看门狗，见构造器注释）：超时按
+  /// 抛错退避，不让悬住的任务永久占并发槽。
+  final Duration jobTimeout;
+
   /// 被负缓存连续顶住几次放弃本轮（链始终没真跑，不判终局）。
   final int maxWaitStreak;
 
@@ -750,6 +761,19 @@ class PanScrapeAutoQueue {
   final _discovering = <String>{};
   final _discoveredCount = <String, int>{};
   final _discoveryCapped = <String, bool>{};
+
+  /// 本轮掉队的任务键（条目键集合）：连错耗尽／负缓存顶住
+  /// 耗尽时记一笔，[resumeUnfinished] 靠它知道还有活没轮
+  /// 可续。起新轮时整批挪进 [_refeedKeys]（轮内再掉重新记）；
+  /// 登出清队时连同清掉。手动停不记——设置相关那条分支
+  /// （链没配）不进这本账。
+  final _droppedKeys = <String>{};
+
+  /// 本轮正在重喂的掉队任务键：起轮时从 [_droppedKeys] 挪
+  /// 过来，入队时消费（重喂首跑强制绕缓存——上次链错也写
+  /// 了负记录，不绕就永远被顶住）；轮结束时剩下的（文件
+  /// 已不在，没喂到）清掉，不留 futile 账。
+  final _refeedKeys = <String>{};
   final _scrapeDoneCount = <String, int>{};
   final _folderNames = <String, String>{};
   final _folderPaths = <String, String>{};
@@ -836,6 +860,8 @@ class PanScrapeAutoQueue {
 
   /// 登录集合差分：新登录的起发现轮，退出的清队（待刮/待
   /// 处置/发现轮全清；在途的跑完只落缓存、不回队不判处置）。
+  /// 同集重调（切页回来复挂）也走这里：掉队的活由末尾的
+  /// [resumeUnfinished] 续跑，不靠新登录才起轮。
   void onLoggedInProviders(Set<String> ids) {
     final added = ids.difference(_loggedIn);
     final removed = _loggedIn.difference(ids);
@@ -849,11 +875,36 @@ class PanScrapeAutoQueue {
       unawaited(startRound(providerId));
     }
     _emitProgress();
+    resumeUnfinished();
   }
+
+  /// 续跑未完成的工作（切页回来复挂／后台 30 秒定时器
+  /// 共用）：已登录的网盘里，没在跑发现轮、且本轮有掉队
+  /// 任务的，起新一轮重新喂——掉队任务不在已办指纹里，
+  /// 重喂会再刮；已办的靠指纹跳过，不重复。手动停
+  /// （autoScrape 关）时不续跑；在途／退避中的任务由泵
+  /// 与定时器自己接，不用新轮。
+  void resumeUnfinished() {
+    if (!_service.settings.autoScrape) return;
+    for (final providerId in _loggedIn) {
+      if (_discovering.contains(providerId)) continue;
+      if (!_hasUnfinishedWork(providerId)) continue;
+      unawaited(startRound(providerId));
+    }
+  }
+
+  /// 还有没有轮可续的活：本轮掉队的任务（连错耗尽／负缓存
+  /// 顶住耗尽）。待刮／在途的由泵接，不算；撞顶（发现达
+  /// 上限）的不算——新轮从根重列、已办件仍计入上限计数，
+  /// 立刻再撞顶，原地空转，余量续跑需另做断点续列。
+  bool _hasUnfinishedWork(String providerId) =>
+      _droppedKeys.any((k) => k.startsWith('$providerId|'));
 
   void _purgeProvider(String providerId) {
     _discoveryGen[providerId] = (_discoveryGen[providerId] ?? 0) + 1;
     _discovering.remove(providerId);
+    _droppedKeys.removeWhere((k) => k.startsWith('$providerId|'));
+    _refeedKeys.removeWhere((k) => k.startsWith('$providerId|'));
     _pending.removeWhere((job) => job.providerId == providerId);
     _disposals.removeWhere((job) => job.providerId == providerId);
     _organizes.removeWhere((job) => job.providerId == providerId);
@@ -972,7 +1023,9 @@ class PanScrapeAutoQueue {
 
   /// 起一轮发现：从根目录广度优先，逐夹翻到底、子夹递归。
   /// 已在跑的轮不重起；登出/新轮靠代号让旧轮在页边界自停。
+  /// 手动停（autoScrape 关）不新起轮——关开关就是停。
   Future<void> startRound(String providerId) async {
+    if (!_service.settings.autoScrape) return;
     if (!_loggedIn.contains(providerId)) return;
     if (_discovering.contains(providerId)) return;
     final root = rootFolderIdOf(providerId);
@@ -980,6 +1033,13 @@ class PanScrapeAutoQueue {
     final gen = (_discoveryGen[providerId] ?? 0) + 1;
     _discoveryGen[providerId] = gen;
     _discovering.add(providerId);
+    // 掉队账挪进本轮重喂集：入队时消费（强制绕缓存），
+    // 轮内再掉的重新记进主账，不会被轮尾清理误清。
+    final refeed = _droppedKeys
+        .where((k) => k.startsWith('$providerId|'))
+        .toSet();
+    _refeedKeys.addAll(refeed);
+    _droppedKeys.removeAll(refeed);
     _discoveredCount[providerId] = 0;
     _discoveryCapped[providerId] = false;
     _folderNames['$providerId|$root'] = '';
@@ -1021,13 +1081,18 @@ class PanScrapeAutoQueue {
     } finally {
       if (_discoveryGen[providerId] == gen) {
         _discovering.remove(providerId);
+        // 本轮没喂到的重喂键（文件已不在）清掉，不留 futile 账。
+        _refeedKeys.removeWhere((k) => k.startsWith('$providerId|'));
         _emitProgress();
       }
     }
   }
 
   bool _roundAlive(String providerId, int gen) =>
-      _discoveryGen[providerId] == gen && _loggedIn.contains(providerId);
+      _discoveryGen[providerId] == gen &&
+      _loggedIn.contains(providerId) &&
+      // 手动停：轮在页边界自停，在途刮完只落缓存、不回队。
+      _service.settings.autoScrape;
 
   Future<void> _discover(String providerId, String rootId, int gen) async {
     final queue = <({String id, String name, String path})>[
@@ -1213,6 +1278,12 @@ class PanScrapeAutoQueue {
         continue;
       }
       if (_doneFp[itemKey] == fingerprint) continue; // 指纹增量跳过
+      // 明确广告关键词（2026-12-11）：不入刮削队列、不占刮削
+      // 次数；指纹记下，改名前不再反复入队。
+      if (panNameHasAdKeyword(file.name)) {
+        _doneFp[itemKey] = fingerprint;
+        continue;
+      }
       if (_enqueueScrape(
         providerId,
         file,
@@ -1272,6 +1343,9 @@ class PanScrapeAutoQueue {
       }
       return true;
     }
+    // 掉队重喂：本轮重喂集里的键，首跑强制绕缓存——上次
+    // 链错也写了负记录，不绕就永远被顶住、链再也不跑。
+    final forceDropped = _refeedKeys.remove(itemKey);
     _pending.add(
       PanAutoJob(
         providerId: providerId,
@@ -1285,7 +1359,9 @@ class PanScrapeAutoQueue {
         // 已办账里有旧指纹、这次指纹变了（改名/换内容）：
         // 首跑强制绕缓存——刮削钥匙是文件名，旧结果作废。
         forceFirst:
-            _doneFp.containsKey(itemKey) && _doneFp[itemKey] != fingerprint,
+            (_doneFp.containsKey(itemKey) &&
+                _doneFp[itemKey] != fingerprint) ||
+            forceDropped,
       ),
     );
     return true;
@@ -1296,6 +1372,9 @@ class PanScrapeAutoQueue {
   // -------------------------------------------------------------------------
 
   void _pump() {
+    // 手动停：不新取任务（在途的跑完落缓存，待刮的留队落盘、
+    // 开关重开后由定时器／复挂续跑）。
+    if (!_service.settings.autoScrape) return;
     while (_inFlight.length < concurrency) {
       final job = _takeDueJob();
       if (job == null) break;
@@ -1323,14 +1402,28 @@ class PanScrapeAutoQueue {
   Future<void> _runJob(PanAutoJob job) async {
     try {
       final identity = panIdentify(job.name);
-      final outcome = await _service.scrape(
-        identity,
-        itemKey: job.itemKey,
-        // 首跑绕缓存：新指纹。链真跑过后的重试也绕：服务
-        // 的负缓存只说明「上次没刮到」，队列的终局判定要
-        // 的是链真跑的次数，不能被负缓存顶成无限等待。
-        force: job.forceFirst || job.ranChain,
-      );
+      // 父文件夹是纯女优名时把人名透传给服务层（2026-12-11）：
+      // 夹内文件链查不到时按文件夹归属关联，不进未识别。
+      final parent = job.folderName.isEmpty
+          ? null
+          : panIdentify(job.folderName);
+      final parentActressName =
+          parent != null && parent.kind == PanScrapeKind.actress
+          ? parent.actressName
+          : null;
+      // 看门狗：单件刮削到时按抛错退避（超时本身不取消底层
+      // 取数，结果丢弃、只记一次错；耗尽后掉队由续跑再喂）。
+      final outcome = await _service
+          .scrape(
+            identity,
+            itemKey: job.itemKey,
+            parentActressName: parentActressName,
+            // 首跑绕缓存：新指纹。链真跑过后的重试也绕：服务
+            // 的负缓存只说明「上次没刮到」，队列的终局判定要
+            // 的是链真跑的次数，不能被负缓存顶成无限等待。
+            force: job.forceFirst || job.ranChain,
+          )
+          .timeout(jobTimeout);
       _handleOutcome(job, outcome);
     } catch (_) {
       // 服务本体抛错（其内部本应全吞）：按抛错口径退避。
@@ -1408,7 +1501,11 @@ class PanScrapeAutoQueue {
       // 负缓存顶着、链没真跑：退避后再来；等太久放弃本轮
       // （没真跑过就不判终局，下轮发现靠指纹再喂）。
       job.waitStreak++;
-      if (job.waitStreak > maxWaitStreak) return;
+      if (job.waitStreak > maxWaitStreak) {
+        // 掉队记账：续跑（resumeUnfinished）靠它知道还有活。
+        _droppedKeys.add(job.itemKey);
+        return;
+      }
       job.nextAtMs = _nowMs() + backoffs.last.inMilliseconds;
       _pending.add(job);
       return;
@@ -1421,7 +1518,12 @@ class PanScrapeAutoQueue {
     if (!_loggedIn.contains(job.providerId)) return;
     job.ranChain = true; // 抛错也是链真跑过（重试绕负缓存）
     job.errorStreak++;
-    if (job.errorStreak >= maxErrorStreak) return; // 放弃本轮
+    if (job.errorStreak >= maxErrorStreak) {
+      // 放弃本轮，掉队记账：续跑（resumeUnfinished）靠它
+      // 知道还有活，下轮发现靠指纹再喂。
+      _droppedKeys.add(job.itemKey);
+      return;
+    }
     job.nextAtMs = _nowMs() + _backoffFor(job.errorStreak).inMilliseconds;
     _pending.add(job);
   }
@@ -1773,6 +1875,17 @@ class PanScrapeAutoBootstrap {
 
   static Future<PanScrapeAutoQueue> start() => _starting ??= _start();
 
+  /// 测试复位：停 30 秒定时器、清单例（下次 start 重建）。
+  /// 与 ProxySettingsStore.resetForTest 同款口径——泵了真实
+  /// 主体的用例收尾时调，否则定时器残留报 postTest。轮内
+  /// 在途任务不受它管（测试里没登录盘时起不了轮）。
+  static void resetForTest() {
+    _tickTimer?.cancel();
+    _tickTimer = null;
+    _queue = null;
+    _starting = null;
+  }
+
   static Future<PanScrapeAutoQueue> _start() async {
     final engine = await CloudDriveFactory.engine();
     var settings = PanScrapeDefaults.settings;
@@ -1844,9 +1957,13 @@ class PanScrapeAutoBootstrap {
     await queue.restore();
     queue.onLoggedInProviders(engine.loggedInDriveIds().toSet());
     // 退避到点的任务靠定时器催泵（30 秒一档，队列空转无开销）。
+    // 掉队／撞顶的活没轮可续时同档起新轮自愈，不用等用户回页。
     _tickTimer ??= Timer.periodic(
       const Duration(seconds: 30),
-      (_) => queue.pumpNow(),
+      (_) {
+        queue.pumpNow();
+        queue.resumeUnfinished();
+      },
     );
     return queue;
   }
@@ -1863,6 +1980,10 @@ class PanScrapeAutoBootstrap {
         PanScrapeAutoQueue.sharedCacheFor(settings),
       ),
     );
+    // 开关重开后立刻续跑（待刮的泵起来、掉队的起新轮），
+    // 不用等 30 秒定时器或回页；关着时两调用都是空操作。
+    queue.pumpNow();
+    queue.resumeUnfinished();
   }
 
   static Future<PanScrapeService> _buildService(

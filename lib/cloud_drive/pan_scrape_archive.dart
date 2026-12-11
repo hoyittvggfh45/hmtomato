@@ -96,6 +96,9 @@ String panClassify(PanScrapeIdentity identity, PanScrapedMeta? meta) {
       if (_animeWords.hasMatch(name)) return 'anime';
       if (_documentaryWords.hasMatch(name)) return 'documentary';
       if (_varietyWords.hasMatch(name)) return 'variety';
+      // 父文件夹归属（2026-12-11）：女优是按文件夹名关联的，
+      // 不是链上查到的演员——进女优作品，不进未识别。
+      if (meta.fieldSources['actresses'] == 'folder') return 'actress';
       // TMDB 媒体类型藏在来源字段里没有直给，用 tmdbId 与
       // 标题解析的季集特征判：有季/集号按电视剧。
       final parsed = identity.parsed;

@@ -197,7 +197,9 @@ final _noiseTokens = <RegExp>[
     r'\b(x264|x265|h264|h265|hevc|avc|aac|mp4|mkv|avi|wmv|ts|rmvb)\b',
     caseSensitive: false,
   ),
-  RegExp(r'[@＠][\w.-]+'),
+  // @域名才剥（@后带点）：@SNOS-397 / @OFJE588 是 @+番号，
+  // 要留给提码；以前 `@[\w.-]+` 把 @番号整个吃掉。
+  RegExp(r'[@＠][\w-]+\.[\w.-]+'),
 ];
 
 /// 剥噪声：去扩展名、广告域名、方括号段、噪声词。番号提取与
