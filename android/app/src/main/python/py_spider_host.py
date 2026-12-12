@@ -459,6 +459,32 @@ def _do_http_disguised(method, url, hdrs, data, timeout):
     return disguised
 
 
+_DEFAULT_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
+
+
+def _fill_default_headers(hdrs, url):
+    """补 UA/Referer 口径：不少站对无 UA 或 python-urllib UA 直接断连
+    （Remote end closed connection without response），蜘蛛没给头时
+    壳侧补浏览器头；蜘蛛给了的一字不动。"""
+    keys = {str(k).lower() for k in hdrs}
+    if "user-agent" not in keys:
+        hdrs["User-Agent"] = _DEFAULT_UA
+    if "referer" not in keys:
+        try:
+            from urllib.parse import urlsplit
+            parts = urlsplit(url)
+            if parts.scheme and parts.netloc:
+                hdrs["Referer"] = "%s://%s/" % (parts.scheme, parts.netloc)
+        except Exception:
+            pass
+    if "accept" not in keys:
+        hdrs["Accept"] = "text/html,application/xhtml+xml,*/*"
+    return hdrs
+
+
 def _do_http(method, url, headers=None, cookies=None, data=None, payload=None, timeout=None):
     hdrs = dict(headers or {})
     if payload is not None:
@@ -472,13 +498,25 @@ def _do_http(method, url, headers=None, cookies=None, data=None, payload=None, t
         else:
             cookie = str(cookies)
         hdrs.setdefault("Cookie", cookie)
-    try:
-        result = _do_http_urllib(method, url, hdrs, data, timeout)
-    except Exception as first_error:
+    hdrs = _fill_default_headers(hdrs, url)
+    # 连接被远端断开（Remote end closed / Connection reset）多是
+    # 指纹或瞬时抖动：换新连接重试一轮，再走伪装通道，最后才抛。
+    last_error = None
+    for attempt in range(2):
+        try:
+            result = _do_http_urllib(method, url, hdrs, data, timeout)
+            break
+        except Exception as error:
+            last_error = error
+            result = None
+            if attempt == 0:
+                import time
+                time.sleep(0.6)
+    if result is None:
         disguised = _do_http_disguised(method, url, hdrs, data, timeout)
         if disguised is not None:
             return disguised
-        raise first_error
+        raise last_error
     if _is_cf_challenge(result):
         disguised = _do_http_disguised(method, url, hdrs, data, timeout)
         if disguised is not None:
@@ -1041,11 +1079,67 @@ def _make_requests_module():
     return module
 
 
+def _patch_real_requests(requests):
+    """真 requests 库在包时蜘蛛直用它，绕过 _do_http 的重试/补头链，
+    连接被远端断开就整页报错（941ct catalog 实报）。给 Session.request
+    与 api 入口包一层：连接类失败换新连接重试、补默认 UA/Referer。
+    幂等，只包一次；cloudscraper 内部会话同样受益。"""
+    if getattr(requests, "_huoyi_retry_patched", False):
+        return
+    try:
+        import time
+
+        def _is_conn_error(error):
+            text = "%s %s" % (type(error).__name__, error)
+            return any(
+                marker in text
+                for marker in (
+                    "ConnectionError",
+                    "RemoteDisconnected",
+                    "Remote end closed",
+                    "Connection reset",
+                    "Connection aborted",
+                    "Broken pipe",
+                    "EOF occurred",
+                )
+            )
+
+        def _wrap(original):
+            def wrapped(self_or_method, *args, **kwargs):
+                # Session.request(self, method, url) 与 api.request(method, url)
+                url = ""
+                if args:
+                    url = str(args[-1]) if len(args) > 1 else str(args[0])
+                url = str(kwargs.get("url") or url)
+                headers = dict(kwargs.get("headers") or {})
+                kwargs["headers"] = _fill_default_headers(headers, url)
+                last = None
+                for attempt in range(3):
+                    try:
+                        return original(self_or_method, *args, **kwargs)
+                    except Exception as error:
+                        last = error
+                        if not _is_conn_error(error) or attempt == 2:
+                            raise
+                        time.sleep(0.6 * (attempt + 1))
+                raise last
+
+            return wrapped
+
+        session_cls = requests.Session
+        session_cls.request = _wrap(session_cls.request)
+        requests._huoyi_retry_patched = True
+    except Exception:
+        pass
+
+
 def _ensure_requests_stub():
     if "requests" in sys.modules:
+        _patch_real_requests(sys.modules["requests"])
         return False
     try:
         import requests  # noqa: F401
+        _patch_real_requests(requests)
         return False
     except ImportError:
         pass

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../services/public_folder.dart';
 import '../services/source_detect.dart';
+import '../services/source_purge.dart';
 import '../services/source_registry.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
 
@@ -117,6 +118,52 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
 
   void _stop() {
     setState(() => _cancel = true);
+  }
+
+  /// 判死自动卸载（12.95）：多轮复核全链失败才判死，导入站自动
+  /// 卸载删除、内置站只报告，完事弹清单报告。
+  Future<void> _startPurge() async {
+    if (_running || _entries.isEmpty) return;
+    setState(() {
+      _running = true;
+      _cancel = false;
+      _cursor = 0;
+      _current = '';
+    });
+    final report = await SourcePurgeService.run(
+      _entries,
+      isCancelled: () => _cancel,
+      onProgress: (done, total, name) {
+        if (!mounted) return;
+        setState(() {
+          _cursor = done;
+          _current = name;
+        });
+      },
+    );
+    if (!mounted) return;
+    setState(() {
+      _running = false;
+      _current = '';
+    });
+    await _loadSources();
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        key: const ValueKey('source-purge-report-dialog'),
+        title: const Text('判死自动卸载报告'),
+        content: SingleChildScrollView(
+          child: Text(report.summaryText, style: const TextStyle(fontSize: 13)),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
   }
 
   List<SourceEntry> get _visible {
@@ -772,7 +819,17 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
                 ),
                 child: const Text('停止'),
               )
-            else
+            else ...[
+              OutlinedButton(
+                key: const ValueKey('source-detect-purge'),
+                onPressed: _entries.isEmpty ? null : _startPurge,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: const Color(0xFFD9534F),
+                  side: const BorderSide(color: Color(0xFFD9534F)),
+                ),
+                child: const Text('判死自动卸载'),
+              ),
+              const SizedBox(width: 8),
               FilledButton(
                 onPressed: _entries.isEmpty ? null : _start,
                 style: FilledButton.styleFrom(
@@ -781,6 +838,7 @@ class _SourceDetectPageState extends State<SourceDetectPage> {
                 ),
                 child: Text(_done == 0 ? '开始检测' : '重新检测'),
               ),
+            ],
           ],
         ),
       ),

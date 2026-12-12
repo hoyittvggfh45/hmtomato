@@ -360,20 +360,56 @@ class PySiteContentClient extends DramaSiteContentClient
   Future<Map<String, dynamic>> _call(Map<String, dynamic> request) =>
       PyBridge.call(pyPath, {...request, 'extend': ext});
 
+  /// 首页分类/列表缓存（12.95 py 加载失败韧性）：catalog 连接被
+  /// 远端断开时先重试一轮，仍失败回退首页缓存列表不整页报错；
+  /// 分类取不到回退上次分类。真死的站由源检测判死口径处理，
+  /// 这里只兜瞬时抖动。
+  static final Map<String, List<DramaSiteCategory>> _categoryCache = {};
+  static final Map<String, List<DramaSiteItem>> _homeItemCache = {};
+
   @override
   Future<List<DramaSiteCategory>> categories() async {
-    final home = await _call({'action': 'categories'});
-    return parseTvboxCategories(home);
+    try {
+      final home = await _call({'action': 'categories'});
+      final categories = parseTvboxCategories(home);
+      _categoryCache[pyPath] = categories;
+      final items = parseTvboxItems(home);
+      if (items.isNotEmpty) _homeItemCache[pyPath] = items;
+      return categories;
+    } catch (_) {
+      final cached = _categoryCache[pyPath];
+      if (cached != null && cached.isNotEmpty) return cached;
+      rethrow;
+    }
   }
 
   @override
   Future<DramaSiteCatalogPage> catalog(String categoryId, int page) async {
-    final json = await _call({
-      'action': 'catalog',
-      'category': categoryId == 'all' ? '' : categoryId,
-      'page': page,
-    });
-    return parseTvboxCatalog(json);
+    Object? lastError;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final json = await _call({
+          'action': 'catalog',
+          'category': categoryId == 'all' ? '' : categoryId,
+          'page': page,
+        });
+        final result = parseTvboxCatalog(json);
+        if (page == 1 && result.items.isNotEmpty) {
+          _homeItemCache[pyPath] = result.items;
+        }
+        return result;
+      } catch (error) {
+        lastError = error;
+        if (attempt == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+        }
+      }
+    }
+    final cached = _homeItemCache[pyPath];
+    if (page == 1 && cached != null && cached.isNotEmpty) {
+      return DramaSiteCatalogPage(items: cached, hasMore: false);
+    }
+    throw lastError ?? StateError('列表加载失败');
   }
 
   @override

@@ -165,6 +165,53 @@ List<String>? splitComicImageUrls(String url) {
   }
 }
 
+/// 混合站条目形态判定（12.95 用户实证：站点分类带漫画，漫画条目
+/// 「[LINDA] 舞ing(125p)」进了视频详情页暂无剧集）。
+///
+/// 整站形态判不出时按分类/条目判：分类名是漫画/小说/听书的，
+/// 该分类下条目按对应阅读形态走，同站视频分类不受影响；
+/// 标题带页数标记（(125p)/125页）是图集条目的强信号。
+/// 漫剧/动漫是视频不算漫画；小说改编类标题不误判。
+/// 返回 'comic' / 'novel' / 'audio' / null。
+String? readingKindForCategoryItem({
+  String categoryName = '',
+  String itemCategory = '',
+  String title = '',
+  String remark = '',
+}) {
+  final category = '$categoryName $itemCategory'.trim();
+  final text = '$category $title $remark';
+  bool has(String needle) => text.contains(needle);
+
+  // 分类名信号最强，先看分类。
+  if (category.contains('漫画') ||
+      category.contains('图集') ||
+      category.contains('图片') ||
+      category.contains('写真') ||
+      category.toLowerCase().contains('comic') ||
+      category.toLowerCase().contains('manga')) {
+    return 'comic';
+  }
+  if (category.contains('小说') ||
+      category.contains('书城') ||
+      category.toLowerCase().contains('novel')) {
+    return 'novel';
+  }
+  if (category.contains('听书') ||
+      category.contains('有声') ||
+      category.contains('音频') ||
+      category.toLowerCase().contains('audio')) {
+    return 'audio';
+  }
+  // 条目标记：页数 (125p) / 125页 / 共125张 是图集强信号。
+  if (RegExp(r'\(\s*\d+\s*p\s*\)', caseSensitive: false).hasMatch(title) ||
+      RegExp(r'\d+\s*(页|张图|张)').hasMatch('$title $remark')) {
+    return 'comic';
+  }
+  if (has('漫画') && !has('漫剧') && !has('动漫')) return 'comic';
+  return null;
+}
+
 /// 书架分区声明的打开形态 vs 站方实际返回的形态，谁说话算数。
 ///
 /// [preferred] 是书架 tab（或详情页品类）声明的品类，[detected] 是按第一条

@@ -105,6 +105,11 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
   /// 本网格卡片的 kind：短剧站 'video'（下标「短剧」），影视站
   /// 'film'（下标「影视」）。站名先问登记表（jar/py 内置站），再问
   /// 短剧站表；两边都没有时按影视站算，不拿首站名字冒充。
+  /// 当前分类名（混合站分流信号）：分类是漫画/小说/听书时条目
+  /// 按阅读形态打开，同站视频分类照常。
+  String get _categoryName =>
+      widget.browseCategory?.name ?? widget.categoryId;
+
   String get _cardKind {
     final id = widget.siteId;
     final name =
@@ -541,7 +546,12 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                                 keyHex: source.keyHex,
                               );
                       },
-                onTap: () => openDramaSiteItem(context, widget.siteId, item),
+                onTap: () => openDramaSiteItem(
+                  context,
+                  widget.siteId,
+                  item,
+                  categoryName: _categoryName,
+                ),
               );
             }, childCount: visibleItems.length),
           ),
@@ -647,6 +657,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                         context,
                         widget.siteId,
                         block.items[index],
+                        categoryName: _categoryName,
                       ),
                     ),
                   ),
@@ -701,7 +712,12 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                                   );
                           },
                     onTap: () =>
-                        openDramaSiteItem(context, widget.siteId, item),
+                        openDramaSiteItem(
+                          context,
+                          widget.siteId,
+                          item,
+                          categoryName: _categoryName,
+                        ),
                   );
                 }, childCount: block.items.length),
               ),
@@ -719,6 +735,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                       context,
                       widget.siteId,
                       block.items[index],
+                      categoryName: _categoryName,
                     ),
                   ),
                   childCount: block.items.length,
@@ -738,6 +755,7 @@ class _DramaSiteGridState extends State<DramaSiteGrid> {
                       context,
                       widget.siteId,
                       block.items[index],
+                      categoryName: _categoryName,
                     ),
                   ),
                   childCount: block.items.length,

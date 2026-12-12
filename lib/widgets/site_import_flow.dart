@@ -411,6 +411,23 @@ Future<String?> _promptHikerText(
   return result;
 }
 
+
+/// 进度文案节流（12.95 导入加速）：901 个文件逐个刷进度框会把
+/// UI 线程耗在重建上；最多约每 120ms 刷一次，最后一项必刷。
+class _ProgressThrottle {
+  _ProgressThrottle(this.label);
+
+  final ValueNotifier<String> label;
+  int _lastMs = 0;
+
+  void update(int index, int total, String fileName) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (index + 1 < total && now - _lastMs < 120) return;
+    _lastMs = now;
+    label.value = '正在导入 第 ${index + 1}/$total 个：$fileName';
+  }
+}
+
 /// 本地多选支路：选文件（多选）→ 进度框（第 i/N 个：文件名）→
 /// 逐个登记 → 汇总框（成功/失败计数 + 未成功文件名与原因）。
 Future<SiteImportFlowResult> _importLocalFilesFlow(BuildContext context) async {
@@ -455,13 +472,12 @@ Future<SiteImportFlowResult> _importLocalFilesFlow(BuildContext context) async {
       ),
     ),
   );
+  final throttle = _ProgressThrottle(progressLabel);
   LocalImportBatchResult batch;
   try {
     batch = await LocalFileImportService.instance.importPickedFiles(
       files,
-      onProgress: (index, total, fileName) {
-        progressLabel.value = '正在导入 第 ${index + 1}/$total 个：$fileName';
-      },
+      onProgress: throttle.update,
     );
   } finally {
     // 关进度框（它在导航栈顶）。
@@ -574,9 +590,7 @@ Future<SiteImportFlowResult> _importPyFolderFlow(BuildContext context) async {
   try {
     batch = await LocalFileImportService.instance.importPyFiles(
       selected,
-      onProgress: (index, total, fileName) {
-        progressLabel.value = '正在导入 第 ${index + 1}/$total 个：$fileName';
-      },
+      onProgress: _ProgressThrottle(progressLabel).update,
     );
   } catch (e) {
     failure = e;

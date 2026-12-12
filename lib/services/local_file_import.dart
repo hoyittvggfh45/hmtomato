@@ -269,14 +269,18 @@ class LocalImportBatchResult {
     for (final result in results) ...result.siteIds,
   ];
 
-  /// 汇总行：首行成功/失败数，后面每文件一行。
+  /// 汇总行：首行成功/失败数，后面每文件一行。大批量（>30 个）
+  /// 只列失败文件，成功逐行列 901 行弹窗没法看也拖慢渲染。
   List<String> get summaryLines {
     final lines = <String>[
       failureCount == 0
           ? '全部导入成功，共 $successCount 个文件'
           : '成功 $successCount 个，失败 $failureCount 个',
     ];
-    for (final result in results) {
+    final shown = results.length > 30
+        ? results.where((r) => !r.ok).toList()
+        : results;
+    for (final result in shown) {
       if (result.ok) {
         final sites = result.sites.map((s) => '${s.name}（${s.zone}）').join('、');
         lines.add('成功：${result.fileName} → $sites');
@@ -410,48 +414,107 @@ class LocalFileImportService {
 
   /// 导入勾选的 .py 文件列表（全选/反选后调用）：同名替换、
   /// 失败跳过报数。
+  ///
+  /// 12.95 加速：旧链逐个文件读盘→删同名旧站（逐个落盘）→单文件
+  /// 导入（再落盘+全站重注册+分类联网提取），901 个文件就是上千
+  /// 次全表写盘。现在并行读文件（限并发）、形态先验、整批一次
+  /// 登记落盘（[SourceRegistry.addPyImportBatch]），同名同内容
+  /// 未变化的直接跳过。
   Future<LocalImportBatchResult> importPyFiles(
     List<String> pyPaths, {
     void Function(int index, int total, String fileName)? onProgress,
   }) async {
-    final results = <LocalImportFileResult>[];
-    for (var i = 0; i < pyPaths.length; i++) {
-      final path = pyPaths[i];
-      final fileName = path.split('/').last;
-      onProgress?.call(i, pyPaths.length, fileName);
-      try {
-        final bytes = await File(path).readAsBytes();
-        final text = decodePickedText(bytes);
-        // 先验形态再动旧站：坏文件不许把同名好站顶掉。
-        if (classifyLocalImportFile(fileName, text) != LocalImportKind.py ||
-            text.trim().isEmpty) {
-          throw StateError('不是可用的 py 蜘蛛文件');
-        }
-        final base = _fileBase(fileName);
-        final registry = SourceRegistry.instance;
-        await registry.load();
-        for (final old in [
-          for (final entry in registry.custom)
-            if (entry.kind == SourceKind.pyImport && entry.name == base)
-              entry.id,
-        ]) {
-          await registry.removeCustom(old);
-        }
-        final batch = await importPickedFiles([
-          (name: fileName, bytes: bytes, error: null),
-        ]);
-        results.addAll(batch.results);
-      } catch (e) {
-        results.add(
-          LocalImportFileResult(
+    final results = List<LocalImportFileResult?>.filled(pyPaths.length, null);
+    final items = <PyImportBatchItem>[];
+    final itemIndex = <int>[];
+
+    // 并行读文件 + 形态先验（坏文件不许把同名好站顶掉）。
+    var cursor = 0;
+    Future<void> readWorker() async {
+      while (true) {
+        final i = cursor++;
+        if (i >= pyPaths.length) return;
+        final path = pyPaths[i];
+        final fileName = path.split('/').last;
+        try {
+          final bytes = await File(path).readAsBytes();
+          final text = decodePickedText(bytes);
+          if (classifyLocalImportFile(fileName, text) != LocalImportKind.py ||
+              text.trim().isEmpty) {
+            throw StateError('不是可用的 py 蜘蛛文件');
+          }
+          final base = _fileBase(fileName);
+          items.add(
+            PyImportBatchItem(name: base, source: text, fileBaseName: base),
+          );
+          itemIndex.add(i);
+        } catch (e) {
+          results[i] = LocalImportFileResult(
             fileName: fileName,
             ok: false,
             error: e.toString(),
-          ),
+          );
+        }
+      }
+    }
+
+    final lanes = pyPaths.length < 8 ? pyPaths.length : 8;
+    if (lanes > 0) {
+      await Future.wait([for (var i = 0; i < lanes; i++) readWorker()]);
+    }
+    // 并行读完顺序乱了，按原序排回，汇总与勾选顺序一致。
+    final order = List<int>.generate(items.length, (i) => i)
+      ..sort((a, b) => itemIndex[a].compareTo(itemIndex[b]));
+    final sortedItems = [for (final at in order) items[at]];
+    final sortedIndex = [for (final at in order) itemIndex[at]];
+
+    final outcomes = await SourceRegistry.instance.addPyImportBatch(
+      sortedItems,
+      onProgress: (done, total, name) {
+        // 进度按整批文件数报（含读盘失败的），调用方节流刷 UI。
+        final failed = results.where((r) => r != null).length;
+        onProgress?.call(
+          (done + failed - 1).clamp(0, pyPaths.length - 1),
+          pyPaths.length,
+          name,
+        );
+      },
+    );
+    for (var at = 0; at < outcomes.length; at++) {
+      final i = sortedIndex[at];
+      final fileName = pyPaths[i].split('/').last;
+      final outcome = outcomes[at];
+      if (outcome.ok) {
+        final entry = outcome.entry!;
+        results[i] = LocalImportFileResult(
+          fileName: fileName,
+          ok: true,
+          sites: [(name: entry.name, zone: zoneLabelForEntry(entry))],
+          siteIds: [entry.id],
+        );
+      } else {
+        results[i] = LocalImportFileResult(
+          fileName: fileName,
+          ok: false,
+          error: outcome.error ?? '导入失败',
         );
       }
     }
-    return LocalImportBatchResult(results: results);
+    final batch = LocalImportBatchResult(
+      results: [
+        for (var i = 0; i < pyPaths.length; i++)
+          results[i] ??
+              LocalImportFileResult(
+                fileName: pyPaths[i].split('/').last,
+                ok: false,
+                error: '导入未完成',
+              ),
+      ],
+    );
+    if (batch.hasVideoZoneSite) {
+      await markSiteGridOpenImportZoneOnce();
+    }
+    return batch;
   }
 
   /// 海阔小程序规则文件（2026-12-06 加）：走海阔自己的导入链——与

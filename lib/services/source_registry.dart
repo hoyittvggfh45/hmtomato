@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -405,6 +406,31 @@ List<SourceEntry> buildSqlSiteEntries(
     }
   }
   return entries;
+}
+
+/// 批量 py 导入的一项（12.95 导入加速）：站名 + 源码 + 文件名基。
+class PyImportBatchItem {
+  const PyImportBatchItem({
+    required this.name,
+    required this.source,
+    this.fileBaseName,
+  });
+
+  final String name;
+  final String source;
+  final String? fileBaseName;
+}
+
+/// 批量 py 导入单项结果：成功带登记行；同名同内容未变化时
+/// [skipped] 为真、登记行是原有那条；失败带中文原因。
+class PyImportBatchOutcome {
+  const PyImportBatchOutcome({this.entry, this.skipped = false, this.error});
+
+  final SourceEntry? entry;
+  final bool skipped;
+  final String? error;
+
+  bool get ok => entry != null;
 }
 
 class SourceRegistry {
@@ -1595,6 +1621,7 @@ class SourceRegistry {
         if (contentType == ContentType.mixed) 'typeDetected': true,
         if (oneClick) 'oneClick': true,
         'downloadPath': ?downloadPath,
+        'contentHash': sha256.convert(utf8.encode(text)).toString(),
       },
     );
     _custom = [..._custom, entry];
@@ -1602,6 +1629,267 @@ class SourceRegistry {
     await _persist();
     _triggerCategoryExtraction(entry.id);
     return entry;
+  }
+
+  /// 批量 py 导入（12.95 导入加速，用户报 901 个逐个导入太慢）。
+  ///
+  /// 旧链逐个文件走 [addPyImport] + 逐个删同名旧站：每文件一次
+  /// 全表 JSON 落盘（登记表越导越大、O(n²)）、一次全站重注册、
+  /// 一次分类提取联网（901 个站同时打分类接口）、删旧再落一次盘。
+  /// 本方法整批只 load / 注册 / 落盘各一次；校验限并发并行；
+  /// 同名同内容（sha256 比对）直接跳过不写文件不校验；同名新内容
+  /// 就地替换旧站（站号沿用旧行，历史/收藏不断链）；分类不在导入
+  /// 时逐个联网提取，首次打开该站时按既有口径现场提取。
+  /// 单项失败不中断整批，结果与入参同序返回。
+  Future<List<PyImportBatchOutcome>> addPyImportBatch(
+    List<PyImportBatchItem> items, {
+    void Function(int done, int total, String name)? onProgress,
+    int validateConcurrency = 4,
+  }) async {
+    await load();
+    final outcomes = List<PyImportBatchOutcome?>.filled(items.length, null);
+    if (items.isEmpty) return const [];
+
+    // 同名旧 py 站索引（同名多条时取最后一条为替换对象，其余
+    // 同名旧行一并摘除，与旧链「同名先删后导」口径一致）。
+    final existingByName = <String, SourceEntry>{};
+    for (final entry in _custom) {
+      if (entry.kind == SourceKind.pyImport) {
+        existingByName[entry.name] = entry;
+      }
+    }
+
+    // 第一遍（纯本地）：算哈希、判跳过、定替换对象。
+    final pending = <int>[];
+    final hashes = <int, String>{};
+    final texts = <int, String>{};
+    var done = 0;
+    void reportProgress(String name) {
+      done++;
+      onProgress?.call(done, items.length, name);
+    }
+
+    for (var i = 0; i < items.length; i++) {
+      final item = items[i];
+      final text = item.source.trim();
+      if (text.isEmpty) {
+        outcomes[i] = const PyImportBatchOutcome(error: '蜘蛛源码不能为空');
+        reportProgress(item.name);
+        continue;
+      }
+      texts[i] = text;
+      final hash = sha256.convert(utf8.encode(text)).toString();
+      hashes[i] = hash;
+      final existing = existingByName[item.name];
+      if (existing != null) {
+        var unchanged = existing.extra['contentHash'] == hash;
+        if (!unchanged && existing.extra['contentHash'] == null) {
+          // 老登记行没存哈希：读旧文件比一次，相同就跳过并回填哈希。
+          final path = existing.extra['path']?.toString() ?? '';
+          if (path.isNotEmpty) {
+            try {
+              final oldText = (await File(path).readAsString()).trim();
+              unchanged =
+                  sha256.convert(utf8.encode(oldText)).toString() == hash;
+            } catch (_) {}
+          }
+        }
+        if (unchanged) {
+          outcomes[i] = PyImportBatchOutcome(entry: existing, skipped: true);
+          reportProgress(item.name);
+          continue;
+        }
+      }
+      pending.add(i);
+    }
+
+    // 第二遍：校验限并发并行（桥调用是主要耗时，串行 901 次最慢）。
+    final validations = <int, PyValidation?>{};
+    final validateErrors = <int, String>{};
+    var cursor = 0;
+    Future<void> validateWorker() async {
+      while (true) {
+        final at = cursor++;
+        if (at >= pending.length) return;
+        final i = pending[at];
+        try {
+          validations[i] = await PyBridge.validate(texts[i]!);
+        } catch (e) {
+          validateErrors[i] = e.toString();
+        }
+      }
+    }
+
+    final lanes = validateConcurrency < 1
+        ? 1
+        : (validateConcurrency > pending.length
+              ? pending.length
+              : validateConcurrency);
+    if (lanes > 0) {
+      await Future.wait([for (var i = 0; i < lanes; i++) validateWorker()]);
+    }
+
+    // 第三遍：写文件 + 组装登记行（内存里一次完成）。
+    final directory = await getApplicationSupportDirectory();
+    final dir = Directory('${directory.path}/imported_py');
+    if (!await dir.exists()) await dir.create(recursive: true);
+    final usedFileNames = <String>{
+      for (final entry in _custom)
+        if (entry.kind == SourceKind.pyImport) entry.address,
+    };
+    try {
+      await for (final entity in dir.list()) {
+        if (entity is File) usedFileNames.add(entity.path.split('/').last);
+      }
+    } catch (_) {}
+
+    final replacedIds = <String>{};
+    final stalePaths = <String>[];
+    final newEntries = <SourceEntry>[];
+    // 本批内同名重复：后者覆盖前者，前者结果改记跳过。
+    final pendingByName = <String, int>{};
+    for (final i in pending) {
+      final item = items[i];
+      final earlier = pendingByName[item.name];
+      if (earlier != null && outcomes[earlier] == null) {
+        outcomes[earlier] = PyImportBatchOutcome(
+          entry: existingByName[item.name],
+          skipped: true,
+        );
+        reportProgress(items[earlier].name);
+      }
+      pendingByName[item.name] = i;
+    }
+
+    for (final i in pending) {
+      if (outcomes[i] != null) continue;
+      final item = items[i];
+      final text = texts[i]!;
+      try {
+        if (validateErrors.containsKey(i)) {
+          throw StateError(validateErrors[i]!);
+        }
+        final existing = existingByName[item.name];
+        final String fileName;
+        final String filePath;
+        final existingPath = existing?.extra['path']?.toString() ?? '';
+        if (existing != null && existingPath.isNotEmpty) {
+          // 同名替换：覆写原文件、沿用站号，历史/收藏不断链。
+          filePath = existingPath;
+          fileName = existing.address;
+        } else {
+          var base = _sanitizeFileBase(item.fileBaseName ?? item.name);
+          var candidate = '$base.py';
+          var counter = 2;
+          while (usedFileNames.contains(candidate)) {
+            candidate = '${base}_$counter.py';
+            counter++;
+          }
+          fileName = candidate;
+          filePath = '${dir.path}/$fileName';
+          usedFileNames.add(fileName);
+        }
+        await File(filePath).writeAsString(text);
+        final validation = validations[i];
+        var detail = 'Python 蜘蛛 · 已导入';
+        if (validation == null) {
+          detail = 'Python 蜘蛛 · 已导入，当前安装包无 Python 桥，暂不可播放';
+        } else if (!validation.ok) {
+          detail = 'Python 蜘蛛 · 校验未通过：${validation.error}';
+        }
+        final entry = SourceEntry(
+          id: existing?.id ?? _nextImportId(),
+          name: item.name,
+          kind: SourceKind.pyImport,
+          address: fileName,
+          detail: detail,
+          enabled: existing?.enabled ?? true,
+          extra: {
+            ...?existing?.extra,
+            'path': filePath,
+            'ext': '',
+            'contentType': (detectPyContentType(text) ?? ContentType.mixed)
+                .key,
+            'typeDetected': true,
+            'contentHash': hashes[i],
+          },
+        );
+        if (existing != null) {
+          replacedIds.add(existing.id);
+          // 同名其余旧行一并摘除（旧链口径），文件稍后清理。
+          for (final old in _custom) {
+            if (old.kind == SourceKind.pyImport &&
+                old.name == item.name &&
+                old.id != existing.id) {
+              replacedIds.add(old.id);
+              final oldPath = old.extra['path']?.toString() ?? '';
+              if (oldPath.isNotEmpty && oldPath != filePath) {
+                stalePaths.add(oldPath);
+              }
+            }
+          }
+        }
+        newEntries.add(entry);
+        outcomes[i] = PyImportBatchOutcome(entry: entry);
+      } catch (e) {
+        outcomes[i] = PyImportBatchOutcome(error: e.toString());
+      }
+      reportProgress(item.name);
+    }
+
+    // 跳过项回填哈希（老行没存哈希时），下次整批可直接跳过。
+    var backfilled = false;
+    final skippedIds = <String>{
+      for (final outcome in outcomes)
+        if (outcome != null && outcome.skipped && outcome.entry != null)
+          outcome.entry!.id,
+    };
+    if (skippedIds.isNotEmpty) {
+      _custom = [
+        for (final entry in _custom)
+          if (skippedIds.contains(entry.id) &&
+              entry.extra['contentHash'] == null)
+            () {
+              backfilled = true;
+              final index = items.indexWhere(
+                (item) => item.name == entry.name,
+              );
+              return SourceEntry(
+                id: entry.id,
+                name: entry.name,
+                kind: entry.kind,
+                address: entry.address,
+                detail: entry.detail,
+                enabled: entry.enabled,
+                extra: {
+                  ...entry.extra,
+                  if (index >= 0 && hashes[index] != null)
+                    'contentHash': hashes[index],
+                },
+              );
+            }()
+          else
+            entry,
+      ];
+    }
+
+    if (newEntries.isNotEmpty || replacedIds.isNotEmpty || backfilled) {
+      _custom = [
+        for (final entry in _custom)
+          if (!replacedIds.contains(entry.id)) entry,
+        ...newEntries,
+      ];
+      _registerCustomSites();
+      await _persist();
+    }
+    for (final path in stalePaths) {
+      await PyBridge.dispose(path);
+      await _deleteQuietly(path);
+    }
+    return [
+      for (final outcome in outcomes)
+        outcome ?? const PyImportBatchOutcome(error: '导入未完成'),
+    ];
   }
 
   /// 换域名重生成用的就地更新：只改 py 站，不新建站。
