@@ -45,6 +45,7 @@ import 'actress/import_job_service.dart';
 import 'cloud_drive/pan_scrape_auto_queue.dart';
 import 'widgets/xp/import_progress_mini_bar.dart';
 import 'widgets/xp/minimized_windows.dart';
+import 'widgets/startup_gate.dart';
 import 'pages/bottom_nav_manage_page.dart';
 import 'services/app_log.dart';
 import 'services/logging/application_exit_info.dart';
@@ -109,74 +110,58 @@ Future<void> main() async {
   // 噪声里。因此整条启动流程收进同一个受保护的 Zone。
   await runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
-    // sqflite 安卓默认单线程池：所有库共用一条 FIFO 队列，
-    // 刮削侧 strm 虚拟库批量写会堵住演员库导入库的读
-    // （12.90 定根，用户报读库慢/作品打不开同一根）。用户令
-    // 多线程读写：池扩到 8。插件池实现（sqflite_android
-    // DatabaseWorkerPool）：每条连接钉一个 worker，同连接
-    // 操作 FIFO 串行，不同连接并行，上限即池大小。app 内
-    // 并发连接常有导入库读、影视库读、strm 写、导入写、
-    // 站点库、海阔库、磁力库、详情查询等 8 路上下，4 路时
-    // 刮削写+导入+演员库读+详情查询同跑就排队，8 路留余量；
-    // 线程只在有活时占 CPU，空闲不耗电。必须在任何开库
-    // 之前设；失败不挡启动（退回单线程老行为）。
-    try {
-      // ignore: deprecated_member_use
-      await Sqflite.devSetOptions(
-        // ignore: deprecated_member_use
-        SqfliteOptions()..androidThreadCount = 8,
-      );
-    } catch (_) {
-      // 非安卓/通道不可用时静默退回默认。
-    }
-    // 网络容灾（DoH）先装再跑鉴权门：鉴权帖拉取走 package:http，
-    // 此前 HttpOverrides 在鉴权之后才装，仓库/CF 在 DNS 污染网络下裸直连
-    // 必挂、部分用户整页「鉴权异常」。只调装配顺序，不改鉴权源与判定。
-    try {
-      await NetResiliencePreferences.instance.load();
-      HttpOverrides.global = ResilientHttpOverrides();
-    } catch (_) {
-      // 容灾装配失败不挡鉴权门，拉取退回系统 DNS。
-    }
-    // 启动第一步：鉴权门（包名自检 → 签名自检 → 仓库/CF 鉴权帖状态 → 解密核心）。
-    // 换包名/换签名/核心解不开 = 篡改，直接退出进程，不显示任何界面；
-    // 拉闸、鉴权源拉不到、断网无缓存 = 整页提示，不进主界面。
-    Future<void> bootAfterAuth() async {
-      try {
-        await _prepareRuntime();
-      } catch (error, stack) {
-        AppLog.e('main', '启动装配失败，继续挂载界面', error: error, stack: stack);
-      }
-      unawaited(ImportJobService.instance.ensureStartupChecked());
-      // 刮削开关开着时应用一启动就装配队列续刮（12.88 后台刮削：
-      // 进程被杀/退出后重进不用先进网盘页；关着不装配、不刮）。
-      unawaited(PanScrapeAutoBootstrap.startIfEnabled());
-      runApp(const ProviderScope(child: FqApp()));
-    }
-
-    final auth = await AuthGate.instance.enforce();
-    if (auth.verdict == AuthVerdict.tampered) {
-      // killProcess 的返回类型是 Future<Never>：进程在这里就没了。
-      await AuthGate.instance.killProcess();
-    }
-    if (!auth.allowed) {
-      runApp(AuthBlockApp(
-        message: auth.message ?? '鉴权异常',
-        onRetry: () async {
-          final again = await AuthGate.instance.enforce();
-          if (again.verdict == AuthVerdict.tampered) {
-            await AuthGate.instance.killProcess();
-          }
-          if (!again.allowed) return again.message ?? '鉴权异常';
-          await bootAfterAuth();
-          return null;
-        },
-      ));
-      return;
-    }
-    // 装配失败不许挡住界面：记一条错误后照常 runApp，各页面自行退化。
-    await bootAfterAuth();
+    // 构建异常兜底页：release 默认 ErrorWidget 灰白空块=白屏观感。
+    ErrorWidget.builder = startupErrorWidget;
+    // 首帧先行（12.95 白屏定根）：旧版 runApp 前串行 await 鉴权
+    // 拉取，源站被删/限流时白屏约 30~50 秒。先画启动页，装配
+    // 在 StartupGate 后跑，失败显错误与重试，永不白屏。
+    runApp(
+      StartupGate(
+        boot: _bootSequence,
+        child: const ProviderScope(child: FqApp()),
+      ),
+    );
   }, (error, stack) => AppLog.e('zone', '未捕获异步异常', error: error, stack: stack));
+}
+
+/// 启动装配（StartupGate 后执行，首帧已绘）：每步带超时，
+/// 任何一步死等都进错误页重试，不再白屏。
+Future<void> _bootSequence() async {
+  // sqflite 线程池扩 8（12.90 定根）：必须在任何开库之前设；
+  // 失败/超时不挡启动（退回单线程老行为）。
+  try {
+    await Sqflite.devSetOptions(
+      // ignore: deprecated_member_use
+      SqfliteOptions()..androidThreadCount = 8,
+    ).timeout(const Duration(seconds: 3));
+  } catch (_) {}
+  // 网络容灾（DoH）先装再跑鉴权，失败不挡。
+  try {
+    await NetResiliencePreferences.instance
+        .load()
+        .timeout(const Duration(seconds: 3));
+    HttpOverrides.global = ResilientHttpOverrides();
+  } catch (_) {}
+  // 鉴权门（12.95 原判定不动：包名/签名自检 → 仓库/CF 鉴权帖
+  // → 24h 缓存 → 解密核心）：在 StartupGate 后跑，拉取期间
+  // 显示启动页不白屏；篡改直接退出，拉闸/无缓存进错误页重试。
+  final auth = await AuthGate.instance.enforce().timeout(
+    const Duration(seconds: 60),
+    onTimeout: () => throw TimeoutException('鉴权检查超时，请重试'),
+  );
+  if (auth.verdict == AuthVerdict.tampered) {
+    await AuthGate.instance.killProcess();
+  }
+  if (!auth.allowed) {
+    throw StateError(auth.message ?? '鉴权异常');
+  }
+  try {
+    await _prepareRuntime().timeout(const Duration(seconds: 15));
+  } catch (error, stack) {
+    AppLog.e('main', '启动装配失败，继续挂载界面', error: error, stack: stack);
+  }
+  unawaited(ImportJobService.instance.ensureStartupChecked());
+  unawaited(PanScrapeAutoBootstrap.startIfEnabled());
 }
 
 /// `runApp` 之前的运行时装配：桌面窗口回调、应用内日志、分享与 Rust 日志的桥。
