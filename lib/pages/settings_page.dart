@@ -45,7 +45,6 @@ import 'hongguo_login_page.dart';
 import 'hongguo_route_status_page.dart';
 import 'library_backup_page.dart';
 import 'onekey_py_page.dart';
-import 'parse_center_page.dart';
 import 'plugin_manager_page.dart';
 import 'settings_category_page.dart';
 import 'source_management_page.dart';
@@ -169,15 +168,6 @@ class SettingsPage extends StatelessWidget {
                 MaterialPageRoute(builder: (_) => const Bytevc2VerifyPage()),
               ),
             ),
-          SettingsItem(
-            icon: LucideIcons.link,
-            title: '解析源聚合中心',
-            subtitle: '多解析源聚合、按站路由、健康轮换，取流失败自动嗅探直链',
-            onTap: (context, _) => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const ParseCenterPage()),
-            ),
-          ),
           SettingsItem(
             icon: LucideIcons.route,
             title: '红果线路与协议',

@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'drama_playback.dart';
 import 'local_media_proxy.dart';
 import 'maccms_play_page.dart';
-import 'parse_fallback.dart';
 import 'player_tracks.dart';
 import 'drama_site_content.dart';
 import 'drama_sites.dart';
@@ -317,7 +316,7 @@ DramaPlaySource parseTvboxPlay(Map<String, dynamic> json) {
 /// 苹果CMS 播放页先走 player_aaaa 直解（VIP 页封面反推探测），
 /// 再按用户自加解析源轮换嗅探直链；全失败回原错误。
 /// 蜘蛛回的地址本身是苹果CMS 播放页时同样直解，解不出保留原址。
-Future<DramaPlaySource> parseTvboxPlayWithFallback(
+Future<DramaPlaySource> parseTvboxPlayResolved(
   Map<String, dynamic> json, {
   String pageUrl = '',
 }) async {
@@ -347,9 +346,7 @@ Future<DramaPlaySource> parseTvboxPlayWithFallback(
       final url = await resolveMacCmsPlayPage(candidate, coverUrl: cover);
       if (url.isNotEmpty) return DramaPlaySource(url: url);
     }
-    final url = await ParseFallbackStore.instance.resolve(candidate);
-    if (url.isEmpty) rethrow;
-    return DramaPlaySource(url: url);
+    rethrow;
   }
 }
 
@@ -403,7 +400,7 @@ class PySiteContentClient extends DramaSiteContentClient
       'flag': parts[0],
       'playId': playId,
     });
-    return parseTvboxPlayWithFallback(json, pageUrl: playId);
+    return parseTvboxPlayResolved(json, pageUrl: playId);
   }
 
   @override
@@ -666,7 +663,7 @@ class JsSiteContentClient extends DramaSiteContentClient
       flag: parts[0],
       playId: playId,
     );
-    return parseTvboxPlayWithFallback(json, pageUrl: playId);
+    return parseTvboxPlayResolved(json, pageUrl: playId);
   }
 
   @override
@@ -753,7 +750,7 @@ class JarSiteContentClient extends DramaSiteContentClient
       'id': playId,
       'vipFlags': <String>[],
     });
-    return parseTvboxPlayWithFallback(json, pageUrl: playId);
+    return parseTvboxPlayResolved(json, pageUrl: playId);
   }
 
   @override

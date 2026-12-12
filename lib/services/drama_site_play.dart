@@ -45,7 +45,6 @@ import 'drama_detail_cache.dart';
 import 'local_media_proxy.dart';
 import 'media_history_store.dart';
 import 'nonvideo_play.dart';
-import 'parse_center.dart';
 import 'shelf_store.dart';
 import 'source_registry.dart';
 
@@ -742,26 +741,13 @@ Future<void> _openDramaSitePlayback(
     // openDramaSitePlayback 会重建、但缓存是进程内全局的，命中就不
     // 再跑 client.playSource；只缓存解析成功的原始地址，代理映射与
     // 头信息每次都重走 _proxyIfNeeded，不会丢。
-    DramaPlaySource raw;
-    try {
-      raw = await DramaPlaySourceCache.instance.resolve(
-        siteId: siteId,
-        seriesId: seriesId,
-        videoId: episode.videoId,
-        loader: () => client.playSource(episode),
-      );
-      if (raw.url.isEmpty) throw StateError('取流回空址');
-    } catch (_) {
-      // 短剧付费解析兜底（学付费引流脚本聚合逻辑）：站内取流失败/
-      // 空址且集 id 是播放页地址时，走解析源聚合中心按站路由轮换
-      // 嗅探直链；嗅不到回原错误，不吞失败。
-      final pageUrl = episode.videoId;
-      final parsed = pageUrl.startsWith('http')
-          ? await ParseCenterStore.instance.resolve(pageUrl)
-          : '';
-      if (parsed.isEmpty) rethrow;
-      raw = DramaPlaySource(url: parsed);
-    }
+    final raw = await DramaPlaySourceCache.instance.resolve(
+      siteId: siteId,
+      seriesId: seriesId,
+      videoId: episode.videoId,
+      loader: () => client.playSource(episode),
+    );
+    if (raw.url.isEmpty) throw StateError('取流回空址');
     final source = await _proxyIfNeeded(client, raw);
     // 下 2 集预取的下标直接用已拿到的目录（chapters）：之前这里
     // 又调了一次 loadSiteDetail()，详情页进来时目录明明已经传进
