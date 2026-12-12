@@ -137,6 +137,36 @@ List<CatalogCategory> missavCategoryRow() => [
     CatalogCategory(category.rowId, category.name),
 ];
 
+/// 黄色仓库合库 8 子分类（2026-12-13 用户令）：合库后落
+/// 库 videos.category，分类行此前只出 MissAV 框架、库自有
+/// 分类被模糊归类吞掉，用户导入新库找不到这 8 类。分类
+/// 行尾直接摆库里实有的这 8 类（带条数，id 用 main:<名>
+/// 与库主分类同一口径，点开按库分类取作品）；老库没有
+/// 就不摆空类。
+const kHsckDbCategories = <String>[
+  '日本有码',
+  '国产视频',
+  '欧美高清',
+  '骑兵破解',
+  '有码中文字幕',
+  '日本无码',
+  '无码中文字幕',
+  '动漫剧情',
+];
+
+/// 由当前库主分类清单（名+条数）挑出实有的黄色仓库分类
+/// 行：只出条数>0 的，顺序照 [kHsckDbCategories]。
+List<CatalogCategory> hsckDbCategoryRow(
+  Iterable<({String name, int count})> mains,
+) {
+  final counts = {for (final row in mains) row.name.trim(): row.count};
+  return [
+    for (final name in kHsckDbCategories)
+      if ((counts[name] ?? 0) > 0)
+        CatalogCategory('main:$name', '$name · ${counts[name]}'),
+  ];
+}
+
 /// 分类名归一化（模糊匹配前处理）：小写、去掉空白与常见
 /// 标点符号，只留字母数字与汉字，让「S-CUTE」与「scute」、
 /// 「高清中字字幕」与「中文字幕」能在同一口径下比。

@@ -216,6 +216,10 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 当前库分类 → MissAV 框架的映射（分类取数时按当前库
   /// 的主分类/厂牌清单现算，换库重算）：点开一个 MissAV
   /// 分类时，本地主体就是映射到该类的库作品。
+  /// 当前库实有的黄色仓库 8 子分类行（2026-12-13 用户令：
+  /// 合库分类直接摆分类行尾带条数，老库没有不摆空类）。
+  var _hsckCats = const <CatalogCategory>[];
+
   var _mapping = const MissavMapping(
     mainsByTid: {},
     brandsByTid: {},
@@ -547,10 +551,21 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   }) {
     final newMapping = _mappingFromCategories(mains: mains, locals: local);
     final changed = newMapping.signature != _mapping.signature;
+    final hsckCats = hsckDbCategoryRow([
+      for (final cat in mains)
+        if (cat.id.startsWith('main:'))
+          (
+            name: cat.id.substring('main:'.length).trim(),
+            count: _countOfName(cat.name),
+          ),
+    ]);
     setState(() {
       _offline = offline;
       _mapping = newMapping;
-      if (_category.isEmpty || missavCategoryOf(_category) == null) {
+      _hsckCats = hsckCats;
+      if (_category.isEmpty ||
+          (missavCategoryOf(_category) == null &&
+              !hsckCats.any((cat) => cat.id == _category))) {
         _category = 'missav:release';
       }
     });
@@ -564,9 +579,10 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     // 在映射类上就一直看空列表、同类再点又是同 id 空转。
     // 时间轴/热门类不靠映射（总流/榜单），不触发。
     final category = missavCategoryOf(_category);
-    if (category != null &&
-        !kMissavTimeTids.contains(category.tid) &&
-        !kMissavHotTids.contains(category.tid) &&
+    if (((category != null &&
+                !kMissavTimeTids.contains(category.tid) &&
+                !kMissavHotTids.contains(category.tid)) ||
+            _category.startsWith('main:')) &&
         _query.isEmpty) {
       unawaited(_loadWorks(reset: true));
     }
@@ -1145,6 +1161,9 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
     // 搜索态维持原有取数（在线目录搜索优先；抛错才落本地
     // 兜底，回空就是回空），MissAV 框架不参与搜索。
     if (_query.isNotEmpty) {
+      // 黄色仓库库分类搜索走本地库（分类+关键词同筛），
+      // 在线目录不认 main: 分类 id。
+      if (_category.startsWith('main:')) return _fetchLocalPage(page);
       try {
         final result = await widget.repository.catalog(
           nvkuSourceId,
@@ -1184,7 +1203,10 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
       var localCategory = '';
       var videoCategories = const <String>[];
       var brands = const <String>[];
-      if (_query.isNotEmpty) {
+      if (_category.startsWith('main:')) {
+        // 黄色仓库库分类：按库分类名直筛（搜索态同筛）。
+        videoCategories = [_category.substring('main:'.length)];
+      } else if (_query.isNotEmpty) {
         // 搜索的本地兜底：不带分类过滤（与改前同一口径）。
       } else if (category == null || kMissavTimeTids.contains(category.tid)) {
         localCategory = whosLocalNewCategory;
@@ -1215,7 +1237,10 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
   /// 合并视图分类行（2026-11-29 下午定版）：只出 MissAV
   /// 框架（蜘蛛原序、只带名字不带计数），库分类不单独成
   /// 行——库分类经名称模糊映射归进框架（见 _mapping）。
-  List<CatalogCategory> _allCategories() => missavCategoryRow();
+  List<CatalogCategory> _allCategories() => [
+    ...missavCategoryRow(),
+    ..._hsckCats,
+  ];
 
   /// 点卡落点（2026-11-29 统一详情页令）：首页网格（最新
   /// 上架/有码/无码各流）、搜索结果、收藏页签共用这一处。
@@ -2081,7 +2106,11 @@ class _ActressNvkuPageState extends State<ActressNvkuPage> {
 
   /// 当前选中分类的展示名：MissAV 框架里查名；查不到（旧
   /// 状态残留）回落「新作上市」。
-  String _currentCategoryLabel() => missavCategoryOf(_category)?.name ?? '新作上市';
+  String _currentCategoryLabel() =>
+      missavCategoryOf(_category)?.name ??
+      (_category.startsWith('main:')
+          ? _category.substring('main:'.length)
+          : '新作上市');
 
   /// 作品区副标题：热门分类按榜单顺序，无码流出标 MissAV
   /// 段，其余按发行日期。

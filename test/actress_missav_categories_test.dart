@@ -204,4 +204,33 @@ void main() {
           MissavPersonsSemantics.content);
     });
   });
+
+  group('黄色仓库合库分类行（hsckDbCategoryRow）', () {
+    test('库里实有 8 类带条数全出、id 为 main:<名>', () {
+      final row = hsckDbCategoryRow([
+        (name: '有码', count: 248750),
+        (name: '日本有码', count: 97345),
+        (name: '国产视频', count: 48180),
+        (name: '欧美高清', count: 46331),
+        (name: '骑兵破解', count: 45122),
+        (name: '有码中文字幕', count: 36181),
+        (name: '日本无码', count: 21761),
+        (name: '无码中文字幕', count: 5112),
+        (name: '动漫剧情', count: 260),
+      ]);
+      expect(row.map((c) => c.id).toList(), [
+        for (final name in kHsckDbCategories) 'main:$name',
+      ]);
+      expect(row.first.name, '日本有码 · 97345');
+      expect(row.last.name, '动漫剧情 · 260');
+    });
+
+    test('老库没有不摆空类、条数 0 不出', () {
+      expect(
+        hsckDbCategoryRow([(name: '有码', count: 10), (name: '无码', count: 5)]),
+        isEmpty,
+      );
+      expect(hsckDbCategoryRow([(name: '日本有码', count: 0)]), isEmpty);
+    });
+  });
 }
