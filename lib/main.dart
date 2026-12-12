@@ -1,5 +1,4 @@
 import 'services/shell_only.dart';
-import 'auth/auth_block_page.dart';
 import 'auth/auth_gate.dart';
 import 'services/audio_downloader.dart';
 import 'hiker/hiker_sites.dart';
