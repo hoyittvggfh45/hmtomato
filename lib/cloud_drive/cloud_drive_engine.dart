@@ -34,6 +34,7 @@ import 'cloud_drive_types.dart';
 import 'cloud_filename.dart';
 import 'cloud_provider_pikpak.dart';
 import 'cloud_providers.dart';
+import 'pan_empty_folder_clean.dart';
 
 /// “全部”聚合视图的遍历上限（与 TVBox_Web 的 maxDepth 3 口径一致，
 /// 再加文件夹数与条数上限，避免大网盘一次遍历拖垮界面）。
@@ -469,6 +470,44 @@ class CloudDriveEngine {
   /// 已登录（存有凭证）的网盘 id 列表（限本引擎认识的网盘）。
   List<String> loggedInDriveIds() =>
       _credentialStore.loggedInProviderIds(_providers.keys);
+
+  /// 该网盘是否支持清理空文件夹（删除文件夹能力）。
+  bool driveSupportsEmptyFolderClean(String providerId) =>
+      _provider(providerId)?.supportsDeleteFolder ?? false;
+
+  EmptyFolderCleaner _emptyFolderCleaner(String providerId) {
+    final provider = _provider(providerId);
+    if (provider == null) throw AppFailure('未知的网盘：$providerId');
+    if (!provider.supportsDeleteFolder) {
+      throw AppFailure('${provider.displayName} 不支持删除文件夹');
+    }
+    return EmptyFolderCleaner(
+      provider: provider,
+      httpClient: _httpClient,
+      credentials: _credentials(providerId),
+    );
+  }
+
+  /// 扫描空/广告文件夹清单（只读不删，手动触发）。
+  Future<EmptyFolderScanResult> scanEmptyFolders(
+    String providerId, {
+    void Function(int scannedFolders)? onProgress,
+  }) => _emptyFolderCleaner(providerId).scan(onProgress: onProgress);
+
+  /// 删除用户已确认的清单（逐夹删前复核，失败如实回）。
+  Future<List<EmptyFolderDeleteOutcome>> deleteEmptyFolders(
+    String providerId,
+    List<EmptyFolderCleanTarget> targets, {
+    void Function(int done, int total)? onProgress,
+  }) async {
+    final outcomes = await _emptyFolderCleaner(
+      providerId,
+    ).deleteTargets(targets, onProgress: onProgress);
+    if (outcomes.any((o) => o.deleted)) {
+      _clearCatalogCaches(clearFileCache: true);
+    }
+    return outcomes;
+  }
 
   /// 把文件移回指定 id 的文件夹（广告处置回退用）：文件与
   /// 目标夹本体优先从条目缓存取（百度的路径在 extra 里），

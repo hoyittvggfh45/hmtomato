@@ -365,6 +365,23 @@ abstract class CloudDriveProvider {
     String? targetFolderPath,
   });
 
+  /// 是否支持删除文件夹（清理空文件夹用）。缺省不支持，
+  /// 界面如实标注；支持的网盘覆写为 true 并实现
+  /// [deleteFolder]。
+  bool get supportsDeleteFolder => false;
+
+  /// 删除一个文件夹（连同夹内内容，入回收站/垃圾箱口径，
+  /// 不是永久粉碎）。[parentId] 是父文件夹 id（115 删除
+  /// 接口要带）。缺省抛 [UnsupportedError]。
+  Future<void> deleteFolder(
+    http.Client client,
+    CloudCredentials credentials,
+    CloudDriveFile folder, {
+    required String parentId,
+  }) async {
+    throw UnsupportedError('$displayName 不支持删除文件夹');
+  }
+
   /// 凭证被刷新时的回调（阿里 access_token 续期用，引擎负责落盘）。
   void Function(String providerId, CloudCredentials credentials)?
   get onCredentialsRefreshed;
@@ -2189,6 +2206,40 @@ class Pan115Provider implements CloudDriveProvider {
   }
 
   @override
+  bool get supportsDeleteFolder => true;
+
+  /// 删除文件夹：POST webapi.115.com/rb/delete，表单
+  /// fid[0]（文件夹 cid）+ pid（父文件夹 cid），入 115
+  /// 回收站（可恢复），不是永久删除。
+  @override
+  Future<void> deleteFolder(
+    http.Client client,
+    CloudCredentials credentials,
+    CloudDriveFile folder, {
+    required String parentId,
+  }) async {
+    final generation = _sessionGeneration;
+    final cookieUsed = credentials.fields['cookie'] ?? '';
+    final response = await _postForm(
+      client,
+      Uri.parse('https://webapi.115.com/rb/delete'),
+      {'fid[0]': folder.id, 'pid': parentId},
+      headers: _authHeaders(credentials),
+    );
+    _throwIfRateLimited(response, '115 删除文件夹失败');
+    if (response.statusCode != 200) {
+      throw CloudDriveException('115 删除文件夹失败（HTTP ${response.statusCode}）');
+    }
+    final root = _jsonObject(response.body, '115 删除文件夹');
+    _checkState(
+      root,
+      cookieUsed: cookieUsed,
+      generation: generation,
+      what: '115 删除文件夹失败',
+    );
+  }
+
+  @override
   Future<CloudDirectLink> directLink(
     http.Client client,
     CloudCredentials credentials,
@@ -2932,6 +2983,19 @@ class QuarkProvider implements CloudDriveProvider {
   String get rootFolderId => '0';
 
   @override
+  bool get supportsDeleteFolder => false;
+
+  @override
+  Future<void> deleteFolder(
+    http.Client client,
+    CloudCredentials credentials,
+    CloudDriveFile folder, {
+    required String parentId,
+  }) async {
+    throw UnsupportedError('$displayName 不支持删除文件夹');
+  }
+
+  @override
   void Function(String providerId, CloudCredentials credentials)?
   onCredentialsRefreshed;
 
@@ -3292,6 +3356,19 @@ class BaiduProvider implements CloudDriveProvider {
   String get appName => '百度网盘 App';
   @override
   String get rootFolderId => '/';
+
+  @override
+  bool get supportsDeleteFolder => false;
+
+  @override
+  Future<void> deleteFolder(
+    http.Client client,
+    CloudCredentials credentials,
+    CloudDriveFile folder, {
+    required String parentId,
+  }) async {
+    throw UnsupportedError('$displayName 不支持删除文件夹');
+  }
 
   @override
   void Function(String providerId, CloudCredentials credentials)?
@@ -3803,6 +3880,19 @@ class AliyunProvider implements CloudDriveProvider {
   String get appName => '阿里云盘 App';
   @override
   String get rootFolderId => 'root';
+
+  @override
+  bool get supportsDeleteFolder => false;
+
+  @override
+  Future<void> deleteFolder(
+    http.Client client,
+    CloudCredentials credentials,
+    CloudDriveFile folder, {
+    required String parentId,
+  }) async {
+    throw UnsupportedError('$displayName 不支持删除文件夹');
+  }
 
   @override
   void Function(String providerId, CloudCredentials credentials)?

@@ -508,6 +508,19 @@ class Yun139Provider implements CloudDriveProvider {
   String get rootFolderId => '/';
 
   @override
+  bool get supportsDeleteFolder => false;
+
+  @override
+  Future<void> deleteFolder(
+    http.Client client,
+    CloudCredentials credentials,
+    CloudDriveFile folder, {
+    required String parentId,
+  }) async {
+    throw UnsupportedError('$displayName 不支持删除文件夹');
+  }
+
+  @override
   void Function(String providerId, CloudCredentials credentials)?
   onCredentialsRefreshed;
 

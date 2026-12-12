@@ -725,6 +725,29 @@ class PikPakProvider implements CloudDriveProvider {
     );
   }
 
+  @override
+  bool get supportsDeleteFolder => true;
+
+  /// 删除文件夹：POST /drive/v1/files:batchTrash，入
+  /// PikPak 垃圾箱（可恢复），不是永久删除。
+  @override
+  Future<void> deleteFolder(
+    http.Client client,
+    CloudCredentials credentials,
+    CloudDriveFile folder, {
+    required String parentId,
+  }) async {
+    await _request(
+      client,
+      'POST',
+      '/drive/v1/files:batchTrash',
+      credentials: credentials,
+      body: {
+        'ids': [folder.id],
+      },
+    );
+  }
+
   // -------------------------------------------------------------------------
   // 离线下载（磁力/种子/直链；额度与 115 分开记，界面侧区分）
   // -------------------------------------------------------------------------

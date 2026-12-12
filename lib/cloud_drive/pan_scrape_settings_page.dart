@@ -26,6 +26,7 @@ import 'pan_scrape_archive.dart';
 import 'pan_scrape_auto_queue.dart';
 import '../services/book_txt_export.dart';
 import '../services/playlet_share.dart';
+import 'pan_empty_folder_clean_page.dart';
 import 'pan_scrape_log.dart';
 import 'pan_scrape_settings.dart';
 
@@ -338,6 +339,22 @@ class _PanScrapeSettingsPageState extends State<PanScrapeSettingsPage> {
               subtitle: const Text('日志较多时请用上面的 TXT 导出'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => _shareScrapeLog(),
+            ),
+            _sectionTitle('清理空文件夹'),
+            ListTile(
+              key: const ValueKey('pan-setting-empty-folder-clean'),
+              leading: const Icon(Icons.folder_delete_outlined),
+              title: const Text('清理空文件夹'),
+              subtitle: const Text(
+                '手动扫描 115/PikPak，列出真空与广告文件夹'
+                '（无超过 100MB 的 mp4、无正片），确认后才删',
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => const PanEmptyFolderCleanPage(),
+                ),
+              ),
             ),
             Padding(
               padding: const EdgeInsets.all(16),
