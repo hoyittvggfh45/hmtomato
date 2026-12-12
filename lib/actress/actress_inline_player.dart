@@ -8,6 +8,7 @@ import '../services/native_player.dart' show NativePlayer;
 import '../services/pip_window.dart';
 import '../services/player_menu_preferences.dart';
 import '../services/player_preferences.dart';
+import '../services/subtitle_online.dart';
 import '../widgets/player/long_press_seek_indicator.dart';
 import '../widgets/player/seek_scrub_mapping.dart';
 
@@ -133,6 +134,12 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
     WidgetsBinding.instance.addObserver(this);
     PipWindowService.instance.inPipMode.addListener(_onSystemPipChanged);
     unawaited(_loadRate());
+    // 自动字幕（网盘刮削/演员库详情定根：内嵌面此前零字幕接线，
+    // 只有站点详情/整页播放器搜挂）：按番号/标题搜挂，字幕层
+    // 在 build 里渲染 mountedSubtitle，默认开、设置可关。
+    if (widget.title.isNotEmpty) {
+      unawaited(AutoSubtitle.autoMountForTitle(widget.title));
+    }
     _start();
   }
 
@@ -703,6 +710,46 @@ class _ActressInlinePlayerState extends State<ActressInlinePlayer>
             ),
           if (_longPressSeek != null)
             LongPressSeekIndicator(state: _longPressSeek!),
+          // 外挂字幕层：自动搜挂/缓存直挂的 cue 按播放位置渲染，
+          // 字幕显示总开关关着不渲染（与主播放页同口径）。
+          if (_error == null)
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: 52,
+              child: IgnorePointer(
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: PlayerMenuPreferences.subtitleVisible,
+                  builder: (context, visible, _) {
+                    if (!visible) return const SizedBox.shrink();
+                    return ValueListenableBuilder<MountedSubtitle?>(
+                      valueListenable: mountedSubtitle,
+                      builder: (context, mounted, _) {
+                        final text = mounted?.textAt(_position) ?? '';
+                        if (text.isEmpty) return const SizedBox.shrink();
+                        return Text(
+                          text,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 15 * (mounted?.fontScale ?? 1),
+                            height: 1.3,
+                            shadows: const [
+                              Shadow(color: Colors.black, blurRadius: 4),
+                              Shadow(
+                                color: Colors.black,
+                                offset: Offset(1, 1),
+                                blurRadius: 2,
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
+              ),
+            ),
           if (!_firstFrame && _error == null)
             const Center(
               child: CircularProgressIndicator(color: Colors.white70),
