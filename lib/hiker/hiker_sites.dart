@@ -52,7 +52,12 @@ String hikerProgramIdOf(String siteId) =>
 
 /// 海阔站 → 插件区条目（组沿影视区插件站老口径进「视频」组）。
 Future<List<SiteGridEntry>> hikerPluginZoneEntries({HaikuoStore? store}) async {
-  final programs = await (store ?? haikuoStore).list();
+  final s = store ?? haikuoStore;
+  // 内置规则播种（2026-12-12 定根：ensureBuiltinRules 零调用方、
+  // 资产缺失，内置规则从不落库）：进插件区先播种一次（版本标记
+  // 挡重复），失败吞掉不拖垮列表。
+  await s.ensureBuiltinRules();
+  final programs = await s.list();
   for (final program in programs) {
     _hikerSiteNameCache[hikerSiteIdOf(program)] = program.name;
   }

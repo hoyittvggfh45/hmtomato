@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../services/app_theme.dart';
+import 'minimized_windows.dart';
 import 'xp_window_kit.dart';
 
 /// 给「自绘弹窗」套 XP 外壳的通用件。
@@ -28,6 +29,10 @@ class XpDialogShell extends StatelessWidget {
     this.maxHeight,
     this.contentColor,
     this.onClose,
+    this.onMinimize,
+    this.minimizeId,
+    this.minimizeLabelListenable,
+    this.minimizeLabelBuilder,
   });
 
   final String title;
@@ -42,6 +47,13 @@ class XpDialogShell extends StatelessWidget {
 
   /// 右上角 ✕ 的行为；缺省关闭当前路由。
   final VoidCallback? onClose;
+
+  /// 右上角「─」最小化：缺省真实现——收起成右下角悬浮小条，
+  /// 点条恢复本弹窗（2026-12-12 用户令，此前是死键）。
+  final VoidCallback? onMinimize;
+  final String? minimizeId;
+  final Listenable? minimizeLabelListenable;
+  final String Function()? minimizeLabelBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -87,7 +99,28 @@ class XpDialogShell extends StatelessWidget {
             XpTitleBar(
               title: title,
               showMaximize: false,
+              minimizeButtonKey: const ValueKey('xp-dialog-minimize'),
               onClose: onClose ?? () => Navigator.of(context).maybePop(),
+              onMinimize: onMinimize ??
+                  () => minimizeCurrentDialog(
+                    context,
+                    id: minimizeId ?? 'xp-shell-$title',
+                    title: title,
+                    labelListenable: minimizeLabelListenable,
+                    labelBuilder: minimizeLabelBuilder,
+                    restoreBuilder: (_) => XpDialogShell(
+                      title: title,
+                      maxWidth: maxWidth,
+                      maxHeight: maxHeight,
+                      contentColor: contentColor,
+                      onClose: onClose,
+                      onMinimize: onMinimize,
+                      minimizeId: minimizeId,
+                      minimizeLabelListenable: minimizeLabelListenable,
+                      minimizeLabelBuilder: minimizeLabelBuilder,
+                      child: child,
+                    ),
+                  ),
             ),
             Flexible(child: body),
           ],

@@ -17,6 +17,7 @@ import 'series_detail/moyi_detail_theme.dart';
 import 'site_detect_report.dart';
 import 'site_thumb_image.dart';
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
+import 'xp/minimized_windows.dart';
 import 'xp/xp_window_kit.dart';
 import 'package:fqapp/widgets/xp/xp_dialog_shell.dart';
 
@@ -439,6 +440,49 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
   /// 一键检测（2026-12-08 用户令）：点了就后台静默扫，不弹确认框、
   /// 不挡操作；每站出结果立刻落盘（角标一个个亮起来），全部跑完
   /// 从根导航弹一份报告——用户中途关掉本弹窗也照样弹得到。
+  /// 最小化（2026-12-12 用户令）：收起成右下角悬浮条，检测后台
+  /// 继续，浮条显进度，点条恢复站点库（同参数重开）。
+  void _minimizeSelf() {
+    final sites = List<SiteGridEntry>.of(_entries);
+    minimizeCurrentDialog(
+      context,
+      id: 'site-grid',
+      title: '站点库',
+      labelListenable: Listenable.merge([
+        SiteDetectResults.instance.running,
+        SiteDetectResults.instance.progress,
+      ]),
+      labelBuilder: () {
+        final results = SiteDetectResults.instance;
+        if (!results.running.value) return '站点库';
+        final progress = results.progress.value;
+        return '站点库检测中 ${progress.done}/${progress.total}';
+      },
+      restoreBuilder: (_) => SiteGridDialog(
+        sites: sites,
+        selectedId: widget.selectedId,
+        initialZone: _currentZone,
+        onDeleteSite: widget.onDeleteSite,
+        onImport: widget.onImport,
+        focusSiteId: widget.focusSiteId,
+        emptyImportHint: widget.emptyImportHint,
+        builtinEmptyHint: widget.builtinEmptyHint,
+        maxHeight: widget.maxHeight,
+        thumbCache: widget.thumbCache,
+        thumbFetcher: widget.thumbFetcher,
+        thumbImageBuilder: widget.thumbImageBuilder,
+        enablePluginZone: widget.enablePluginZone,
+        pluginStore: widget.pluginStore,
+        enableHikerInPluginZone: widget.enableHikerInPluginZone,
+        onUninstallHiker: widget.onUninstallHiker,
+        onShareHiker: widget.onShareHiker,
+        onExportHiker: widget.onExportHiker,
+        onExportHikerBatch: widget.onExportHikerBatch,
+        onCrawlSite: widget.onCrawlSite,
+      ),
+    );
+  }
+
   Future<void> _runDetectAll() async {
     if (SiteDetectResults.instance.running.value) return;
     final targets = detectTargetsFor(_entries.map((entry) => entry.id));
@@ -1070,6 +1114,16 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
       maxWidth: 560,
       maxHeight: widget.maxHeight,
       contentColor: moyiSheetFillNow,
+      onMinimize: _minimizeSelf,
+      // 检测跑着时点 ✕ 也收成浮条（后台继续、进度可见），
+      // 没跑检测才真关。
+      onClose: () {
+        if (SiteDetectResults.instance.running.value) {
+          _minimizeSelf();
+        } else {
+          Navigator.of(context).maybePop();
+        }
+      },
       child: ConstrainedBox(
         constraints: BoxConstraints(maxHeight: widget.maxHeight),
         child: Padding(

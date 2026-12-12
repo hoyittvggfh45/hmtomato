@@ -160,6 +160,7 @@ flutter:
     # unified_category_work/NOTES.md）。标签部分预留 "tags"，
     # 数据到了再接，不阻塞分类。
     - assets/unified_video_categories.json
+    - assets/haikuo_builtin_rules.json
     - assets/py_tools/yijianxiepy.py
     - assets/py_tools/universal_spider_template.py
     - assets/images/app_logo.webp

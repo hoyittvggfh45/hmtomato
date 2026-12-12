@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'minimized_windows.dart';
 import 'xp_window_kit.dart';
 
 /// XP 风格通用对话框（2026-12-02 用户令：「所有弹窗都要按照 XP 系统那种弹窗」）。
@@ -115,7 +116,28 @@ class XpAlertDialog extends StatelessWidget {
                   minimizeButtonKey: minimizeButtonKey,
                   onClose: onClose ?? () => Navigator.of(context).maybePop(),
                   onMinimize: onMinimize ??
-                      () => Navigator.of(context).maybePop(),
+                      () => minimizeCurrentDialog(
+                        context,
+                        id: 'xp-alert-$_titleText',
+                        title: _titleText,
+                        restoreBuilder: (_) => XpAlertDialog(
+                          title: title,
+                          content: content,
+                          actions: actions,
+                          actionsAlignment: actionsAlignment,
+                          actionsPadding: actionsPadding,
+                          contentPadding: contentPadding,
+                          titlePadding: titlePadding,
+                          insetPadding: insetPadding,
+                          constraints: constraints,
+                          scrollable: scrollable,
+                          onClose: onClose,
+                          onMinimize: onMinimize,
+                          showMinimize: showMinimize,
+                          closeButtonKey: closeButtonKey,
+                          minimizeButtonKey: minimizeButtonKey,
+                        ),
+                      ),
                 ),
                 Flexible(
                   child: Padding(

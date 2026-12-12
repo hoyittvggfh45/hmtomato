@@ -44,6 +44,7 @@ import 'actress/actress_mytv_bind.dart';
 import 'actress/import_job_service.dart';
 import 'cloud_drive/pan_scrape_auto_queue.dart';
 import 'widgets/xp/import_progress_mini_bar.dart';
+import 'widgets/xp/minimized_windows.dart';
 import 'pages/bottom_nav_manage_page.dart';
 import 'services/app_log.dart';
 import 'services/logging/application_exit_info.dart';
@@ -608,7 +609,8 @@ class _FqAppState extends State<FqApp> {
                       final isDark =
                           Theme.of(context).brightness == Brightness.dark;
                       final scrim = isDark ? Colors.black : Colors.white;
-                      return ImportProgressMiniBarHost(
+                      return MinimizedWindowsHost(
+                        child: ImportProgressMiniBarHost(
                         navigatorKey: _navigatorKey,
                         child: Stack(
                           children: [
@@ -628,11 +630,14 @@ class _FqAppState extends State<FqApp> {
                             framed,
                           ],
                         ),
+                        ),
                       );
                     }
-                    return ImportProgressMiniBarHost(
-                      navigatorKey: _navigatorKey,
-                      child: framed,
+                    return MinimizedWindowsHost(
+                      child: ImportProgressMiniBarHost(
+                        navigatorKey: _navigatorKey,
+                        child: framed,
+                      ),
                     );
                   },
                   title: '鸿蒙视界',
