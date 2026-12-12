@@ -11,6 +11,7 @@ import '../services/import_failure_record.dart';
 import '../services/site_library.dart';
 import '../services/sql_text_stream.dart';
 import 'actress_database.dart';
+import 'actress_db_export.dart';
 import 'actress_db_import.dart';
 import 'actress_db_link_rewrite.dart';
 import 'actress_db_market.dart';
@@ -31,6 +32,7 @@ import 'all_files_access_prompt.dart';
 import 'actress_storage_access.dart';
 import 'unified_import_page.dart';
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
+import 'package:share_plus/share_plus.dart' as share_plus;
 import 'package:fqapp/widgets/xp/xp_import_progress_dialog.dart';
 import 'package:fqapp/widgets/xp/xp_whos_crawl_window.dart';
 
@@ -84,6 +86,8 @@ class ActressDbManagePage extends StatefulWidget {
     this.linkRewriteRunner,
     this.onlineEntryLoader,
     this.onlineImportStarter,
+    this.exportDirectoryProvider,
+    this.dbExporter,
     this.deadlinkCenter,
   });
 
@@ -148,6 +152,14 @@ class ActressDbManagePage extends StatefulWidget {
   /// ——同一台导入任务机＋本页装配的统一分发器）。
   final Future<bool> Function(ActressDbOnlineEntry entry)? onlineImportStarter;
 
+  /// 导出落点目录（测试注入假件；默认 MYTV/db——用户看得见、
+  /// 导回时同一目录直接挂载/导入）。
+  final Future<Directory> Function()? exportDirectoryProvider;
+
+  /// 整库导出器（测试注入假件；默认真导出器流式拷贝）。
+
+  final ActressImportedDbExporter? dbExporter;
+
   /// 死链接检测中心（测试注入假件；默认进程级单例——挂
   /// 载自动检测与本页手动检测共用同一份会话与结果）。
   final DeadlinkCheckCenter? deadlinkCenter;
@@ -184,6 +196,7 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
   var _hostSwapDialogVisible = false;
   String? _localUnifiedError;
   var _externalImporting = false;
+  var _exportingDb = false;
 
   // 一键处理（2026-12-13 用户令，12-15 改格式分流）：点一次扫
   // /storage/emulated/0/MYTV/db，.sql 逐份认库导入，.db 只挂载
@@ -899,6 +912,100 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
   }
 
   /// 统一导入口（2026-11-28 统一导入口批）：全页唯一的本地
+
+  /// 导出当前导入库（2026-12-12 用户令：「在线导入也要支
+  /// 持导出」）：在线导入与本地导入落同一个导入库槽，导出
+  /// 整份拷成 .db 到 MYTV/db（文件名带版本/条数＋说明
+  /// txt），成功弹结果窗可分享；没导入库时中文提示。导出
+  /// 只读原库，失败原库不动。
+  Future<void> _exportImportedDb() async {
+    if (_exportingDb || _job.running) return;
+    final info = _status?.infoOf(ActressDbSlot.imported);
+    if (info == null || !info.exists || info.dbPath.isEmpty) {
+      setState(() {
+        _localError = '还没有导入的数据库，先在线导入或本地导入再导出';
+        _localMessage = null;
+      });
+      return;
+    }
+    setState(() {
+      _exportingDb = true;
+      _localMessage = null;
+      _localError = null;
+    });
+    try {
+      final outDir =
+          await (widget.exportDirectoryProvider ??
+              _importService.mytvDbDirectory)();
+      final result = await (widget.dbExporter ??
+              const ActressImportedDbExporter())
+          .exportCopy(
+            dbPath: info.dbPath,
+            outDir: outDir,
+            version: _status?.activation?.libraryVersion ?? '',
+            works: _works[ActressDbSlot.imported] ?? 0,
+          );
+      if (!mounted) return;
+      setState(() {
+        _exportingDb = false;
+        if (result.ok) {
+          _localMessage =
+              '已导出 ${result.rows} 部作品（${_formatSize(result.bytes)}）：${result.path}';
+          _localError = null;
+        } else {
+          _localError = result.error ?? '导出失败，原数据库没动';
+        }
+      });
+      if (result.ok && result.path != null) {
+        await _showExportDone(result);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _exportingDb = false;
+        _localError = '导出失败：${importFailureZh(e)}，原数据库没动';
+      });
+    }
+  }
+
+  Future<void> _showExportDone(ActressExportResult result) async {
+    final share = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('导出完成'),
+        content: Text(
+          '已导出 ${result.rows} 部作品（${_formatSize(result.bytes)}）\n'
+          '${result.path}\n'
+          '旁边有同名 .txt 说明（版本/条数）。导回时把 .db 放进 '
+          'MYTV/db 挂载/导入即可。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('知道了'),
+          ),
+          TextButton(
+            key: const ValueKey('db-export-share'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('分享文件'),
+          ),
+        ],
+      ),
+    );
+    if (share != true || result.path == null) return;
+    try {
+      await share_plus.Share.shareXFiles(
+        [share_plus.XFile(result.path!)],
+        subject: '女优库导出',
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _localError = '分享面板打不开，文件已在上面路径里';
+      });
+    }
+  }
+
   /// 文件导入入口（在线导入是另一条入口、同一台分发，见
   /// [_startOnlineDbImport]）。点开选文件页（MYTV/db 全部可导文件＋页尾「选择其他
   /// 文件」），选定后由 [UnifiedImportSniffer] 按内容认库，再
@@ -1689,18 +1796,42 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
               '在线下载官方数据库包，下载完自动导入激活，不用先把文件放进 MYTV/db。',
               style: TextStyle(color: Neon.textDim, fontSize: 12),
             ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                TextButton.icon(
+                  key: const ValueKey('db-online-export-button'),
+                  onPressed: (_job.running || _exportingDb)
+                      ? null
+                      : () => unawaited(_exportImportedDb()),
+                  icon: const Icon(Icons.upload_rounded, size: 18),
+                  label: Text(_exportingDb ? '导出中…' : '导出当前库'),
+                ),
+                TextButton.icon(
+                  key: const ValueKey('db-online-import-button'),
+                  onPressed: _job.running
+                      ? null
+                      : () => unawaited(_startOnlineDbImport()),
+                  icon: const Icon(Icons.cloud_download_rounded, size: 18),
+                  label: const Text('在线导入'),
+                ),
+              ],
+            ),
+          ],
+          // 在线条目没读到/仓库没包时导出照样可用：导的是已
+          // 导入的库，与在线路通不通无关。
+          if (entry == null || _onlineEntryError != null)
             Align(
               alignment: Alignment.centerRight,
               child: TextButton.icon(
-                key: const ValueKey('db-online-import-button'),
-                onPressed: _job.running
+                key: const ValueKey('db-online-export-button'),
+                onPressed: (_job.running || _exportingDb)
                     ? null
-                    : () => unawaited(_startOnlineDbImport()),
-                icon: const Icon(Icons.cloud_download_rounded, size: 18),
-                label: const Text('在线导入'),
+                    : () => unawaited(_exportImportedDb()),
+                icon: const Icon(Icons.upload_rounded, size: 18),
+                label: Text(_exportingDb ? '导出中…' : '导出当前库'),
               ),
             ),
-          ],
         ],
       ),
     );
@@ -1825,6 +1956,14 @@ class _ActressDbManagePageState extends State<ActressDbManagePage> {
                   key: const ValueKey('dual-delete-imported'),
                   onPressed: _deleteImported,
                   child: Text('删除导入库', style: TextStyle(color: Neon.pink)),
+                ),
+              if (slot == ActressDbSlot.imported && info.exists)
+                OutlinedButton(
+                  key: const ValueKey('dual-export-imported'),
+                  onPressed: (_job.running || _exportingDb)
+                      ? null
+                      : () => unawaited(_exportImportedDb()),
+                  child: Text(_exportingDb ? '导出中…' : '导出数据库'),
                 ),
               if (slot == ActressDbSlot.imported &&
                   info.exists &&
