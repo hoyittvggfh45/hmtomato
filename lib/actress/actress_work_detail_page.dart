@@ -18,6 +18,8 @@ import '../cloud_drive/magnet_play.dart';
 import '../models/media_item.dart' show Chapter, MediaItem;
 import '../pages/hongguo_login_page.dart';
 import '../pages/kernel_player_page.dart' show KernelPlayerPage;
+import '../pages/shuaju_page.dart' show ShuajuPage;
+import '../services/drama_playback.dart' show DramaPlaySource;
 import '../services/episode_source_cache.dart' show EpisodeSource;
 import '../services/library_store.dart' show LibraryStore;
 import '../services/shelf_store.dart' show ShelfStore;
@@ -41,7 +43,15 @@ import 'actress_crosssite_probe.dart'
         CrossSiteVersion,
         planCrossSiteRows;
 import '../services/film_detail_fill.dart'
-    show FilmDetailFill, FilmFillCast, censorVerdictOf;
+    show
+        FilmDetailFill,
+        FilmFillCast,
+        censorVerdictOf,
+        filmFillCoreComplete,
+        needsZhTranslation,
+        readFilmFillOverlay,
+        translateTextToZh,
+        writeFilmFillOverlay;
 import 'actress_javbus_web.dart';
 import 'actress_javdb_api.dart';
 import 'actress_onewk_web.dart' show onewkDefaultFetch;
@@ -63,8 +73,6 @@ import 'actress_online_sources.dart';
 import 'actress_py_lines.dart';
 import 'code_meta_section.dart' show loadCodeMetaForDrama;
 import 'whos_fallback.dart' show whosSourceId;
-import '../widgets/series_detail/moyi_detail_theme.dart'
-    show MoyiGradientButton;
 import '../widgets/watch_together_entry.dart' show openWatchTogether;
 
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
@@ -383,6 +391,8 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
   var _score = '';
   var _scoreCount = 0;
   var _synopsis = '';
+  var _synopsisZh = '';
+  var _altTitleZh = '';
   var _typeName = '';
   var _tags = <String>[];
   var _cast = <({String name, String avatar})>[];
@@ -1019,10 +1029,18 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       // JavDB 补充跑完（成败都算）再看剧照：仍为空才走截帧兜底；
       // 磁力网页补位同理挂在 JavDB 之后（本地/JavDB 磁力都空
       // 才查，见 _loadWebMagnetSupplement）。
-      _loadJavdbSupplement().then((_) async {
-        await _loadJavbusSupplement();
+      // 落盘秒显（2026-12-12 用户令）：先读本地覆盖层填
+      // 空位上屏，核心齐全不再联网补全；残份后台补缺、
+      // 补完更新落盘，下次打开就是补全后的样子。
+      _loadOverlayFill().then((_) async {
+        if (!_overlayCoreComplete) {
+          await _loadJavdbSupplement();
+          await _loadJavbusSupplement();
+        }
         await _captureStillsFallback();
         await _loadWebMagnetSupplement();
+        await _translateForeignTexts();
+        await _persistOverlayFill();
       }),
       _loadAlsoStarred(),
     ];
@@ -1130,6 +1148,115 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     } catch (_) {
       // 元数据资源缺失/损坏不挡详情页。
     }
+  }
+
+  /// 覆盖层核心字段齐全（开页读落盘后判定）：齐全跳过
+  /// JavDB/JavBus 联网补全，直接用落盘资料。
+  var _overlayCoreComplete = false;
+
+  /// 读本地覆盖层秒显：只填空位不覆盖本地库已有资料。
+  Future<void> _loadOverlayFill() async {
+    if (_code.isEmpty) return;
+    final entry = await readFilmFillOverlay(_code);
+    if (!mounted || entry == null) return;
+    final fill = entry.fill;
+    _overlayCoreComplete = filmFillCoreComplete(fill);
+    setState(() {
+      if (_poster.isEmpty) _poster = fill.cover;
+      if (_date.isEmpty) _date = fill.releaseDate;
+      if (_duration.isEmpty) _duration = fill.durationText;
+      if (_maker.isEmpty) _maker = fill.maker;
+      if (_publisher.isEmpty) _publisher = fill.publisher;
+      if (_series.isEmpty) _series = fill.series;
+      if (_director.isEmpty) _director = fill.director;
+      if (_score.isEmpty) {
+        _score = fill.score;
+        _scoreCount = fill.scoreCount;
+      }
+      if (_synopsis.isEmpty) _synopsis = fill.synopsis;
+      if (_synopsisZh.isEmpty) _synopsisZh = fill.synopsisZh;
+      if (_altTitleZh.isEmpty) _altTitleZh = fill.originTitleZh;
+      if (_altTitle.isEmpty &&
+          fill.originTitle.isNotEmpty &&
+          fill.originTitle != _title) {
+        _altTitle = fill.originTitle;
+      }
+      for (final tag in fill.tags) {
+        if (!_tags.contains(tag) && _tags.length < 20) _tags.add(tag);
+      }
+      if (_cast.isEmpty && fill.cast.isNotEmpty) {
+        _cast = [
+          for (final person in fill.cast)
+            (name: person.name, avatar: person.avatar),
+        ];
+      }
+      for (final still in [
+        ...fill.stills,
+        ...fill.onewkStills,
+        ...fill.ltxlibStills,
+        ...fill.javbusStills,
+        ...fill.javlibraryStills,
+      ]) {
+        if (!_stills.contains(still) && _stills.length < 24) {
+          _stills.add(still);
+        }
+      }
+      if (_magnets.isEmpty && fill.magnets.isNotEmpty) {
+        _magnets = [
+          for (final url in fill.magnets) JavdbMagnet(name: '', url: url),
+        ];
+      }
+    });
+    _recordTags();
+  }
+
+  /// 外文简介/译名自动翻译中文（2026-12-12 用户令）：
+  /// 译文随信息卡落盘，下次打开直接中文；失败回原文。
+  Future<void> _translateForeignTexts() async {
+    if (_synopsisZh.isEmpty && needsZhTranslation(_synopsis)) {
+      final zh = await translateTextToZh(_synopsis);
+      if (mounted && zh.isNotEmpty) setState(() => _synopsisZh = zh);
+    }
+    if (_altTitleZh.isEmpty && needsZhTranslation(_altTitle)) {
+      final zh = await translateTextToZh(_altTitle);
+      if (mounted && zh.isNotEmpty) setState(() => _altTitleZh = zh);
+    }
+  }
+
+  /// 补全落定后把当前信息卡资料落盘覆盖层（带来源与
+  /// 时间，合并只填空位不洗旧资料），下次打开秒显。
+  Future<void> _persistOverlayFill() async {
+    if (_code.isEmpty) return;
+    await writeFilmFillOverlay(
+      FilmDetailFill(
+        code: _code,
+        cover: _poster,
+        synopsis: _synopsis,
+        cast: [
+          for (final person in _cast)
+            FilmFillCast(name: person.name, avatar: person.avatar),
+        ],
+        director: _director,
+        maker: _maker,
+        publisher: _publisher,
+        series: _series,
+        releaseDate: _date,
+        durationText: _duration,
+        score: _score,
+        scoreCount: _scoreCount,
+        originTitle: _altTitle,
+        tags: _tags,
+        stills: _stills.take(24).toList(growable: false),
+        synopsisZh: _synopsisZh,
+        originTitleZh: _altTitleZh,
+        magnets: [
+          for (final magnet in _magnets)
+            if (magnet.url.isNotEmpty) magnet.url,
+          ..._dbMagnets,
+        ],
+      ),
+      source: 'actress_detail',
+    );
   }
 
   Future<void> _loadJavdbSupplement() async {
@@ -2624,172 +2751,180 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         ),
       );
     }
-    return ListView(
-      key: const ValueKey('work-detail-scroll'),
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 36),
+    // 网盘版式背景：本片剧照/海报整幅垫底 + 深色渐变罩，
+    // 与网盘/影视详情同一呈现（无图回落纯色底）。
+    final backdrop = _stills.isNotEmpty ? _stills.first : _poster;
+    return Stack(
       children: [
-        // 大标题 + 「翻译」切换（AvPlay 版式）：有译名/原名
-        // 数据才出切换，没数据不显示、不编造。
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: Text(
-                _showAltTitle && _altTitle.isNotEmpty
-                    ? _altTitle
-                    : (_title.isEmpty ? _code : _title),
-                key: const ValueKey('work-detail-title'),
-                style: TextStyle(
-                  color: Neon.text,
-                  fontSize: 17,
-                  fontWeight: FontWeight.w800,
-                  height: 1.4,
-                ),
+        if (backdrop.isNotEmpty)
+          Positioned.fill(
+            child: ActressNetImage(url: backdrop, fit: BoxFit.cover),
+          ),
+        Positioned.fill(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Neon.bg.withValues(alpha: .72),
+                  Neon.bg.withValues(alpha: .94),
+                ],
               ),
             ),
-            if (_altTitle.isNotEmpty)
-              InkWell(
-                key: const ValueKey('work-detail-translate-toggle'),
-                onTap: () => setState(() => _showAltTitle = !_showAltTitle),
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(8, 4, 0, 4),
-                  child: Text(
-                    '[翻译]',
-                    style: TextStyle(color: Neon.cyan, fontSize: 13),
-                  ),
+          ),
+        ),
+        ListView(
+          key: const ValueKey('work-detail-scroll'),
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 36),
+          children: [
+            // 统一版式（2026-12-12 用户令）：与网盘/影视详情
+            // 同一顺序——海报左标题右头区（标题/集数/分类/演员/
+            // 追剧刷剧一起看芯片）→ 站源卡 → 信息卡全字段 →
+            // 磁力 → 选集 → 简介 → 演员 → 剧照 → 相关推荐；
+            // 演员库特有数据（女优关联/磁力/JavDB 三件）保留
+            // 在统一版式内不丢。
+            _unifiedHeader(),
+            const SizedBox(height: 12),
+            _sourceCard(),
+            const SizedBox(height: 12),
+            _infoCard(),
+            if (_magnets.isNotEmpty || _dbMagnets.isNotEmpty) ...[
+              const SizedBox(height: 18),
+              _sectionTitle('磁力链接'),
+              const SizedBox(height: 8),
+              if (_magnets.isNotEmpty) _magnetsSection(),
+              if (_dbMagnets.isNotEmpty) ...[
+                if (_magnets.isNotEmpty) const SizedBox(height: 10),
+                _dbMagnetsSection(),
+              ],
+            ],
+            const SizedBox(height: 18),
+            _episodeSection(),
+            // 底线（2026-11-27 用户实报详情页全空白后定）：补全
+            // 链全部落定、仍没补到任何资料时，给一行中文说明，
+            // 不留海报标题以下全空白；番号信息卡与播放入口在
+            // 上面照常。有任何一区补到内容，这行就不出。
+            if (_fillSettled &&
+                _synopsis.isEmpty &&
+                _cast.isEmpty &&
+                _stills.isEmpty &&
+                _tags.isEmpty &&
+                _magnets.isEmpty &&
+                _alsoStarred.isEmpty &&
+                _mayLike.isEmpty) ...[
+              const SizedBox(height: 12),
+              Text(
+                _code.isNotEmpty
+                    ? '详细资料暂时没补到（各源都没查到这部片的资料），播放不受影响。'
+                    : '这部片暂时没有更多资料，播放不受影响。',
+                key: const ValueKey('work-detail-fill-note'),
+                style: TextStyle(color: Neon.textDim, fontSize: 12.5),
+              ),
+            ],
+            if (_synopsis.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              _sectionTitle('简介'),
+              const SizedBox(height: 6),
+              Text(
+                // 有落盘译文默认中文显示，翻译失败回原文。
+                _synopsisZh.isNotEmpty ? _synopsisZh : _synopsis,
+                style: TextStyle(
+                  color: Neon.textDim,
+                  fontSize: 13,
+                  height: 1.55,
                 ),
               ),
+            ],
+            if (_tags.isNotEmpty) ...[
+              const SizedBox(height: 18),
+              _sectionTitle('相关分类'),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final tag in _tags)
+                    ActressNeonPill(
+                      label: tag,
+                      selected: false,
+                      onTap: () => _openTag(tag),
+                    ),
+                ],
+              ),
+            ],
+            if (_cast.isNotEmpty) ...[
+              const SizedBox(height: 18),
+              _sectionTitle('演员'),
+              const SizedBox(height: 8),
+              _castRow(),
+            ],
+            if (_stills.isNotEmpty) ...[
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  _sectionTitle('剧照'),
+                  const Spacer(),
+                  if (_stills.length > 3)
+                    InkWell(
+                      key: const ValueKey('work-detail-stills-all'),
+                      onTap: () => _openStills(0, all: true),
+                      child: Text(
+                        '全部 ${_stills.length} >',
+                        style: TextStyle(color: Neon.textDim, fontSize: 12),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              _stillsRow(),
+            ],
+            // 播放线路列表不上屏（2026-11-27 用户令隐藏）：海报
+            // 播放键背后自动竞速（本地 → 123AV → PH），全灭在播
+            // 放区显示「暂无可播线路」；线路状态文案不上屏。
+            // 裁决：AvPlay 的「在线平台」行与隐藏令相撞，以隐藏
+            // 令为准——不摆线路/平台列表、不单列平台行。
+            if (_alsoStarred.isNotEmpty || _mayLike.isNotEmpty) ...[
+              const SizedBox(height: 18),
+              _sectionTitle('相关推荐'),
+            ],
+            if (_alsoStarred.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              _sectionTitle('她们还演出过'),
+              const SizedBox(height: 8),
+              _worksRail(_alsoStarred, 'also'),
+            ],
+            if (_mayLike.isNotEmpty) ...[
+              const SizedBox(height: 18),
+              _sectionTitle('你可能也喜欢'),
+              const SizedBox(height: 8),
+              _worksRail(_mayLike, 'like'),
+            ],
+            // JavDB 三件（评论/相关清单/在线播放）：滚动内容最末尾的
+            // 独立内容区，与海报播放键背后的竞速/隐藏线路口径无关；
+            // 番号解析无精确命中时组件自己不渲染。在线页签除固定
+            // 六家外一并搜本地站（localPlans）；探到的线路经
+            // onProbeFound 接入本页线路池当真线路（新令 5），自动
+            // 播受数据库优先压住（新令 6，见 _javdbAutoPlaySuppressed）。
+            if (_code.isNotEmpty) ...[
+              const SizedBox(height: 18),
+              JavdbDetailSections(
+                code: _code,
+                client: _javdb,
+                repository: widget.repository,
+                onPlayLine: _playJavdbOnlineLine,
+                probeService: widget.javdbProbeService,
+                localPlans: _localPlansForJavdbSections,
+                onAutoPlayLine: _autoPlayJavdbOnlineLine,
+                onProbeFound: _adoptCrossSiteResult,
+                autoPlaySuppressed: _javdbAutoPlaySuppressed,
+                // 裁决 #13：本页进页自动起播，预搜批「未开页签
+                // 不自动播」的门在本页摘除（片库详情页仍保留）。
+                autoPlayNeedsTabOpen: false,
+              ),
+            ],
           ],
         ),
-        const SizedBox(height: 12),
-        _infoCard(),
-        const SizedBox(height: 12),
-        _shelfAndRoomButtons(),
-        // 底线（2026-11-27 用户实报详情页全空白后定）：补全
-        // 链全部落定、仍没补到任何资料时，给一行中文说明，
-        // 不留海报标题以下全空白；番号信息卡与播放入口在
-        // 上面照常。有任何一区补到内容，这行就不出。
-        if (_fillSettled &&
-            _synopsis.isEmpty &&
-            _cast.isEmpty &&
-            _stills.isEmpty &&
-            _tags.isEmpty &&
-            _magnets.isEmpty &&
-            _alsoStarred.isEmpty &&
-            _mayLike.isEmpty) ...[
-          const SizedBox(height: 12),
-          Text(
-            _code.isNotEmpty
-                ? '详细资料暂时没补到（各源都没查到这部片的资料），播放不受影响。'
-                : '这部片暂时没有更多资料，播放不受影响。',
-            key: const ValueKey('work-detail-fill-note'),
-            style: TextStyle(color: Neon.textDim, fontSize: 12.5),
-          ),
-        ],
-        if (_synopsis.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          _sectionTitle('简介'),
-          const SizedBox(height: 6),
-          Text(
-            _synopsis,
-            style: TextStyle(color: Neon.textDim, fontSize: 13, height: 1.55),
-          ),
-        ],
-        if (_tags.isNotEmpty) ...[
-          const SizedBox(height: 18),
-          _sectionTitle('相关分类'),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final tag in _tags)
-                ActressNeonPill(
-                  label: tag,
-                  selected: false,
-                  onTap: () => _openTag(tag),
-                ),
-            ],
-          ),
-        ],
-        if (_cast.isNotEmpty) ...[
-          const SizedBox(height: 18),
-          _sectionTitle('演员'),
-          const SizedBox(height: 8),
-          _castRow(),
-        ],
-        if (_stills.isNotEmpty) ...[
-          const SizedBox(height: 18),
-          Row(
-            children: [
-              _sectionTitle('剧照'),
-              const Spacer(),
-              if (_stills.length > 3)
-                InkWell(
-                  key: const ValueKey('work-detail-stills-all'),
-                  onTap: () => _openStills(0, all: true),
-                  child: Text(
-                    '全部 ${_stills.length} >',
-                    style: TextStyle(color: Neon.textDim, fontSize: 12),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          _stillsRow(),
-        ],
-        // 播放线路列表不上屏（2026-11-27 用户令隐藏）：海报
-        // 播放键背后自动竞速（本地 → 123AV → PH），全灭在播
-        // 放区显示「暂无可播线路」；线路状态文案不上屏。
-        // 裁决：AvPlay 的「在线平台」行与隐藏令相撞，以隐藏
-        // 令为准——不摆线路/平台列表、不单列平台行。
-        if (_magnets.isNotEmpty) ...[
-          const SizedBox(height: 18),
-          _sectionTitle('下载链接'),
-          const SizedBox(height: 8),
-          _magnetsSection(),
-        ],
-        if (_dbMagnets.isNotEmpty) ...[
-          const SizedBox(height: 18),
-          _sectionTitle('磁力（库内）'),
-          const SizedBox(height: 8),
-          _dbMagnetsSection(),
-        ],
-        if (_alsoStarred.isNotEmpty) ...[
-          const SizedBox(height: 18),
-          _sectionTitle('她们还演出过'),
-          const SizedBox(height: 8),
-          _worksRail(_alsoStarred, 'also'),
-        ],
-        if (_mayLike.isNotEmpty) ...[
-          const SizedBox(height: 18),
-          _sectionTitle('你可能也喜欢'),
-          const SizedBox(height: 8),
-          _worksRail(_mayLike, 'like'),
-        ],
-        // JavDB 三件（评论/相关清单/在线播放）：滚动内容最末尾的
-        // 独立内容区，与海报播放键背后的竞速/隐藏线路口径无关；
-        // 番号解析无精确命中时组件自己不渲染。在线页签除固定
-        // 六家外一并搜本地站（localPlans）；探到的线路经
-        // onProbeFound 接入本页线路池当真线路（新令 5），自动
-        // 播受数据库优先压住（新令 6，见 _javdbAutoPlaySuppressed）。
-        if (_code.isNotEmpty) ...[
-          const SizedBox(height: 18),
-          JavdbDetailSections(
-            code: _code,
-            client: _javdb,
-            repository: widget.repository,
-            onPlayLine: _playJavdbOnlineLine,
-            probeService: widget.javdbProbeService,
-            localPlans: _localPlansForJavdbSections,
-            onAutoPlayLine: _autoPlayJavdbOnlineLine,
-            onProbeFound: _adoptCrossSiteResult,
-            autoPlaySuppressed: _javdbAutoPlaySuppressed,
-            // 裁决 #13：本页进页自动起播，预搜批「未开页签
-            // 不自动播」的门在本页摘除（片库详情页仍保留）。
-            autoPlayNeedsTabOpen: false,
-          ),
-        ],
       ],
     );
   }
@@ -2966,46 +3101,289 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     ),
   );
 
-  /// 「追剧」+「一起看」（2026-12-06 用户令）：版式照影视区详情页那套
-  /// ——粉紫渐变平铺按钮，一起看带影院图标。追剧写本机书架（书架页
-  /// 「影视」tab 找得到，点开回本页续播）；一起看拿本页线路池当分集，
-  /// 房主/跟播、聊天弹幕与影视区同一个房间实现。
-  Widget _shelfAndRoomButtons() {
-    return Column(
-      key: const ValueKey('work-detail-entry-buttons'),
+  /// 统一头区（照网盘/影视详情）：海报左列、标题右侧平铺，
+  /// 标题下集数/分类/演员，追剧/刷剧/一起看小芯片一行。
+  Widget _unifiedHeader() {
+    return Row(
+      key: const ValueKey('work-detail-unified-header'),
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SizedBox(
-          width: double.infinity,
-          child: ValueListenableBuilder<int>(
-            valueListenable: ShelfStore.instance.listenable,
-            builder: (context, _, _) {
-              final saved = ShelfStore.instance.contains('film', _shelfId);
-              return MoyiGradientButton(
-                key: const ValueKey('work-detail-follow'),
-                label: saved ? '已追剧' : '加入追剧',
-                icon: saved
-                    ? Icons.bookmark_rounded
-                    : Icons.bookmark_add_outlined,
-                trailing: const Icon(
-                  Icons.keyboard_arrow_down_rounded,
-                  size: 18,
-                  color: Colors.white,
+        Container(
+          width: 104,
+          height: 146,
+          decoration: actressNeonCardDecoration(radius: 10),
+          clipBehavior: Clip.antiAlias,
+          child: _poster.isEmpty
+              ? Center(
+                  child: Icon(
+                    Icons.movie_outlined,
+                    color: Neon.textDim,
+                    size: 34,
+                  ),
+                )
+              : ActressNetImage(url: _poster),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Text(
+                      _showAltTitle && _altTitle.isNotEmpty
+                          ? _altTitle
+                          : (_altTitleZh.isNotEmpty
+                                ? _altTitleZh
+                                : (_title.isEmpty ? _code : _title)),
+                      key: const ValueKey('work-detail-title'),
+                      style: TextStyle(
+                        color: Neon.text,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        height: 1.4,
+                      ),
+                    ),
+                  ),
+                  if (_altTitle.isNotEmpty)
+                    InkWell(
+                      key: const ValueKey('work-detail-translate-toggle'),
+                      onTap: () =>
+                          setState(() => _showAltTitle = !_showAltTitle),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(8, 4, 0, 4),
+                        child: Text(
+                          '[翻译]',
+                          style: TextStyle(color: Neon.cyan, fontSize: 13),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '共 1 集 · 当前第 1 集',
+                style: TextStyle(
+                  color: Neon.pink,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
                 ),
-                enabled: _shelfId.isNotEmpty && !_shelfBusy,
-                onPressed: () => unawaited(_toggleShelf()),
-              );
-            },
+              ),
+              if (_tags.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final tag in _tags.take(6))
+                      ActressNeonPill(
+                        label: tag,
+                        selected: false,
+                        onTap: () => _openTag(tag),
+                      ),
+                  ],
+                ),
+              ],
+              if (_cast.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  [for (final person in _cast) person.name].join('、'),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: Neon.textDim, fontSize: 12.5),
+                ),
+              ],
+              const SizedBox(height: 10),
+              _shelfAndRoomButtons(),
+            ],
           ),
         ),
+      ],
+    );
+  }
+
+  /// 站源卡（照网盘/影视详情）：演员库来源一行，在线入口
+  /// 再加在线播放一行；线路列表不上屏口径不变。
+  Widget _sourceCard() {
+    return Container(
+      key: const ValueKey('work-detail-source-card'),
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      decoration: actressNeonCardDecoration(radius: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('站源：演员库', style: TextStyle(color: Neon.text, fontSize: 13.5)),
+          if (widget.onlineSource != null) ...[
+            const SizedBox(height: 6),
+            Text('站源：在线播放', style: TextStyle(color: Neon.text, fontSize: 13.5)),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// 选集区（照网盘/影视详情）：单部作品一集卡，点卡走
+  /// 本页既有播放入口（线路竞速不变、不摆线路列表）。
+  Widget _episodeSection() {
+    return Column(
+      key: const ValueKey('work-detail-episodes'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _sectionTitle('选集'),
         const SizedBox(height: 8),
-        SizedBox(
-          width: double.infinity,
-          child: MoyiGradientButton(
-            key: const ValueKey('work-detail-watch-together'),
-            label: '一起看',
-            icon: Icons.theaters_outlined,
-            onPressed: () => unawaited(_openWatchTogetherRoom()),
+        Row(
+          children: [
+            ActressNeonPill(label: '正序', selected: true, onTap: () {}),
+            const SizedBox(width: 8),
+            ActressNeonPill(label: '方块', selected: false, onTap: () {}),
+          ],
+        ),
+        const SizedBox(height: 10),
+        InkWell(
+          key: const ValueKey('work-detail-episode-1'),
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => unawaited(_playBest()),
+          child: Container(
+            width: 168,
+            decoration: actressNeonCardDecoration(radius: 12),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  height: 94,
+                  width: double.infinity,
+                  child: _poster.isEmpty
+                      ? ColoredBox(color: Neon.surface)
+                      : ActressNetImage(url: _poster),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _code.isEmpty ? '第1集' : '$_code · 第1集',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: Neon.pink,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '第1集',
+                        style: TextStyle(color: Neon.textDim, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
+        ),
+      ],
+    );
+  }
+
+  /// 进刷剧（与影视详情同一刷剧页）：分集是本页线路池，
+  /// 取流回本页线路 resolve，与一起看同一口径。
+  Future<void> _openShuaju() async {
+    final eps = <Chapter>[
+      for (final line in _lines)
+        if (line.status != _LineStatus.failed &&
+            line.status != _LineStatus.empty)
+          Chapter(itemId: line.id, title: line.label, volumeName: ''),
+    ];
+    if (eps.isEmpty) {
+      _toast('这部片还没搜到可用线路，等线路出来再刷剧');
+      return;
+    }
+    final start = eps.indexWhere((e) => e.itemId == _playingLineId);
+    await Navigator.of(context).push<int>(
+      MaterialPageRoute<int>(
+        builder: (_) => ShuajuPage(
+          seriesId: _shelfId,
+          title: _workTitle,
+          coverUrl: _poster,
+          episodes: eps,
+          startIndex: start >= 0 ? start : 0,
+          contentLoader: (itemId, tab) async {
+            final source = await _resolveRoomEpisode(
+              Chapter(itemId: itemId, title: '', volumeName: ''),
+            );
+            return DramaPlaySource(
+              url: source.url,
+              headers: source.headers,
+            ).toResponse();
+          },
+        ),
+      ),
+    );
+  }
+
+  /// 追剧/刷剧/一起看小芯片行（照网盘/影视详情标题行
+  /// 芯片）：追剧写本机书架，一起看拿本页线路池当分集。
+  Widget _shelfAndRoomButtons() {
+    Widget chip({
+      required Key key,
+      required String label,
+      required VoidCallback? onPressed,
+    }) {
+      return InkWell(
+        key: key,
+        borderRadius: BorderRadius.circular(13),
+        onTap: onPressed,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          decoration: BoxDecoration(
+            color: Neon.pink.withValues(alpha: .85),
+            borderRadius: BorderRadius.circular(13),
+          ),
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: Colors.white,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Wrap(
+      key: const ValueKey('work-detail-entry-buttons'),
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        ValueListenableBuilder<int>(
+          valueListenable: ShelfStore.instance.listenable,
+          builder: (context, _, _) {
+            final saved = ShelfStore.instance.contains('film', _shelfId);
+            return chip(
+              key: const ValueKey('work-detail-follow'),
+              label: saved ? '已追剧' : '追剧',
+              onPressed: _shelfId.isNotEmpty && !_shelfBusy
+                  ? () => unawaited(_toggleShelf())
+                  : null,
+            );
+          },
+        ),
+        chip(
+          key: const ValueKey('work-detail-shuaju'),
+          label: '刷剧',
+          onPressed: () => unawaited(_openShuaju()),
+        ),
+        chip(
+          key: const ValueKey('work-detail-watch-together'),
+          label: '一起看',
+          onPressed: () => unawaited(_openWatchTogetherRoom()),
         ),
       ],
     );

@@ -603,6 +603,21 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     final generation = ++_fillGeneration;
     try {
       final loader = widget.filmFillLoader;
+      if (loader == null) {
+        // 落盘秒显（2026-12-12 用户令）：先读本地覆盖层
+        // 立即上屏，核心齐全不再联网；残份先显、后台补缺
+        // 更新落盘，不让用户每次打开等整条补全链重跑。
+        final cached = (await readFilmFillOverlay(code))?.fill;
+        if (!mounted || generation != _fillGeneration) return;
+        if (cached != null) {
+          setState(() => _fill = cached);
+          if (filmFillCoreComplete(cached)) {
+            setState(() => _fillSettled = true);
+            unawaited(_loadDbRelated());
+            return;
+          }
+        }
+      }
       final fill = loader != null
           ? await loader(code, _codeMeta)
           : await _callRealFilmFill(code);
@@ -612,11 +627,58 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
         _fillSettled = true;
       });
       unawaited(_loadDbRelated());
+      if (loader == null) unawaited(_maybeTranslateOwnSynopsis(code));
     } catch (_) {
       if (!mounted || generation != _fillGeneration) return;
       setState(() => _fillSettled = true);
       unawaited(_loadDbRelated());
     }
+  }
+
+  /// 本站简介外文自动翻译（2026-12-12 用户令）：补全链
+  /// 只译补全简介，本站自带外文简介在这里译，译文随
+  /// 信息卡落盘覆盖层，下次打开直接中文；失败回原文。
+  Future<void> _maybeTranslateOwnSynopsis(String code) async {
+    final own = _filmDetail?.synopsis ?? '';
+    if (!needsZhTranslation(own)) return;
+    if ((_fill?.synopsisZh ?? '').isNotEmpty &&
+        own == (_fill?.synopsis ?? '')) {
+      return;
+    }
+    final zh = await translateTextToZh(own);
+    if (!mounted || zh.isEmpty) return;
+    final merged = FilmDetailFill(code: code, synopsis: own, synopsisZh: zh);
+    await writeFilmFillOverlay(merged, source: 'translate');
+    if (!mounted) return;
+    setState(() {
+      final current = _fill;
+      _fill = current == null
+          ? merged
+          : FilmDetailFill(
+              code: current.code.isEmpty ? code : current.code,
+              cover: current.cover,
+              synopsis: own,
+              cast: current.cast,
+              director: current.director,
+              maker: current.maker,
+              publisher: current.publisher,
+              series: current.series,
+              releaseDate: current.releaseDate,
+              durationText: current.durationText,
+              score: current.score,
+              scoreCount: current.scoreCount,
+              originTitle: current.originTitle,
+              tags: current.tags,
+              stills: current.stills,
+              onewkStills: current.onewkStills,
+              ltxlibStills: current.ltxlibStills,
+              javbusStills: current.javbusStills,
+              javlibraryStills: current.javlibraryStills,
+              magnets: current.magnets,
+              synopsisZh: zh,
+              originTitleZh: current.originTitleZh,
+            );
+    });
   }
 
   /// 关联推荐取数（12.90）：补全落定后按番号 + 演员名走
@@ -626,8 +688,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     if (_dbRelatedStarted || !_isFilmSite) return;
     // 测试缝对称：注入了假补全却没注入假关联时不跑真关联
     // 取数（真链路带联网/库定时器，会污染假时钟用例）。
-    if (widget.filmFillLoader != null &&
-        widget.detailRelatedLoader == null) {
+    if (widget.filmFillLoader != null && widget.detailRelatedLoader == null) {
       return;
     }
     final code = _resolveFillCode();
@@ -743,12 +804,18 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     return _resolveFillCode();
   }
 
-  /// 生效简介：本站详情优先，其次番号补全，其次同名搜索回填。
+  /// 生效简介：本站详情优先，其次番号补全，其次同名搜索
+  /// 回填；外文简介有落盘译文时默认中文显示（2026-12-12
+  /// 用户令），译文只对它翻译的那份原文生效。
   String _effectiveSynopsis() {
     final own = _filmDetail?.synopsis ?? '';
-    if (own.isNotEmpty) return own;
+    final zh = _fill?.synopsisZh ?? '';
+    if (own.isNotEmpty) {
+      if (zh.isNotEmpty && own == (_fill?.synopsis ?? '')) return zh;
+      return own;
+    }
     final filled = _fill?.synopsis ?? '';
-    if (filled.isNotEmpty) return filled;
+    if (filled.isNotEmpty) return zh.isNotEmpty ? zh : filled;
     final searched = _searchFill?.synopsis ?? '';
     if (searched.isNotEmpty) return searched;
     return _tmdbFill?.metadata.overview ?? '';
@@ -1198,8 +1265,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     }
     final target = index.clamp(0, _episodes.length - 1);
     if (_episodes[target].disabled) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('该剧集暂不可播放')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('该剧集暂不可播放')));
       return;
     }
     setState(() => _currentIndex = target);
@@ -1268,13 +1336,14 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     if (fullscreenSelection != null) {
       final target = _currentIndex;
       unawaited(
-        Future<void>.sync(() => fullscreenSelection(target, _episodes, _detail))
-            .then((_) async {
-              // 整页全屏退出回详情：内嵌播放器交接时已销毁，按整页
-              // 落盘的历史进度原地恢复续播（与下方 _play 回程同口径）。
-              if (!mounted) return;
-              await _inlinePlayerKey.currentState?.playEpisode(target);
-            }),
+        Future<void>.sync(
+          () => fullscreenSelection(target, _episodes, _detail),
+        ).then((_) async {
+          // 整页全屏退出回详情：内嵌播放器交接时已销毁，按整页
+          // 落盘的历史进度原地恢复续播（与下方 _play 回程同口径）。
+          if (!mounted) return;
+          await _inlinePlayerKey.currentState?.playEpisode(target);
+        }),
       );
       return;
     }
@@ -1294,8 +1363,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     if (_episodes.isEmpty) return;
     final target = index.clamp(0, _episodes.length - 1);
     if (_episodes[target].disabled) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('该剧集暂不可播放')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('该剧集暂不可播放')));
       return;
     }
     if (widget.onPlaySelection != null) {
@@ -1403,8 +1473,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     // 做法），墨水屏不强制、保持黑白；剧照背景那套不动。
     final darkPage = !palette.eink;
     return Theme(
-      data: Theme.of(context)
-          .copyWith(brightness: darkPage ? Brightness.dark : Brightness.light),
+      data: Theme.of(
+        context,
+      ).copyWith(brightness: darkPage ? Brightness.dark : Brightness.light),
       child: Scaffold(
         key: const ValueKey('series-detail-page'),
         backgroundColor: Colors.transparent,
@@ -2097,8 +2168,11 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
   /// 可点切换（只切这一处标题显示，不影响播放器标题）。
   Widget _filmTitleRow() {
     final origin = _fill?.originTitle ?? '';
+    final originZh = _fill?.originTitleZh ?? '';
     final hasOrigin = origin.isNotEmpty && origin != _titleText;
-    final shown = hasOrigin && _showOriginTitle ? origin : _titleText;
+    // 有落盘中文译名默认译好呈现，[翻译] 切回原名对照。
+    final defaultTitle = originZh.isNotEmpty ? originZh : _titleText;
+    final shown = hasOrigin && _showOriginTitle ? origin : defaultTitle;
     if (!hasOrigin) {
       return Text(
         _titleText,
@@ -2168,11 +2242,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
       rows.add((label: '导演', value: director, keyName: 'film-info-director'));
     }
     if (fill != null && fill.maker.isNotEmpty) {
-      rows.add((
-        label: '制作商',
-        value: fill.maker,
-        keyName: 'film-info-maker',
-      ));
+      rows.add((label: '制作商', value: fill.maker, keyName: 'film-info-maker'));
     }
     if (fill != null && fill.publisher.isNotEmpty) {
       rows.add((
@@ -2342,8 +2412,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                 onTap: () async {
                   await Clipboard.setData(ClipboardData(text: magnets[i]));
                   if (!mounted) return;
-                  ScaffoldMessenger.of(context)
-                      .showSnackBar(const SnackBar(content: Text('磁力链接已复制')));
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(const SnackBar(content: Text('磁力链接已复制')));
                 },
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 8),
@@ -3183,8 +3254,9 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     if (_shelfBusy) return;
     final shelf = ShelfStore.instance;
     if (!shelf.isReady) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('本地收藏暂不可用，请稍后重试')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('本地收藏暂不可用，请稍后重试')));
       return;
     }
     setState(() => _shelfBusy = true);
@@ -3206,12 +3278,14 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
         ),
       );
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(added ? '已收藏到本机书架' : '已取消收藏')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(added ? '已收藏到本机书架' : '已取消收藏')));
     } catch (_) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('收藏失败，请重试')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('收藏失败，请重试')));
     } finally {
       if (mounted) setState(() => _shelfBusy = false);
     }

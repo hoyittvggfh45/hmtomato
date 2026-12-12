@@ -48,6 +48,8 @@ class FilmDetailFill {
     this.javbusStills = const <String>[],
     this.javlibraryStills = const <String>[],
     this.magnets = const <String>[],
+    this.synopsisZh = '',
+    this.originTitleZh = '',
   });
 
   /// 番号（调用方传入的原样回填）。
@@ -115,16 +117,38 @@ class FilmDetailFill {
   /// 线：磁力是补全项之一，不许只补封面演员不补磁力）。
   final List<String> magnets;
 
+  /// 简介中文译文（外文简介自动翻译落盘，下次打开直接
+  /// 中文秒显不重译；翻译失败留空、页面回原文）。
+  final String synopsisZh;
+
+  /// 原标题中文译文（同上）。
+  final String originTitleZh;
+
   Map<String, dynamic> toJson() => {
-    'code': code, 'cover': cover, 'synopsis': synopsis,
-    'cast': [for (final c in cast) {'name': c.name, 'avatar': c.avatar}],
-    'director': director, 'maker': maker, 'publisher': publisher,
+    'code': code,
+    'cover': cover,
+    'synopsis': synopsis,
+    'cast': [
+      for (final c in cast) {'name': c.name, 'avatar': c.avatar},
+    ],
+    'director': director,
+    'maker': maker,
+    'publisher': publisher,
     'series': series,
-    'releaseDate': releaseDate, 'durationText': durationText,
-    'score': score, 'scoreCount': scoreCount, 'originTitle': originTitle,
-    'tags': tags, 'stills': stills, 'onewkStills': onewkStills,
-    'ltxlibStills': ltxlibStills, 'javbusStills': javbusStills,
-    'javlibraryStills': javlibraryStills, 'magnets': magnets,
+    'releaseDate': releaseDate,
+    'durationText': durationText,
+    'score': score,
+    'scoreCount': scoreCount,
+    'originTitle': originTitle,
+    'tags': tags,
+    'stills': stills,
+    'onewkStills': onewkStills,
+    'ltxlibStills': ltxlibStills,
+    'javbusStills': javbusStills,
+    'javlibraryStills': javlibraryStills,
+    'magnets': magnets,
+    'synopsisZh': synopsisZh,
+    'originTitleZh': originTitleZh,
   };
 
   factory FilmDetailFill.fromJson(Map<String, dynamic> json) {
@@ -134,7 +158,9 @@ class FilmDetailFill {
         if (v.toString().isNotEmpty) v.toString(),
     ];
     return FilmDetailFill(
-      code: str('code'), cover: str('cover'), synopsis: str('synopsis'),
+      code: str('code'),
+      cover: str('cover'),
+      synopsis: str('synopsis'),
       cast: [
         for (final row in (json['cast'] as List? ?? const []))
           if (row is Map)
@@ -143,16 +169,24 @@ class FilmDetailFill {
               avatar: (row['avatar'] ?? '').toString(),
             ),
       ],
-      director: str('director'), maker: str('maker'),
-      publisher: str('publisher'), series: str('series'),
-      releaseDate: str('releaseDate'), durationText: str('durationText'),
+      director: str('director'),
+      maker: str('maker'),
+      publisher: str('publisher'),
+      series: str('series'),
+      releaseDate: str('releaseDate'),
+      durationText: str('durationText'),
       score: str('score'),
       scoreCount: (json['scoreCount'] as num?)?.toInt() ?? 0,
-      originTitle: str('originTitle'), tags: list('tags'),
-      stills: list('stills'), onewkStills: list('onewkStills'),
+      originTitle: str('originTitle'),
+      tags: list('tags'),
+      stills: list('stills'),
+      onewkStills: list('onewkStills'),
       ltxlibStills: list('ltxlibStills'),
       javbusStills: list('javbusStills'),
-      javlibraryStills: list('javlibraryStills'), magnets: list('magnets'),
+      javlibraryStills: list('javlibraryStills'),
+      magnets: list('magnets'),
+      synopsisZh: str('synopsisZh'),
+      originTitleZh: str('originTitleZh'),
     );
   }
 
@@ -177,7 +211,9 @@ class FilmDetailFill {
       ltxlibStills.isEmpty &&
       javbusStills.isEmpty &&
       javlibraryStills.isEmpty &&
-      magnets.isEmpty;
+      magnets.isEmpty &&
+      synopsisZh.isEmpty &&
+      originTitleZh.isEmpty;
 }
 
 /// 从页面已有信息里抠番号：先 id+title 走 [JavCodeMeta.resolveCode]，
@@ -220,7 +256,8 @@ String censorVerdictOf(String code, {FilmDetailFill? fill}) {
   if (RegExp(r'^FC2[-_ ]?PPV[-_ ]?\d+$').hasMatch(normalized)) return '无码';
   if (RegExp(r'^HEYZO[-_ ]?\d+$').hasMatch(normalized)) return '无码';
   if (RegExp(r'^[A-Z]{2,6}[-_ ]?\d{2,5}$').hasMatch(normalized)) {
-    final hasMeta = fill != null &&
+    final hasMeta =
+        fill != null &&
         (fill.maker.isNotEmpty ||
             fill.publisher.isNotEmpty ||
             fill.cast.isNotEmpty ||
@@ -234,9 +271,230 @@ String censorVerdictOf(String code, {FilmDetailFill? fill}) {
 /// 存本地，下次进详情直接显示、不重复查站。v2 因新增
 /// 发行商/类别/磁力字段——v1 旧覆盖层缺这些字段且核心
 /// 命中会永久挡住重查，升版后旧层忽略、重跑真链路一
-/// 次补齐（刮削种入的也写 v2）。
-String filmFillOverlayKey(String code) =>
-    'film_fill_overlay_v2:${code.trim().toUpperCase()}';
+/// 次补齐（刮削种入的也写 v2）。键内番号归一（大写、
+/// 空格/下划线转连字符、连字符折叠），同一番号不同写法
+/// （RCTD505 / RCTD_505 / RCTD-505）落同一格，不重复查。
+String filmFillOverlayKey(String code) {
+  final normalized = code
+      .trim()
+      .toUpperCase()
+      .replaceAll(RegExp(r'[\s_]+'), '-')
+      .replaceAll(RegExp(r'-{2,}'), '-');
+  return 'film_fill_overlay_v2:$normalized';
+}
+
+/// 信息卡核心字段是否齐全（演员+制作商+发行日期齐、且
+/// 导演/发行商至少一在场）：齐全才算落盘命中，下次打开
+/// 直接读本地、不再联网；不齐先秒显已落盘的残份，再
+/// 后台补缺更新落盘（2026-12-12 用户令落盘秒显）。
+bool filmFillCoreComplete(FilmDetailFill fill) =>
+    fill.cast.isNotEmpty &&
+    fill.maker.isNotEmpty &&
+    fill.releaseDate.isNotEmpty &&
+    (fill.director.isNotEmpty || fill.publisher.isNotEmpty) &&
+    // 外文简介/原标题没译文不算齐：先秒显原文，后台翻译
+    // 落盘，下次打开直接中文（2026-12-12 用户令）。
+    !(needsZhTranslation(fill.synopsis) && fill.synopsisZh.isEmpty) &&
+    !(needsZhTranslation(fill.originTitle) && fill.originTitleZh.isEmpty);
+
+/// 文本是否外文需译中文：假名/谚文在场，或拉丁字母占
+/// 主导且汉字很少；中文/纯符号/短文本不译。
+bool needsZhTranslation(String text) {
+  final trimmed = text.trim();
+  if (trimmed.length < 8) return false;
+  var cjk = 0;
+  var latin = 0;
+  for (final rune in trimmed.runes) {
+    if (rune >= 0x3040 && rune <= 0x30FF) return true; // 假名
+    if (rune >= 0xAC00 && rune <= 0xD7AF) return true; // 谚文
+    if (rune >= 0x4E00 && rune <= 0x9FFF) cjk++;
+    if ((rune >= 0x41 && rune <= 0x5A) || (rune >= 0x61 && rune <= 0x7A)) {
+      latin++;
+    }
+  }
+  return latin >= 20 && cjk * 5 < latin;
+}
+
+/// 外文译中文：Google gtx 免费端点优先、MyMemory 兜底，
+/// 长文本分段；任一成功回译文，全失败回空串（页面回
+/// 原文不报错）。[fetch] 可注入供单测。
+Future<String> translateTextToZh(String text, {OnewkFetch? fetch}) async {
+  final trimmed = text.trim();
+  if (!needsZhTranslation(trimmed)) return '';
+  final doFetch = fetch ?? stillsWebDefaultFetch;
+  // 分段：按句界切到 1200 字内逐段译再拼。
+  final chunks = <String>[];
+  var rest = trimmed;
+  while (rest.length > 1200) {
+    var cut = rest.lastIndexOf(RegExp(r'[.!?。！？\n]'), 1200);
+    if (cut < 400) cut = 1200;
+    chunks.add(rest.substring(0, cut + 1));
+    rest = rest.substring(cut + 1);
+  }
+  if (rest.trim().isNotEmpty) chunks.add(rest);
+  final out = StringBuffer();
+  for (final chunk in chunks) {
+    final translated = await _translateChunkToZh(chunk, doFetch);
+    if (translated.isEmpty) return '';
+    out.write(translated);
+  }
+  final result = out.toString().trim();
+  return result == trimmed ? '' : result;
+}
+
+Future<String> _translateChunkToZh(String chunk, OnewkFetch fetch) async {
+  try {
+    final body = await fetch(
+      'https://translate.googleapis.com/translate_a/single'
+      '?client=gtx&sl=auto&tl=zh-CN&dt=t&q=${Uri.encodeQueryComponent(chunk)}',
+    ).timeout(const Duration(seconds: 12));
+    final decoded = jsonDecode(body);
+    if (decoded is List && decoded.isNotEmpty && decoded.first is List) {
+      final buf = StringBuffer();
+      for (final seg in decoded.first as List) {
+        if (seg is List && seg.isNotEmpty) buf.write(seg.first.toString());
+      }
+      final text = buf.toString().trim();
+      if (text.isNotEmpty) return text;
+    }
+  } catch (_) {
+    // gtx 失败走 MyMemory 兜底。
+  }
+  try {
+    final body = await fetch(
+      'https://api.mymemory.translated.net/get'
+      '?q=${Uri.encodeQueryComponent(chunk)}&langpair=autodetect|zh-CN',
+    ).timeout(const Duration(seconds: 12));
+    final decoded = jsonDecode(body);
+    if (decoded is Map) {
+      final data = decoded['responseData'];
+      if (data is Map) {
+        final text = (data['translatedText'] ?? '').toString().trim();
+        if (text.isNotEmpty &&
+            !text.toUpperCase().contains('INVALID') &&
+            !text.toUpperCase().contains('QUERY LENGTH LIMIT')) {
+          return text;
+        }
+      }
+    }
+  } catch (_) {
+    // 两路都失败回空，页面回原文。
+  }
+  return '';
+}
+
+/// 覆盖层落盘条目：资料本体 + 来源 + 落盘时间。来源
+/// 区分补全链（fill_chain）/刮削种入（scrape）/演员库
+/// 详情（actress_detail）；旧版平铺 JSON 无信封，读时
+/// 来源记 legacy、时间空，兼容不丢。
+class FilmFillOverlayEntry {
+  const FilmFillOverlayEntry({
+    required this.fill,
+    this.source = '',
+    this.savedAt = '',
+  });
+
+  final FilmDetailFill fill;
+  final String source;
+  final String savedAt;
+}
+
+String _encodeFilmFillOverlay(FilmDetailFill fill, String source) =>
+    jsonEncode({
+      'v': 2,
+      'source': source,
+      'savedAt': DateTime.now().toUtc().toIso8601String(),
+      'fill': fill.toJson(),
+    });
+
+FilmFillOverlayEntry? _decodeFilmFillOverlay(String? raw) {
+  if (raw == null || raw.isEmpty) return null;
+  final decoded = jsonDecode(raw);
+  if (decoded is! Map) return null;
+  final map = decoded.cast<String, dynamic>();
+  final inner = map['fill'];
+  if (inner is Map) {
+    return FilmFillOverlayEntry(
+      fill: FilmDetailFill.fromJson(inner.cast<String, dynamic>()),
+      source: (map['source'] ?? '').toString(),
+      savedAt: (map['savedAt'] ?? '').toString(),
+    );
+  }
+  return FilmFillOverlayEntry(
+    fill: FilmDetailFill.fromJson(map),
+    source: 'legacy',
+  );
+}
+
+/// 读本地覆盖层（按番号）：有资料回条目、无/空/坏回
+/// null。详情页开页先读它秒显，核心齐全不再联网。
+Future<FilmFillOverlayEntry?> readFilmFillOverlay(String code) async {
+  if (code.trim().isEmpty) return null;
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final entry = _decodeFilmFillOverlay(
+      prefs.getString(filmFillOverlayKey(code)),
+    );
+    if (entry == null || entry.fill.isEmpty) return null;
+    return entry;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 写本地覆盖层（带来源与时间）：空资料不落盘，失败
+/// 吞错不挡显示。已有条目只填空位合并、不洗掉旧资料
+/// （失效字段按需替换：新值非空才覆盖同名字段）。
+Future<void> writeFilmFillOverlay(
+  FilmDetailFill fill, {
+  required String source,
+}) async {
+  if (fill.code.trim().isEmpty || fill.isEmpty) return;
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    final key = filmFillOverlayKey(fill.code);
+    final existing = _decodeFilmFillOverlay(prefs.getString(key))?.fill;
+    final merged = existing == null || existing.isEmpty
+        ? fill
+        : _mergeFilmFill(existing, fill);
+    await prefs.setString(key, _encodeFilmFillOverlay(merged, source));
+  } catch (_) {
+    // 落盘失败不影响本次显示。
+  }
+}
+
+/// 两份补全合并：[fresh] 非空字段覆盖 [base] 同名字段，
+/// fresh 空位保留 base（后台补缺更新落盘、刮削种入共用）。
+FilmDetailFill _mergeFilmFill(FilmDetailFill base, FilmDetailFill fresh) {
+  String pick(String freshValue, String baseValue) =>
+      freshValue.isNotEmpty ? freshValue : baseValue;
+  List<T> pickList<T>(List<T> freshValue, List<T> baseValue) =>
+      freshValue.isNotEmpty ? freshValue : baseValue;
+  return FilmDetailFill(
+    code: pick(fresh.code, base.code),
+    cover: pick(fresh.cover, base.cover),
+    synopsis: pick(fresh.synopsis, base.synopsis),
+    cast: pickList(fresh.cast, base.cast),
+    director: pick(fresh.director, base.director),
+    maker: pick(fresh.maker, base.maker),
+    publisher: pick(fresh.publisher, base.publisher),
+    series: pick(fresh.series, base.series),
+    releaseDate: pick(fresh.releaseDate, base.releaseDate),
+    durationText: pick(fresh.durationText, base.durationText),
+    score: pick(fresh.score, base.score),
+    scoreCount: fresh.scoreCount > 0 ? fresh.scoreCount : base.scoreCount,
+    originTitle: pick(fresh.originTitle, base.originTitle),
+    tags: pickList(fresh.tags, base.tags),
+    stills: pickList(fresh.stills, base.stills),
+    onewkStills: pickList(fresh.onewkStills, base.onewkStills),
+    ltxlibStills: pickList(fresh.ltxlibStills, base.ltxlibStills),
+    javbusStills: pickList(fresh.javbusStills, base.javbusStills),
+    javlibraryStills: pickList(fresh.javlibraryStills, base.javlibraryStills),
+    magnets: pickList(fresh.magnets, base.magnets),
+    synopsisZh: pick(fresh.synopsisZh, base.synopsisZh),
+    originTitleZh: pick(fresh.originTitleZh, base.originTitleZh),
+  );
+}
 
 /// 刮削资料种入详情覆盖层（12.92 用户令「刮削那边能
 /// 获取也一起刮了」）：网盘墙点开刮削作品时把已刮好的
@@ -250,13 +508,7 @@ Future<void> seedFilmFillOverlayFromScrape(PanScrapedMeta meta) async {
   try {
     final prefs = await SharedPreferences.getInstance();
     final key = filmFillOverlayKey(code);
-    FilmDetailFill? existing;
-    final raw = prefs.getString(key);
-    if (raw != null && raw.isNotEmpty) {
-      existing = FilmDetailFill.fromJson(
-        jsonDecode(raw) as Map<String, dynamic>,
-      );
-    }
+    final existing = _decodeFilmFillOverlay(prefs.getString(key))?.fill;
     String pick(String current, String scraped) =>
         current.isNotEmpty ? current : scraped;
     final seeded = FilmDetailFill(
@@ -295,9 +547,11 @@ Future<void> seedFilmFillOverlayFromScrape(PanScrapedMeta meta) async {
       magnets: (existing?.magnets.isNotEmpty ?? false)
           ? existing!.magnets
           : meta.magnets,
+      synopsisZh: existing?.synopsisZh ?? '',
+      originTitleZh: existing?.originTitleZh ?? '',
     );
     if (seeded.isEmpty) return;
-    await prefs.setString(key, jsonEncode(seeded.toJson()));
+    await prefs.setString(key, _encodeFilmFillOverlay(seeded, 'scrape'));
   } catch (_) {
     // 种覆盖层失败不挡打开详情（详情走真链路补全）。
   }
@@ -334,28 +588,13 @@ Future<FilmDetailFill> fillFilmDetailByCode({
       javlibraryFetch == null;
   FilmDetailFill? overlayPartial;
   if (useOverlay) {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final raw = prefs.getString(filmFillOverlayKey(trimmedCode));
-      if (raw != null && raw.isNotEmpty) {
-        final cached = FilmDetailFill.fromJson(
-          jsonDecode(raw) as Map<String, dynamic>,
-        );
-        // 核心字段齐全才算命中直接回（2026-12-12 用户令
-        // 「那个网站全」：以 JavDB 那套最全字段为准，缺的
-        // 由其他源补位，不拿半套数据就停）：演员+制作商+
-        // 发行日期齐、且导演/发行商至少一在场。残份不算
-        // 命中，重跑真链路补齐，残份合成时作兜底合并。
-        final coreHit =
-            cached.cast.isNotEmpty &&
-            cached.maker.isNotEmpty &&
-            cached.releaseDate.isNotEmpty &&
-            (cached.director.isNotEmpty || cached.publisher.isNotEmpty);
-        if (coreHit) return cached;
-        if (!cached.isEmpty) overlayPartial = cached;
-      }
-    } catch (_) {
-      // 覆盖层读不到就走真链路，不挡补全。
+    // 核心字段齐全才算命中直接回、不联网（2026-12-12
+    // 用户令落盘秒显）；残份由页面先秒显、本链后台补缺，
+    // 合成时作兜底合并、补完更新落盘。
+    final cached = (await readFilmFillOverlay(trimmedCode))?.fill;
+    if (cached != null) {
+      if (filmFillCoreComplete(cached)) return cached;
+      overlayPartial = cached;
     }
   }
   final handle = dbHandle ?? ActressLibraryDbFallback.shared.handle;
@@ -465,8 +704,7 @@ Future<FilmDetailFill> fillFilmDetailByCode({
               if (rawStills is List) {
                 dbStills = [
                   for (final url in rawStills)
-                    if (url.toString().trim().isNotEmpty)
-                      url.toString().trim(),
+                    if (url.toString().trim().isNotEmpty) url.toString().trim(),
                 ];
               }
               final rawMagnets = item['magnetUrls'];
@@ -708,8 +946,7 @@ Future<FilmDetailFill> fillFilmDetailByCode({
           : null;
       if (data != null) {
         String str(Object? v) => (v ?? '').toString().trim();
-        String nested(Object? v) =>
-            v is Map ? str(v['name']) : str(v);
+        String nested(Object? v) => v is Map ? str(v['name']) : str(v);
         final images = data['images'];
         if (cover.isEmpty && images is Map) {
           final jacket = images['jacket_image'];
@@ -779,8 +1016,7 @@ Future<FilmDetailFill> fillFilmDetailByCode({
             r'/cn/star/[a-z0-9]+"[^>]*>([^<]+)</a>',
           ).allMatches(html)) {
             final name = m.group(1)!.trim();
-            if (name.isNotEmpty &&
-                !javdbCast.any((c) => c.name == name)) {
+            if (name.isNotEmpty && !javdbCast.any((c) => c.name == name)) {
               javdbCast.add(FilmFillCast(name: name));
             }
           }
@@ -877,7 +1113,7 @@ Future<FilmDetailFill> fillFilmDetailByCode({
     if (stills.isEmpty) stills = partial.stills;
   }
 
-  final result = FilmDetailFill(
+  var result = FilmDetailFill(
     code: trimmedCode,
     cover: cover,
     synopsis: synopsis,
@@ -907,17 +1143,37 @@ Future<FilmDetailFill> fillFilmDetailByCode({
               if (m.url.trim().isNotEmpty) m.url.trim(),
           ]
         : (partial?.magnets ?? const []),
+    synopsisZh: partial?.synopsisZh ?? '',
+    originTitleZh: partial?.originTitleZh ?? '',
   );
-  if (useOverlay && !result.isEmpty) {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
-        filmFillOverlayKey(trimmedCode),
-        jsonEncode(result.toJson()),
-      );
-    } catch (_) {
-      // 写覆盖层失败不影响本次显示。
+  // 外文简介/原标题自动翻译中文（2026-12-12 用户令）：
+  // 译文随信息卡落盘，下次打开直接中文秒显不重译；
+  // 翻译失败留空、页面回原文不报错。
+  if ((needsZhTranslation(result.synopsis) && result.synopsisZh.isEmpty) ||
+      (needsZhTranslation(result.originTitle) &&
+          result.originTitleZh.isEmpty)) {
+    final fetch = stillsWebFetch ?? stillsWebDefaultFetch;
+    var synopsisZh = result.synopsisZh;
+    var originTitleZh = result.originTitleZh;
+    if (synopsisZh.isEmpty && needsZhTranslation(result.synopsis)) {
+      synopsisZh = await translateTextToZh(result.synopsis, fetch: fetch);
     }
+    if (originTitleZh.isEmpty && needsZhTranslation(result.originTitle)) {
+      originTitleZh = await translateTextToZh(result.originTitle, fetch: fetch);
+    }
+    if (synopsisZh.isNotEmpty || originTitleZh.isNotEmpty) {
+      result = _mergeFilmFill(
+        result,
+        FilmDetailFill(
+          code: trimmedCode,
+          synopsisZh: synopsisZh,
+          originTitleZh: originTitleZh,
+        ),
+      );
+    }
+  }
+  if (useOverlay && !result.isEmpty) {
+    await writeFilmFillOverlay(result, source: 'fill_chain');
   }
   return result;
 }

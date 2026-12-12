@@ -91,7 +91,10 @@ void main() {
     expect(fill.durationText, '135 分钟');
     expect(fill.tags, ['剧情', '人妻']);
     expect(fill.cast.map((c) => c.name), ['演员甲']);
-    expect(fill.magnets.single, contains('0123456789abcdef0123456789abcdef01234567'));
+    expect(
+      fill.magnets.single,
+      contains('0123456789abcdef0123456789abcdef01234567'),
+    );
   });
 
   test('刮削模型：新字段 JSON 往返 + 合并择优盖戳', () {
@@ -114,17 +117,14 @@ void main() {
     expect(old.publisher, isEmpty);
     expect(old.metaVersion, 0);
 
-    final merged = PanScrapeMerger.merge(
-      {
-        'local': const PanScrapedMeta(
-          title: '标题',
-          cover: 'https://img.example/c.jpg',
-          code: 'MXGS-1443',
-        ),
-        'javdb': meta,
-      },
-      PanScrapeDefaults.settings,
-    );
+    final merged = PanScrapeMerger.merge({
+      'local': const PanScrapedMeta(
+        title: '标题',
+        cover: 'https://img.example/c.jpg',
+        code: 'MXGS-1443',
+      ),
+      'javdb': meta,
+    }, PanScrapeDefaults.settings);
     expect(merged.publisher, '发行商甲');
     expect(merged.tags, ['剧情']);
     expect(merged.magnets, ['magnet:?xt=urn:btih:abc']);
@@ -223,12 +223,11 @@ void main() {
         metaVersion: 1,
       ),
     );
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(filmFillOverlayKey('MXGS-1443'));
-    expect(raw, isNotNull);
-    final fill = FilmDetailFill.fromJson(
-      jsonDecode(raw!) as Map<String, dynamic>,
-    );
+    final entry = await readFilmFillOverlay('MXGS-1443');
+    expect(entry, isNotNull);
+    expect(entry!.source, 'scrape');
+    expect(entry.savedAt, isNotEmpty);
+    final fill = entry.fill;
     expect(fill.publisher, '发行商甲');
     expect(fill.maker, '制作商甲');
     expect(fill.durationText, '135 分钟');
