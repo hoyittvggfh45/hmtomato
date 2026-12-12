@@ -407,3 +407,101 @@ class SqfliteActressExportStore implements ActressExportStore {
 
   static String _escape(String name) => name.replaceAll('"', '""');
 }
+
+/// 当前导入库整库导出（2026-12-12 用户令：「在线导入也要
+/// 支持导出」）：在线导入与本地导入落的是同一个导入库槽，
+/// 导出就是把槽里现行库文件整份拷出成 .db——与导入认库口
+/// 径一致（MYTV/db 里的 .db 可挂载直读、统一导入选其他文
+/// 件也能导回），往返不丢。文件名带版本与作品条数，旁边
+/// 再落一份同名 .txt 说明（版本/条数/大小/导出时间/导回
+/// 方法）。流式拷贝不整文件进内存；目标已存在加序号不覆盖；
+/// 失败删半成品、原库一字不动。
+class ActressImportedDbExporter {
+  const ActressImportedDbExporter();
+
+  static String exportFileName({
+    required String version,
+    required int works,
+    required DateTime now,
+  }) {
+    final safeVersion = version.trim().isEmpty
+        ? '本地导入'
+        : version.trim().replaceAll(RegExp(r'[\\/:*?"<>|\s]'), '_');
+    String pad(int v) => v.toString().padLeft(2, '0');
+    final stamp =
+        '${now.year}${pad(now.month)}${pad(now.day)}_'
+        '${pad(now.hour)}${pad(now.minute)}${pad(now.second)}';
+    return '女优库_${safeVersion}_$works部_$stamp.db';
+  }
+
+  Future<ActressExportResult> exportCopy({
+    required String dbPath,
+    required Directory outDir,
+    required String version,
+    required int works,
+    DateTime? now,
+  }) async {
+    final source = File(dbPath);
+    if (!await source.exists() || await source.length() == 0) {
+      return const ActressExportResult(
+        ok: false,
+        error: '还没有导入的数据库，先在线导入或本地导入再导出',
+      );
+    }
+    File? target;
+    try {
+      await outDir.create(recursive: true);
+      var name = exportFileName(
+        version: version,
+        works: works,
+        now: now ?? DateTime.now(),
+      );
+      var candidate = File('${outDir.path}/$name');
+      var suffix = 2;
+      while (await candidate.exists()) {
+        name = exportFileName(
+          version: version,
+          works: works,
+          now: now ?? DateTime.now(),
+        ).replaceFirst('.db', '_$suffix.db');
+        candidate = File('${outDir.path}/$name');
+        suffix++;
+      }
+      target = candidate;
+      final sink = candidate.openWrite();
+      try {
+        await sink.addStream(source.openRead());
+      } finally {
+        await sink.close();
+      }
+      final bytes = await candidate.length();
+      if (bytes != await source.length()) {
+        throw const FileSystemException('导出文件大小与原库对不上');
+      }
+      final note = File('${candidate.path}.txt');
+      await note.writeAsString(
+        '女优库导出说明\n'
+        '版本：${version.trim().isEmpty ? '本地导入（无版本登记）' : version.trim()}\n'
+        '作品条数：$works 部\n'
+        '文件大小：$bytes 字节\n'
+        '导出时间：${(now ?? DateTime.now()).toIso8601String()}\n'
+        '导回方法：把 .db 文件放进 MYTV/db 后在数据库管理页挂载/导入，'
+        '或用统一导入「选择其他文件」选中它。\n',
+      );
+      return ActressExportResult(
+        ok: true,
+        path: candidate.path,
+        bytes: bytes,
+        rows: works,
+      );
+    } catch (e) {
+      try {
+        if (target != null && await target.exists()) await target.delete();
+      } catch (_) {}
+      return ActressExportResult(
+        ok: false,
+        error: '导出失败：${e.toString().split('\n').first}，原数据库没动',
+      );
+    }
+  }
+}
