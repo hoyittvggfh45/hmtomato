@@ -86,8 +86,26 @@ function buildAndroid(abis) {
     if (!fs.existsSync(linker)) {
       throw new Error(`NDK linker not found: ${linker}`);
     }
+    // ring (rustls crypto backend, pulled in by ureq) compiles C through
+    // cc-rs, which looks up CC_<target>/AR_<target> and otherwise guesses
+    // `aarch64-linux-android-clang` on PATH -- absent on CI runners, so the
+    // build dies with ToolNotFound. Point cc-rs at the same NDK clang used
+    // as the linker (API 24 = minSdk) and the NDK llvm-ar/llvm-ranlib.
+    const targetEnv = cfg.target.replace(/-/g, '_');
+    const cxx = linker.replace(/-clang(\.cmd)?$/, '-clang++$1');
+    const ar = path.join(ndkBin, `llvm-ar${ext}`);
+    const ranlib = path.join(ndkBin, `llvm-ranlib${ext}`);
+    for (const tool of [cxx, ar, ranlib]) {
+      if (!fs.existsSync(tool)) {
+        throw new Error(`NDK tool not found: ${tool}`);
+      }
+    }
     run('cargo', ['build', '--release', '--lib', '--target', cfg.target], {
       [cfg.linkerEnv]: linker,
+      [`CC_${targetEnv}`]: linker,
+      [`CXX_${targetEnv}`]: cxx,
+      [`AR_${targetEnv}`]: ar,
+      [`RANLIB_${targetEnv}`]: ranlib,
       RUSTFLAGS: [
         process.env.RUSTFLAGS,
         '-C link-arg=-Wl,-z,max-page-size=16384',
