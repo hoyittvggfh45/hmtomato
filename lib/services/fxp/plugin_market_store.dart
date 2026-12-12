@@ -658,7 +658,16 @@ class PluginMarketStore {
     } catch (_) {}
     onProgress?.call(0.95, '正在装载站点…');
     try {
-      await SiteLibraryService.instance.ensureLoadedForRead();
+      // 已装载会话里 ensure 是快路返回；直播源缺失时必须
+      // 走完整装载把刚写入的插件站点库真装进来（2026-12-12
+      // 直播源消失定根：残缺装载＋ensure no-op 让新库本
+      // 会话永不生效）。
+      final library = SiteLibraryService.instance;
+      if (library.imported && !library.liveSourcesComplete) {
+        await library.ensureBundledSiteLibraryLoaded();
+      } else {
+        await library.ensureLoadedForRead();
+      }
     } catch (_) {}
     // 内置核心包：装上即内置站全开，站表当场重建。
     if (entry.isCorePackage) {
@@ -923,16 +932,27 @@ class PluginMarketStore {
       }
       ledger.remove(entry.pluginId);
       await _writeIdLedger(_siteModuleIdsKey, ledger);
-      try {
-        final support = await getApplicationSupportDirectory();
-        for (final name in [
-          'plugin_site_library.sql.gz',
-          'plugin_site_library.sql',
-        ]) {
-          final file = File('${support.path}/site_library/$name');
-          if (await file.exists()) await file.delete();
-        }
-      } catch (_) {}
+      // 站点库文件是单槽共用：还有别的站点合集/核心包在装
+      // 时不删，删了另一包的站点与直播源一起消失。
+      final installedNow = await installedVersions();
+      final otherSiteModuleInstalled = installedNow.keys.any(
+        (id) =>
+            id != entry.pluginId &&
+            (fxpKindOfPluginId(id) == 'sitemod' ||
+                id.split('.').last == 'core'),
+      );
+      if (!otherSiteModuleInstalled) {
+        try {
+          final support = await getApplicationSupportDirectory();
+          for (final name in [
+            'plugin_site_library.sql.gz',
+            'plugin_site_library.sql',
+          ]) {
+            final file = File('${support.path}/site_library/$name');
+            if (await file.exists()) await file.delete();
+          }
+        } catch (_) {}
+      }
       if (entry.isCorePackage) {
         await BuiltinCoreMode.setInstalled(false);
       }

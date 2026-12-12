@@ -1238,6 +1238,9 @@ class SiteLibraryService {
 
   bool get imported => _imported;
 
+  /// 直播源是否组齐（市场装站点合集后判断要不要强制重装用）。
+  bool get liveSourcesComplete => _liveSourcesComplete;
+
   String? get libraryVersion => _libraryVersion;
 
   /// 已落盘库未被激活的原因（中文）：只剩结构问题（如缺清单
@@ -1426,9 +1429,25 @@ class SiteLibraryService {
       _libraryFileSizeBytes = stat.size;
       _stamp = stamp;
       await _assembleLiveSources();
-      // 全量读成才落索引（失败路径在 catch 里，绝不写——加载
-      // 失败不得落「已加载」标记，下次打开照常重试全量读）。
-      unawaited(_writeDbIndexCache(dir, dbFile, stations, version));
+      if (!_liveSourcesComplete) {
+        // 直播行在、直播源没组齐（代码文件落盘失败等）：这次
+        // 装载不算完整成功——不落文件戳、不写站表索引，下次
+        // load/ensure 照常重试全量读重新落盘。此前残缺装载
+        // 照常落戳写索引，之后每程都命中缓存跳过，直播源
+        // 永久消失且无自愈（2026-12-12 群友报障：导入演员
+        // 库＋装全部插件后直播源没了，大文件导入与批量装
+        // 插件期间落盘撞失败即中招）。
+        _stamp = null;
+        AppLog.w(
+          'site-library',
+          '直播源未组齐（应有 ${_liveStationIds.length}、实有 '
+              '${LiveSources.sqlSources.length}），不落戳不写索引，下次重试',
+        );
+      } else {
+        // 全量读成才落索引（失败路径在 catch 里，绝不写——加载
+        // 失败不得落「已加载」标记，下次打开照常重试全量读）。
+        unawaited(_writeDbIndexCache(dir, dbFile, stations, version));
+      }
     } catch (error, stack) {
       // 库打不开/结构不对：回名单态，不让坏库拖死启动。但绝
       // 不再无声（2026-11-29 +3 真机全 0 复盘）：此前这处全吞
@@ -1526,14 +1545,27 @@ class SiteLibraryService {
         // 此前任一站写文件抛错会冒泡进 load() 的全吞 catch，
         // 整库 639 站一起归零（2026-11-29 +3 真机复盘的脆弱
         // 点之一）。失败留一条日志，站本身照常进表。
-        try {
-          if (!await target.exists()) {
-            await codeDir.create(recursive: true);
-            await target.writeAsString(codeText);
+        // 落盘重试一次＋空文件重写：大文件导入/批量装插件
+        // 期间一次写失败或进程被杀留下的空文件，此前都让这
+        // 站代码永久缺席（exists 跳过、装载照常算成功）。
+        for (var attempt = 0; attempt < 2; attempt++) {
+          try {
+            final exists = await target.exists();
+            if (!exists || await target.length() == 0) {
+              await codeDir.create(recursive: true);
+              await target.writeAsString(codeText, flush: true);
+            }
+            codeFilePath = target.path;
+            break;
+          } catch (error) {
+            if (attempt == 1) {
+              AppLog.w(
+                'site-library',
+                '站点代码落盘失败，该站暂不可播：$siteId',
+                error: error,
+              );
+            }
           }
-          codeFilePath = target.path;
-        } catch (error) {
-          AppLog.w('site-library', '站点代码落盘失败，该站暂不可播：$siteId', error: error);
         }
       }
       if (ext != null && ext.length > siteLibraryExtInlineLimit) {
@@ -1570,13 +1602,44 @@ class SiteLibraryService {
     );
   }
 
+  /// 站表里直播行的 id 集（liveM3u＋livePlatform）。
+  Set<String> get _liveStationIds => {
+    for (final station in _stations)
+      if (station.kind == 'liveM3u' || station.kind == 'livePlatform')
+        station.siteId,
+  };
+
+  /// 直播源是否组齐：站表有直播行时，组装结果必须逐个对上。
+  /// 缺任何一个都算装载残缺，调用方据此不落戳/不写缓存/
+  /// 触发自愈重装（2026-12-12 直播源消失定根批）。
+  bool get _liveSourcesComplete {
+    final expected = _liveStationIds;
+    if (expected.isEmpty) return true;
+    final actual = {for (final s in LiveSources.sqlSources) s.id};
+    return expected.every(actual.contains);
+  }
+
   /// 组装直播 SQL 源：liveM3u 的端点＝落盘文件路径；livePlatform
   /// 按 ext JSON 还原 LiveSource（ext 落盘时先读文件）。
+  /// 站行没带路径（旧缓存残站）时按落盘规则推导
+  /// `code/<code_sha256>/<file_name>`，文件真在就找回——
+  /// 缓存里路径丢了不等于文件丢了。
   Future<void> _assembleLiveSources() async {
     final sources = <LiveSource>[];
+    Directory? dir;
     for (final station in _stations) {
       if (station.kind == 'liveM3u') {
-        final path = station.codeFilePath;
+        var path = station.codeFilePath;
+        if (path == null || !await File(path).exists()) {
+          dir ??= await _libraryDir();
+          final hashKey =
+              (station.codeSha256 != null && station.codeSha256!.isNotEmpty)
+              ? station.codeSha256!
+              : station.siteId;
+          final candidate =
+              '${dir.path}/code/$hashKey/${station.fileName ?? 'code.txt'}';
+          path = await File(candidate).exists() ? candidate : null;
+        }
         if (path == null) continue;
         sources.add(
           LiveSource(
@@ -1594,6 +1657,22 @@ class SiteLibraryService {
         if (extText == null && station.extFilePath != null) {
           try {
             extText = await File(station.extFilePath!).readAsString();
+          } catch (_) {
+            extText = null;
+          }
+        }
+        if (extText == null) {
+          // 同 liveM3u：旧缓存残站没带 ext 路径时按落盘规则
+          // 推导 `code/<code_sha256>.ext`，文件真在就找回。
+          dir ??= await _libraryDir();
+          final hashKey =
+              (station.codeSha256 != null && station.codeSha256!.isNotEmpty)
+              ? station.codeSha256!
+              : station.siteId;
+          try {
+            extText = await File(
+              '${dir.path}/code/$hashKey.ext',
+            ).readAsString();
           } catch (_) {
             extText = null;
           }
@@ -1687,14 +1766,48 @@ class SiteLibraryService {
   Future<void>? get inFlightReadLoad => _readReadyFlight;
 
   Future<void> ensureLoadedForRead() {
-    if (_imported && _stations.isNotEmpty) return Future.value();
+    if (_imported && _stations.isNotEmpty && _liveSourcesComplete) {
+      return Future.value();
+    }
     final inFlight = _readReadyFlight;
     if (inFlight != null) return inFlight;
-    final flight = ensureBundledSiteLibraryLoaded().whenComplete(() {
-      _readReadyFlight = null;
-    });
+    // 站表在、直播源缺：残缺装载自愈一程（先按路径推导
+    // 找回，找不回就强制重读盘上库重新落盘；盘上无库走
+    // 直读重装）。此前这里见站表非空就直接返回，残缺态
+    // 被当成装载成功，直播源再也回不来。
+    final flight =
+        (_imported && _stations.isNotEmpty
+                ? _healMissingLiveSources()
+                : ensureBundledSiteLibraryLoaded())
+            .whenComplete(() {
+              _readReadyFlight = null;
+            });
     _readReadyFlight = flight;
     return flight;
+  }
+
+  /// 直播源缺失自愈：组装推导 → 强制重读盘上库 → 直读重装，
+  /// 任一步组齐即停。整体 fail-soft，失败留待下次 ensure 再试。
+  Future<void> _healMissingLiveSources() async {
+    try {
+      await _assembleLiveSources();
+      if (_liveSourcesComplete) return;
+      final dir = await _libraryDir();
+      final dbFile = File('${dir.path}/site_library.db');
+      if (await dbFile.exists()) {
+        await load(force: true);
+        if (_liveSourcesComplete) return;
+      }
+      // 盘上无库或重读仍缺：删站表索引缓存后直读重装，
+      // 残站缓存不许再把缺直播的站表喂回来。
+      try {
+        final cache = File('${dir.path}/$_stationCacheFileName');
+        if (await cache.exists()) await cache.delete();
+      } catch (_) {}
+      await _loadBundledDirect();
+    } catch (error) {
+      AppLog.w('site-library', '直播源自愈失败，下次再试', error: error);
+    }
   }
 
   /// 包内打包站点库资产（站点段单段化后 gzip 随包，639 站）。
@@ -1724,6 +1837,20 @@ class SiteLibraryService {
   /// 盘上库索引格式版本：字段有增删就加一，旧索引自动作废。
   static const _dbIndexFormat = 1;
 
+  /// 缓存站行能不能组出直播源：liveM3u 必须带代码路径，
+  /// livePlatform 必须带 ext 或 ext 路径；非直播行恒真。
+  bool _cachedLiveStationUsable(SiteLibraryStation station) {
+    if (station.kind == 'liveM3u') {
+      return station.codeFilePath != null &&
+          station.codeFilePath!.isNotEmpty;
+    }
+    if (station.kind == 'livePlatform') {
+      return (station.ext != null && station.ext!.isNotEmpty) ||
+          (station.extFilePath != null && station.extFilePath!.isNotEmpty);
+    }
+    return true;
+  }
+
   /// 读站表索引缓存（2026-12-01 快路）：资产内容戳对得上、且每站
   /// 的代码文件都真在盘上，才认这份缓存；任一不满足就返回 false
   /// 走完整解析重装（缓存坏/代码被清都自愈）。
@@ -1749,6 +1876,10 @@ class SiteLibraryService {
         if (codePath != null && !await File(codePath).exists()) {
           return false;
         }
+        // 直播残站（路径/ext 缺失）不认这份缓存：此前只查
+        // 「路径非空且文件在」，路径为空的直播行直接放行，
+        // 组装时被跳过，缓存命中后直播源永久缺席。
+        if (!_cachedLiveStationUsable(station)) return false;
         stations.add(station);
       }
       if (stations.isEmpty) return false;
@@ -1891,6 +2022,8 @@ class SiteLibraryService {
         if (extPath != null && !await File(extPath).exists()) {
           return false;
         }
+        // 直播残站不认这份索引（同站表缓存口径）。
+        if (!_cachedLiveStationUsable(station)) return false;
         stations.add(station);
       }
       if (stations.isEmpty) return false;
@@ -2133,7 +2266,6 @@ class SiteLibraryService {
           return '${a['name'] ?? ''}'.compareTo('${b['name'] ?? ''}');
         });
       final stations = await _materializeAll(dir, sortedRows, codeBySite);
-      unawaited(_writeStationCache(dir, assetSha, validated.version, stations));
       _stations = stations;
       _imported = true;
       _bundledLoad = true;
@@ -2144,6 +2276,18 @@ class SiteLibraryService {
       _loadRejectionReason = null;
       _stamp = null;
       await _assembleLiveSources();
+      // 直播未组齐不写站表缓存：残站缓存会让后续冷启恒命中
+      // 快路、直播源永久缺席（同 load() 不落戳口径）。
+      if (_liveSourcesComplete) {
+        unawaited(
+          _writeStationCache(dir, assetSha, validated.version, stations),
+        );
+      } else {
+        AppLog.w(
+          'site-library',
+          '直读装载直播源未组齐，不写站表缓存，下次重试',
+        );
+      }
       unawaited(
         ImportFailureStore.clearIfScope(ImportFailureStore.scopeBundledLoad),
       );
@@ -2200,11 +2344,14 @@ class SiteLibraryService {
       // 装库链撞一遍；直读这次失败就清戳、回落下面全链重试。
       if (prefs.getString(_bundledDirectStampKey) == assetSha) {
         if (await _loadBundledDirect(
-          preloadedAsset: asset,
-          preloadedAssetSha: assetSha,
-        )) {
+              preloadedAsset: asset,
+              preloadedAssetSha: assetSha,
+            ) &&
+            _liveSourcesComplete) {
           return;
         }
+        // 直读装出站但直播没组齐：清直读戳穿落全链重装，
+        // 不许残缺态靠直读戳跨重启存活。
         await prefs.remove(_bundledDirectStampKey);
       }
       final stamp = prefs.getString(_bundledAssetStampKey);
@@ -2212,10 +2359,12 @@ class SiteLibraryService {
       final dbFile = File('${dir.path}/site_library.db');
       if (stamp == assetSha && await dbFile.exists()) {
         await load();
-        if (_imported && _stations.isNotEmpty) {
+        if (_imported && _stations.isNotEmpty && _liveSourcesComplete) {
           _bundledLoad = true;
           return;
         }
+        // 站在、直播缺（残缺装载/合并文件旧站点段替换）：
+        // 同样不信任戳，穿落下面重装资产库把直播找回来。
         // 戳在、文件在、却读不出站点：不信任戳，穿落重装。
         AppLog.w(
           'site-library',
@@ -2242,7 +2391,8 @@ class SiteLibraryService {
             outcome.ok &&
             declared > 0 &&
             _imported &&
-            _stations.length == declared;
+            _stations.length == declared &&
+            _liveSourcesComplete;
         if (verified) {
           _bundledLoad = true;
           await prefs.setString(_bundledAssetStampKey, assetSha);
@@ -2277,12 +2427,14 @@ class SiteLibraryService {
       // Dart 直读兜底（2026-11-30 治本）：同一份包内资产、
       // 同口径校验，只是绕开 SQL 引擎与盘上 .db。装成即落
       // 直读戳，后续冷启走上面的直读快路。
-      if (!_imported || _stations.isEmpty) {
+      if (!_imported || _stations.isEmpty || !_liveSourcesComplete) {
         if (await _loadBundledDirect(
           preloadedAsset: asset,
           preloadedAssetSha: assetSha,
         )) {
-          await prefs.setString(_bundledDirectStampKey, assetSha);
+          if (_liveSourcesComplete) {
+            await prefs.setString(_bundledDirectStampKey, assetSha);
+          }
           return;
         }
       }
