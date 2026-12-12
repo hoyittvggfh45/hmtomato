@@ -40,7 +40,11 @@ import 'actress_crosssite_probe.dart'
         CrossSiteRowPlan,
         CrossSiteVersion,
         planCrossSiteRows;
+import '../services/film_detail_fill.dart'
+    show FilmDetailFill, FilmFillCast, censorVerdictOf;
+import 'actress_javbus_web.dart';
 import 'actress_javdb_api.dart';
+import 'actress_onewk_web.dart' show onewkDefaultFetch;
 import 'actress_javdb_image.dart';
 import 'actress_line_cache.dart';
 import 'actress_line_reservation.dart';
@@ -1016,6 +1020,7 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
       // 磁力网页补位同理挂在 JavDB 之后（本地/JavDB 磁力都空
       // 才查，见 _loadWebMagnetSupplement）。
       _loadJavdbSupplement().then((_) async {
+        await _loadJavbusSupplement();
         await _captureStillsFallback();
         await _loadWebMagnetSupplement();
       }),
@@ -1219,6 +1224,53 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     unawaited(_runAutoOffline());
     // 会员探针只跑一次：是 115 会员才在下载区贴「会员」标。
     _probeVipOnce();
+  }
+
+  /// JavBus 网页资料补位（2026-12-12 信息卡统一令）：
+  /// JavDB 接口账号已封时元数据全空、信息卡只剩番号；
+  /// JavDB 补充落定后核心字段（演员/制作商/发行日期）
+  /// 仍有缺才按番号查 JavBus，只填空位。所有播放详情
+  /// 界面同一套信息卡、同一补全口径，取不到整行隐藏。
+  Future<void> _loadJavbusSupplement() async {
+    if (_code.isEmpty) return;
+    if (_cast.isNotEmpty &&
+        _maker.isNotEmpty &&
+        _publisher.isNotEmpty &&
+        _director.isNotEmpty &&
+        _date.isNotEmpty) {
+      return;
+    }
+    try {
+      final info = await javbusInfoForCode(
+        onewkDefaultFetch,
+        _code,
+        cover: _poster,
+      ).timeout(const Duration(seconds: 12));
+      if (!mounted || info.isEmpty) return;
+      setState(() {
+        if (_poster.isEmpty) _poster = info.cover;
+        if (_date.isEmpty) _date = info.releaseDate;
+        if (_duration.isEmpty) _duration = info.durationText;
+        if (_director.isEmpty) _director = info.director;
+        if (_maker.isEmpty) _maker = info.maker;
+        if (_publisher.isEmpty) _publisher = info.publisher;
+        if (_series.isEmpty) _series = info.series;
+        for (final tag in info.genres) {
+          if (!_tags.contains(tag) && _tags.length < 20) _tags.add(tag);
+        }
+        if (_cast.isEmpty) {
+          _cast = [for (final name in info.cast) (name: name, avatar: '')];
+        }
+        for (final still in info.stills) {
+          if (!_stills.contains(still) && _stills.length < 24) {
+            _stills.add(still);
+          }
+        }
+      });
+      _recordTags();
+    } catch (_) {
+      // JavBus 路失败留空，不挡详情页。
+    }
   }
 
   /// 磁力网页补位（2026-11-30 演员库站点更新批，照火蚁
@@ -3068,13 +3120,26 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
     // 长度/导演/制作商/发行商，系列/类型/评分在后；
     // 类别在标签区、演员在演员区，不重复摆。拿到什么
     // 显什么，拿不到整行隐藏。
+    final censor = censorVerdictOf(
+      _code,
+      fill: FilmDetailFill(
+        maker: _maker,
+        publisher: _publisher,
+        releaseDate: _date,
+        cast: [for (final person in _cast) FilmFillCast(name: person.name)],
+      ),
+    );
     final rows = <(String, String, bool)>[
       if (_code.isNotEmpty) ('番号', _code, true),
+      if (censor.isNotEmpty) ('有码/无码', censor, false),
       if (_date.isNotEmpty) ('发行日期', _date, false),
       if (_duration.isNotEmpty) ('长度', _duration, false),
       if (_director.isNotEmpty) ('导演', _director, false),
       if (_maker.isNotEmpty) ('制作商', _maker, false),
       if (_publisher.isNotEmpty) ('发行商', _publisher, false),
+      if (_tags.isNotEmpty) ('类别', _tags.join('、'), false),
+      if (_cast.isNotEmpty)
+        ('演员', [for (final person in _cast) person.name].join('、'), false),
       if (_series.isNotEmpty) ('系列', _series, false),
       if (_typeName.isNotEmpty) ('类型', _typeName, false),
       if (_score.isNotEmpty)

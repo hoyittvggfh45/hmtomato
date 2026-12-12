@@ -155,7 +155,7 @@ void main() {
       // 但本站自带简介/演员/剧照照常显示）。
       filmFillLoader: (code, meta) async => const FilmDetailFill(),
     );
-    expect(find.text('站内演员'), findsOneWidget);
+    expect(find.text('站内演员'), findsNWidgets(2));
     expect(find.byKey(const ValueKey('film-info-card')), findsNothing);
     await _capture(
       tester,

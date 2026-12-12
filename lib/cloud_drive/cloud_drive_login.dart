@@ -42,7 +42,22 @@ Future<bool> startCloudDriveLogin(
   required http.Client client,
   required CloudCredentialStore store,
   void Function(String message)? onError,
+
+  /// 115 先弹登录方式选择（扫码/账号密码/短信/开放平台/
+  /// 电视端/手动粘贴六种全露出，2026-12-12 用户令：
+  /// 登入中心此前只有扫码）。网盘管理页卡片已有五钮
+  /// 直达时传 false，扫码钮直达扫码不绕一层。
+  bool pan115Chooser = true,
 }) async {
+  if (provider is Pan115Provider && pan115Chooser) {
+    return _startPan115LoginChooser(
+      context,
+      provider: provider,
+      client: client,
+      store: store,
+      onError: onError,
+    );
+  }
   CloudCredentials? credentials;
   if (provider is PikPakProvider) {
     credentials = await showDialog<CloudCredentials>(
@@ -81,6 +96,94 @@ Future<bool> startCloudDriveLogin(
   await store.save(provider.id, credentials);
   await CloudDriveStations.refresh(store);
   return true;
+}
+
+/// 115 登录方式选择：六种全露出可点，选哪种走哪种既有
+/// 弹窗（扫码走 [startCloudDriveLogin] 本体关选择器）。
+Future<bool> _startPan115LoginChooser(
+  BuildContext context, {
+  required Pan115Provider provider,
+  required http.Client client,
+  required CloudCredentialStore store,
+  void Function(String message)? onError,
+}) async {
+  final method = await showDialog<String>(
+    context: context,
+    builder: (context) => XpAlertDialog(
+      title: const Text('115网盘登录'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final (key, label) in const [
+            ('qr', '扫码登录'),
+            ('password', '账号密码登录'),
+            ('sms', '短信验证码登录'),
+            ('open', '开放平台 OAuth'),
+            ('tv', '电视端登录（扫码）'),
+            ('manual', '手动粘贴凭证'),
+          ])
+            ListTile(
+              key: ValueKey('pan115-login-method-$key'),
+              title: Text(label),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).pop(key),
+            ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+      ],
+    ),
+  );
+  if (method == null || !context.mounted) return false;
+  return switch (method) {
+    'password' => startPan115PasswordLogin(
+      context,
+      provider: provider,
+      client: client,
+      store: store,
+      onError: onError,
+    ),
+    'sms' => startPan115SmsLogin(
+      context,
+      provider: provider,
+      client: client,
+      store: store,
+      onError: onError,
+    ),
+    'open' => startPan115OpenLogin(
+      context,
+      provider: provider,
+      client: client,
+      store: store,
+      onError: onError,
+    ),
+    'tv' => startPan115TvCodeLogin(
+      context,
+      provider: provider,
+      client: client,
+      store: store,
+      onError: onError,
+    ),
+    'manual' => startCloudDriveManualLogin(
+      context,
+      provider: provider,
+      client: client,
+      store: store,
+      onError: onError,
+    ),
+    _ => startCloudDriveLogin(
+      context,
+      provider: provider,
+      client: client,
+      store: store,
+      onError: onError,
+      pan115Chooser: false,
+    ),
+  };
 }
 
 /// 手动粘贴凭证登录（扫码之外的兜底）：阿里粘 refresh_token
@@ -152,6 +255,30 @@ Future<bool> startCloudDriveManualLogin(
         throw CloudDriveException('refresh_token 无效，换取凭证失败');
       }
       await store.save(provider.id, credentials);
+    } else if (provider is Pan115Provider) {
+      // 115 手动 Cookie 与扫码路同口径：规范化 + 验活，
+      // 残缺/过期凭证当场报错不落盘。
+      final normalized = normalizePan115Cookie(pasted);
+      if (normalized == null) {
+        throw CloudDriveException('Cookie 不完整（缺 UID/CID/SEID），请粘贴整串');
+      }
+      final verdict = await provider.validateCookies(
+        client,
+        CloudCredentials(fields: {'cookie': normalized}, savedAtMs: 0),
+      );
+      if (verdict == Pan115CookieVerdict.expired) {
+        throw CloudDriveException('Cookie 已过期或无效，请重新取整串');
+      }
+      if (verdict == Pan115CookieVerdict.networkError) {
+        throw CloudDriveException('Cookie 验活时网络异常，请稍后重试');
+      }
+      await store.save(
+        provider.id,
+        CloudCredentials(
+          fields: {'cookie': normalized},
+          savedAtMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
     } else {
       await store.save(
         provider.id,
@@ -333,11 +460,29 @@ class _Pan115PasswordLoginDialogState extends State<Pan115PasswordLoginDialog> {
       _busy = true;
       _status = '正在登录…';
     });
-    final result = await widget.provider.loginWithPassword(
-      widget.client,
-      account,
-      password,
-    );
+    final ({
+      bool ok,
+      CloudCredentials? credentials,
+      bool needsTwoStep,
+      String userId,
+      String codeId,
+      String ssoMode,
+      String message,
+    }) result;
+    try {
+      result = await widget.provider.loginWithPassword(
+        widget.client,
+        account,
+        password,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _status = '登录失败：${cloudDriveErrorMessage(e, '请检查网络后重试')}';
+      });
+      return;
+    }
     if (!mounted) return;
     if (result.ok && result.credentials != null) {
       Navigator.of(context).pop(result.credentials);

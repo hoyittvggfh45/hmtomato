@@ -235,7 +235,8 @@ void main() {
       findsOneWidget,
     );
     // 补全演员进头区演员行；补全简介进简介区。
-    expect(find.text('补全演员'), findsOneWidget);
+    // 头区演员行 + 信息卡演员行各一份（2026-12-12 全字段令）。
+    expect(find.text('补全演员'), findsNWidgets(2));
     await scrollToWidget(tester, find.text('补全简介内容'));
     expect(find.text('补全简介内容'), findsOneWidget);
     // 剧照定版（2026-12-09）：单路优先不合并——本站有真剧照

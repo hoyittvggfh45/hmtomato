@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../actress/actress_crosssite_probe.dart' show extractAvId;
 import '../actress/actress_javdb_api.dart';
 import '../actress/actress_library_db.dart';
+import '../actress/actress_javbus_web.dart';
 import '../actress/actress_javlibrary_web.dart';
 import '../actress/actress_models.dart' show actressNameKey;
 import '../actress/actress_onewk_web.dart';
@@ -203,6 +204,32 @@ String resolveFilmCode({
   return '';
 }
 
+/// 有码/无码判定（2026-12-12 用户令信息卡加此行）：按番号
+/// 形态与补全数据判，判不出回空串、整行隐藏不编造。
+/// - 无码：日期番号（6 位日期-3 位序号，含加勒比/一本道/
+///   Paco 厂商全名形）、FC2、HEYZO 等无码厂商形；
+/// - 有码：标准字母-数字番号且补全资料在场（制作商/发行商/
+///   演员/发行日期任一）——只有番号没资料时不硬判。
+String censorVerdictOf(String code, {FilmDetailFill? fill}) {
+  final normalized = code.trim().toUpperCase();
+  if (normalized.isEmpty) return '';
+  if (RegExp(r'^(CARIBBEANCOM|1PONDO|PACOPACOMAMA)[-_]').hasMatch(normalized)) {
+    return '无码';
+  }
+  if (RegExp(r'^\d{6}[-_]\d{3}$').hasMatch(normalized)) return '无码';
+  if (RegExp(r'^FC2[-_ ]?PPV[-_ ]?\d+$').hasMatch(normalized)) return '无码';
+  if (RegExp(r'^HEYZO[-_ ]?\d+$').hasMatch(normalized)) return '无码';
+  if (RegExp(r'^[A-Z]{2,6}[-_ ]?\d{2,5}$').hasMatch(normalized)) {
+    final hasMeta = fill != null &&
+        (fill.maker.isNotEmpty ||
+            fill.publisher.isNotEmpty ||
+            fill.cast.isNotEmpty ||
+            fill.releaseDate.isNotEmpty);
+    if (hasMeta) return '有码';
+  }
+  return '';
+}
+
 /// 本地覆盖层键（12.89；12.92 升 v2）：补到的资料按番号
 /// 存本地，下次进详情直接显示、不重复查站。v2 因新增
 /// 发行商/类别/磁力字段——v1 旧覆盖层缺这些字段且核心
@@ -314,14 +341,16 @@ Future<FilmDetailFill> fillFilmDetailByCode({
         final cached = FilmDetailFill.fromJson(
           jsonDecode(raw) as Map<String, dynamic>,
         );
-        // 核心字段齐（演员/厂商/剧照/简介任一在场）才算命中
-        // 直接回；残份（只剩磁力/封面等）不算命中，重跑真
-        // 链路补齐，残份在合成时作兜底合并。
+        // 核心字段齐全才算命中直接回（2026-12-12 用户令
+        // 「那个网站全」：以 JavDB 那套最全字段为准，缺的
+        // 由其他源补位，不拿半套数据就停）：演员+制作商+
+        // 发行日期齐、且导演/发行商至少一在场。残份不算
+        // 命中，重跑真链路补齐，残份合成时作兜底合并。
         final coreHit =
-            cached.cast.isNotEmpty ||
-            cached.maker.isNotEmpty ||
-            cached.stills.isNotEmpty ||
-            cached.synopsis.isNotEmpty;
+            cached.cast.isNotEmpty &&
+            cached.maker.isNotEmpty &&
+            cached.releaseDate.isNotEmpty &&
+            (cached.director.isNotEmpty || cached.publisher.isNotEmpty);
         if (coreHit) return cached;
         if (!cached.isEmpty) overlayPartial = cached;
       }
@@ -605,6 +634,167 @@ Future<FilmDetailFill> fillFilmDetailByCode({
       }
     } catch (_) {
       javlibraryStills = const [];
+    }
+  }
+
+  // ---- (g) JavBus 网页资料兜底（2026-12-12 定根补）：
+  // JavDB 接口账号已封、本地库未收、JavLibrary 盾挡时，
+  // 元数据全空信息卡只剩番号；JavBus 按番号直达信息块
+  // 齐全，只填空位。核心字段（演员/制作商/发行日期）
+  // 任一缺才查，12 秒封顶，失败留空。
+  if (javdbCast.isEmpty ||
+      maker.isEmpty ||
+      publisher.isEmpty ||
+      director.isEmpty ||
+      releaseDate.isEmpty) {
+    try {
+      final info = await javbusInfoForCode(
+        stillsWebFetch ?? stillsWebDefaultFetch,
+        trimmedCode,
+        cover: cover,
+      ).timeout(const Duration(seconds: 12));
+      if (!info.isEmpty) {
+        if (cover.isEmpty) cover = info.cover;
+        if (releaseDate.isEmpty) releaseDate = info.releaseDate;
+        if (durationText.isEmpty) durationText = info.durationText;
+        if (director.isEmpty) director = info.director;
+        if (maker.isEmpty) maker = info.maker;
+        if (publisher.isEmpty) publisher = info.publisher;
+        if (series.isEmpty) series = info.series;
+        if (tags.isEmpty) tags = info.genres;
+        if (javdbCast.isEmpty) {
+          for (final name in info.cast) {
+            javdbCast.add(FilmFillCast(name: name));
+          }
+        }
+        if (stills.isEmpty &&
+            onewkStills.isEmpty &&
+            ltxlibStills.isEmpty &&
+            javbusStills.isEmpty &&
+            javlibraryStills.isEmpty) {
+          javbusStills = info.stills;
+        }
+      }
+    } catch (_) {
+      // JavBus 路失败留空，不拖垮其余路。
+    }
+  }
+
+  // ---- (h) R18.dev（DMM 系 JSON）+ DMM 图床 + AVSOX
+  // 补位（2026-12-12 用户令「这些网站」全加上）：逐字段
+  // 取最全、缺的下一站补。R18.dev 字段全（演员/导演/
+  // 制作商/日期/时长/系列/简介/封面）；DMM 只给官方
+  // 封面；AVSOX 无码专站只在无码判定下查演员/封面。
+  // 核心仍缺才查，12 秒封顶，失败留空如实不假装通。
+  final stillMissingCore =
+      javdbCast.isEmpty ||
+      maker.isEmpty ||
+      publisher.isEmpty ||
+      director.isEmpty ||
+      releaseDate.isEmpty;
+  if (stillMissingCore) {
+    try {
+      final body = await (stillsWebFetch ?? stillsWebDefaultFetch)(
+        'https://r18.dev/videos/vod/movies/detail/-/dvd_id='
+        '${Uri.encodeComponent(trimmedCode)}/json',
+      ).timeout(const Duration(seconds: 12));
+      final decoded = jsonDecode(body);
+      // 真网实测回包是扁平结构（2026-12-12 NIMA-083：
+      // actresses/categories/director 字符串/label/maker
+      // {name}/release_date/runtime_minutes/images
+      // .jacket_image.large2）；旧 data 包裹形一并兼容。
+      final data = decoded is Map
+          ? (decoded['data'] is Map ? decoded['data'] as Map : decoded)
+          : null;
+      if (data != null) {
+        String str(Object? v) => (v ?? '').toString().trim();
+        String nested(Object? v) =>
+            v is Map ? str(v['name']) : str(v);
+        final images = data['images'];
+        if (cover.isEmpty && images is Map) {
+          final jacket = images['jacket_image'];
+          if (jacket is Map) {
+            cover = str(jacket['large2']);
+            if (cover.isEmpty) cover = str(jacket['large']);
+          }
+          if (cover.isEmpty) cover = str(images['jacket_image_url']);
+          if (cover.isEmpty) cover = str(images['poster_url']);
+        }
+        if (javdbSynopsis.isEmpty) javdbSynopsis = str(data['comment']);
+        if (releaseDate.isEmpty) releaseDate = str(data['release_date']);
+        if (durationText.isEmpty) {
+          final mins =
+              int.tryParse(
+                str(data['runtime_minutes'] ?? data['runtime_mins']),
+              ) ??
+              0;
+          if (mins > 0) durationText = '$mins 分钟';
+        }
+        if (director.isEmpty) director = nested(data['director']);
+        if (maker.isEmpty) maker = nested(data['maker'] ?? data['studio']);
+        if (publisher.isEmpty) publisher = nested(data['label']);
+        if (series.isEmpty) series = nested(data['series']);
+        if (originTitle.isEmpty) originTitle = str(data['title']);
+        if (javdbCast.isEmpty && data['actresses'] is List) {
+          for (final raw in data['actresses'] as List) {
+            if (raw is Map && str(raw['name']).isNotEmpty) {
+              javdbCast.add(
+                FilmFillCast(
+                  name: str(raw['name']),
+                  avatar: str(raw['image_url']),
+                ),
+              );
+            }
+          }
+        }
+        if (tags.isEmpty && data['categories'] is List) {
+          tags = [
+            for (final raw in data['categories'] as List)
+              if (raw is Map && str(raw['name']).isNotEmpty) str(raw['name']),
+          ];
+        }
+      }
+    } catch (_) {
+      // R18.dev 路失败留空。
+    }
+  }
+  // DMM 图床直链不验图不填（拼 URL 猜图存在违「补不到
+  // 不编造」；R18.dev 回的封面本就是 DMM 图床真地址）。
+  if ((javdbCast.isEmpty || cover.isEmpty) &&
+      censorVerdictOf(trimmedCode) == '无码') {
+    try {
+      final fetch = stillsWebFetch ?? stillsWebDefaultFetch;
+      final search = await fetch(
+        'https://avsox.click/cn/search/${Uri.encodeComponent(trimmedCode)}',
+      ).timeout(const Duration(seconds: 12));
+      final detailUrl = RegExp(
+        r'href="(https://avsox\.click/cn/movie/[a-z0-9]+)"',
+      ).firstMatch(search)?.group(1);
+      if (detailUrl != null) {
+        final html = await fetch(
+          detailUrl,
+        ).timeout(const Duration(seconds: 12));
+        if (javdbCast.isEmpty) {
+          for (final m in RegExp(
+            r'/cn/star/[a-z0-9]+"[^>]*>([^<]+)</a>',
+          ).allMatches(html)) {
+            final name = m.group(1)!.trim();
+            if (name.isNotEmpty &&
+                !javdbCast.any((c) => c.name == name)) {
+              javdbCast.add(FilmFillCast(name: name));
+            }
+          }
+        }
+        if (cover.isEmpty) {
+          cover =
+              RegExp(
+                r'<img[^>]*src="([^"]+)"[^>]*title="[^"]*"',
+              ).firstMatch(html)?.group(1) ??
+              '';
+        }
+      }
+    } catch (_) {
+      // AVSOX 路失败留空（镜像常超时，如实不假装通）。
     }
   }
 

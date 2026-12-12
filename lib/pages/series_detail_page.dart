@@ -1448,6 +1448,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
                         ] else ...[
                           SliverToBoxAdapter(child: _hero()),
                           SliverToBoxAdapter(child: _episodeSection()),
+                          SliverToBoxAdapter(child: _dramaInfoCardBlock()),
                           SliverToBoxAdapter(child: _introSection()),
                           SliverToBoxAdapter(child: _reviewsSection()),
                           if (_detail.originalBook != null)
@@ -1696,6 +1697,73 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     } catch (_) {
       // 补全失败只影响增强信息，站内详情与播放照常。
     }
+  }
+
+  /// 短剧布局信息卡（2026-12-12 用户令：所有播放详情
+  /// 界面同一套信息卡）：短剧没有番号那套数据，有什么
+  /// 显什么——类别/演员取站详情真字段，取不到整行隐藏、
+  /// 整卡无行不占位。
+  Widget _dramaInfoCardBlock() {
+    final rows = <({String label, String value, String keyName})>[
+      if (_detail.categories.isNotEmpty)
+        (
+          label: '类别',
+          value: _detail.categories.join('、'),
+          keyName: 'drama-info-categories',
+        ),
+      if (_detail.cast.isNotEmpty)
+        (
+          label: '演员',
+          value: [for (final c in _detail.cast) c.actor].join('、'),
+          keyName: 'drama-info-cast',
+        ),
+    ];
+    if (rows.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Container(
+        key: const ValueKey('drama-info-card'),
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: moyiCardDecoration(radius: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final row in rows)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      width: 76,
+                      child: Text(
+                        '${row.label}：',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          height: 1.5,
+                          color: Colors.white54,
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        row.value,
+                        key: ValueKey(row.keyName),
+                        style: const TextStyle(
+                          fontSize: 13,
+                          height: 1.5,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   Widget _introSection() => SeriesDetailIntroSection(
@@ -2067,7 +2135,7 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
 
   /// 信息卡的行（只收真有值的）：照 TG 帖格式排——番号 /
   /// 发行日期 / 长度 / 导演 / 制作商 / 发行商 / 类别
-  /// （系列/评分在后；演员已在头区演员行，不重复摆）。
+  /// （有码/无码、演员同卡；系列/评分在后）。
   /// 拿到什么显什么，拿不到整行
   /// 隐藏不编造（2026-12-12 用户令）。
   List<({String label, String value, String keyName})> _filmInfoRows() {
@@ -2076,6 +2144,10 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
     final code = _filmCode;
     if (code.isNotEmpty) {
       rows.add((label: '番号', value: code, keyName: 'film-info-code'));
+    }
+    final censor = censorVerdictOf(code, fill: fill);
+    if (censor.isNotEmpty) {
+      rows.add((label: '有码/无码', value: censor, keyName: 'film-info-censor'));
     }
     if (fill != null && fill.releaseDate.isNotEmpty) {
       rows.add((
@@ -2123,6 +2195,14 @@ class _SeriesDetailPageState extends State<SeriesDetailPage> {
         label: '类别',
         value: categories.join('、'),
         keyName: 'film-info-categories',
+      ));
+    }
+    final castNames = [for (final a in _mergedCast()) a.name];
+    if (castNames.isNotEmpty) {
+      rows.add((
+        label: '演员',
+        value: castNames.join('、'),
+        keyName: 'film-info-cast',
       ));
     }
     if (fill != null && fill.series.isNotEmpty) {

@@ -296,6 +296,7 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
       provider: provider,
       client: _client,
       store: store,
+      pan115Chooser: false,
       onError: (message) {
         if (mounted) {
           ScaffoldMessenger.of(
@@ -542,7 +543,7 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
                         },
                       ),
                     ),
-                    child: const Text('登录码登录'),
+                    child: const Text('电视端登录（扫码）'),
                   ),
                 ],
                 if (!loggedIn && !yun139)
@@ -554,6 +555,37 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
                   OutlinedButton(
                     onPressed: () => _refreshYun139(provider),
                     child: const Text('刷新登录'),
+                  ),
+                if (loggedIn && provider is Pan115Provider)
+                  OutlinedButton(
+                    // 已登录（含过期凭证）也能换方式重登，
+                    // 不逼用户先清除登录（2026-12-12 用户令）。
+                    onPressed: () async {
+                      final store = _credentialStore;
+                      if (store == null) return;
+                      final ok = await startCloudDriveLogin(
+                        context,
+                        provider: provider,
+                        client: _client,
+                        store: store,
+                        onError: (message) {
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text(message)),
+                            );
+                          }
+                        },
+                      );
+                      if (ok && mounted) {
+                        await _refreshStations();
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('115网盘重新登录成功')),
+                          );
+                        }
+                      }
+                    },
+                    child: const Text('重新登录'),
                   ),
                 if (loggedIn && provider is Pan115Provider)
                   OutlinedButton(
