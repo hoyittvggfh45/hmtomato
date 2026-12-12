@@ -1465,7 +1465,7 @@ class TelegramMtprotoClient {
       ..int32(apiId)
       ..string('鸿蒙视界')
       ..string('HarmonyOS')
-      ..string('2026.12.95')
+      ..string('2026.12.96')
       ..string('zh')
       ..string('')
       ..string('zh')
