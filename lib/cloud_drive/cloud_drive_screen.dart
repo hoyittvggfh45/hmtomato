@@ -419,6 +419,7 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
     final yun139 = provider is Yun139Provider;
     final pikpakProvider = provider is PikPakProvider ? provider : null;
     final pikpak = pikpakProvider != null;
+    final guangya = provider is GuangyaProvider;
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       child: Padding(
@@ -463,7 +464,12 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
                     onPressed: () => _startLogin(provider),
                     child: const Text('邮箱登录'),
                   ),
-                if (!loggedIn && !yun139 && !pikpak)
+                if (!loggedIn && guangya)
+                  FilledButton(
+                    onPressed: () => _startLogin(provider),
+                    child: const Text('OAuth 授权登录'),
+                  ),
+                if (!loggedIn && !yun139 && !pikpak && !guangya)
                   FilledButton(
                     onPressed: () => _startLogin(provider),
                     child: const Text('扫码登录'),
@@ -546,7 +552,7 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
                     child: const Text('电视端登录（扫码）'),
                   ),
                 ],
-                if (!loggedIn && !yun139)
+                if (!loggedIn && !yun139 && !guangya)
                   OutlinedButton(
                     onPressed: () => _manualLogin(provider),
                     child: const Text('手动粘贴凭证'),
@@ -616,6 +622,14 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
                     onPressed: () => showPanOfflineDialog(
                       context,
                       initialTarget: PanOfflineTarget.pikpak,
+                    ),
+                    child: const Text('磁力离线下载'),
+                  ),
+                if (loggedIn && guangya)
+                  OutlinedButton(
+                    onPressed: () => showPanOfflineDialog(
+                      context,
+                      initialTarget: PanOfflineTarget.guangya,
                     ),
                     child: const Text('磁力离线下载'),
                   ),

@@ -53,13 +53,16 @@ typedef Pan115ClipboardReader = Future<String?> Function();
 /// 删除一条离线任务：回 true 才算真删成。
 typedef Pan115TaskDeleter = Future<bool> Function(Pan115OfflineTask task);
 
-/// 离线提交目标：115 / PikPak（额度分开记）。
-enum PanOfflineTarget { pan115, pikpak }
+/// 离线提交目标：按已登录网盘自动扩展（2026-12-12
+/// 用户令）：登入哪家出哪家档，档位行按本枚举顺序
+/// 自动排布不写死。额度各家分开记。
+enum PanOfflineTarget { pan115, pikpak, guangya }
 
 extension PanOfflineTargetLabel on PanOfflineTarget {
   String get label => switch (this) {
     PanOfflineTarget.pan115 => '115',
     PanOfflineTarget.pikpak => 'PikPak',
+    PanOfflineTarget.guangya => '光鸭',
   };
 }
 
@@ -100,6 +103,7 @@ class CloudPan115OfflinePage extends StatefulWidget {
     this.showProviderSwitch = false,
     this.initialTarget,
     this.pikpakSubmit,
+    this.guangyaSubmit,
     this.loadTargets,
     this.deleteTask,
   });
@@ -130,6 +134,10 @@ class CloudPan115OfflinePage extends StatefulWidget {
 
   /// PikPak 提交接缝（测试注入）；为空走凭证库 + provider。
   final Pan115MagnetSubmitter? pikpakSubmit;
+
+  /// 光鸭提交接缝（测试注入）；为空走默认实现（开放平台
+  /// 无离线接口时诚实报错，见 [_defaultGuangyaSubmit]）。
+  final Pan115MagnetSubmitter? guangyaSubmit;
 
   /// 已登录目标接缝（测试注入）；为空读凭证库。
   final PanOfflineTargetsLoader? loadTargets;
@@ -176,11 +184,24 @@ class CloudPan115OfflinePage extends StatefulWidget {
     }
   }
 
+  /// 光鸭离线：官方开放平台文档（2026-12-12 实取
+  /// app.guangyapan.com/pan/docs/open-api）接口清单里
+  /// 没有离线下载/磁力提交接口，只有文件列表/直链/建夹/
+  /// 移动/改名。登入光鸭后档位照常出现（用户令），提交
+  /// 时如实报错不假装提交成功；平台日后开放接口在此接。
+  static Future<Pan115SubmitResult> _defaultGuangyaSubmit(String url) async {
+    throw CloudDriveException(
+      '光鸭开放平台暂未提供离线下载接口，磁力无法提交到光鸭；'
+      '可改交 115 / PikPak，或在光鸭 App 内离线后回这里浏览播放',
+    );
+  }
+
   static Future<Set<PanOfflineTarget>> _defaultLoadTargets() async {
     final store = await CloudDriveFactory.credentialStore();
     return {
       if (store.load('pan115') != null) PanOfflineTarget.pan115,
       if (store.load('pikpak') != null) PanOfflineTarget.pikpak,
+      if (store.load('guangya') != null) PanOfflineTarget.guangya,
     };
   }
 
@@ -265,13 +286,16 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
       widget.submitMagnet ?? CloudPan115OfflinePage._defaultSubmit;
   Pan115MagnetSubmitter get _submitPikpak =>
       widget.pikpakSubmit ?? CloudPan115OfflinePage._defaultPikpakSubmit;
+  Pan115MagnetSubmitter get _submitGuangya =>
+      widget.guangyaSubmit ?? CloudPan115OfflinePage._defaultGuangyaSubmit;
 
   /// 提交分发：磁力批量与种子处理共用，按当前目标走
   /// 115 / PikPak（额度分开记，界面切换明示）。
-  Future<Pan115SubmitResult> _submit(String url) =>
-      _target == PanOfflineTarget.pikpak
-      ? _submitPikpak(url)
-      : _submit115(url);
+  Future<Pan115SubmitResult> _submit(String url) => switch (_target) {
+    PanOfflineTarget.pikpak => _submitPikpak(url),
+    PanOfflineTarget.guangya => _submitGuangya(url),
+    PanOfflineTarget.pan115 => _submit115(url),
+  };
 
   Pan115TaskDeleter get _deleteTask =>
       widget.deleteTask ?? CloudPan115OfflinePage._defaultDeleteTask;
@@ -312,9 +336,10 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
       final initial = widget.initialTarget;
       _target = initial != null && targets.contains(initial)
           ? initial
-          : targets.contains(PanOfflineTarget.pan115)
-          ? PanOfflineTarget.pan115
-          : PanOfflineTarget.pikpak;
+          : PanOfflineTarget.values.firstWhere(
+              targets.contains,
+              orElse: () => PanOfflineTarget.pan115,
+            );
     });
     if (targets.isEmpty) return;
     unawaited(_refresh());
@@ -713,15 +738,10 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
     }
     return SegmentedButton<PanOfflineTarget>(
       key: const ValueKey('pan-offline-target-switch'),
-      segments: const [
-        ButtonSegment(
-          value: PanOfflineTarget.pan115,
-          label: Text('115 离线'),
-        ),
-        ButtonSegment(
-          value: PanOfflineTarget.pikpak,
-          label: Text('PikPak 离线'),
-        ),
+      segments: [
+        for (final target in PanOfflineTarget.values)
+          if (targets.contains(target))
+            ButtonSegment(value: target, label: Text('${target.label} 离线')),
       ],
       selected: {_target},
       onSelectionChanged: (selection) => _switchTarget(selection.first),
@@ -740,7 +760,7 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
         padding: EdgeInsets.all(24),
         child: Center(
           child: Text(
-            '还没登录 115 或 PikPak 网盘。先在网盘区登录一家，'
+            '还没登录支持离线的网盘（115 / PikPak / 光鸭）。先在网盘区登录一家，'
             '再点头像用离线下载。',
             textAlign: TextAlign.center,
           ),
@@ -749,7 +769,7 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
     }
     final tasks = _tasks;
     final rows = tasks ?? const <Pan115OfflineTask>[];
-    final isPikpak = _target == PanOfflineTarget.pikpak;
+    final isPikpak = _target != PanOfflineTarget.pan115;
     return RefreshIndicator(
       onRefresh: _refresh,
       child: ListView(
@@ -876,12 +896,15 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
             ),
           ),
           if (isPikpak)
-            const Padding(
-              key: ValueKey('pan-offline-pikpak-note'),
+            Padding(
+              key: const ValueKey('pan-offline-pikpak-note'),
               padding: EdgeInsets.only(top: 4, bottom: 12),
               child: Text(
-                'PikPak 离线额度与 115 分开记；免费账号空间小，'
-                '大文件可能存不下。任务完成后在 PikPak 网盘里看。',
+                _target == PanOfflineTarget.guangya
+                    ? '光鸭开放平台暂未提供离线下载接口，磁力提交会如实报错；'
+                          '在光鸭 App 内离线完成后，可在光鸭网盘里浏览播放。'
+                    : 'PikPak 离线额度与 115 分开记；免费账号空间小，'
+                          '大文件可能存不下。任务完成后在 PikPak 网盘里看。',
               ),
             ),
           if (!isPikpak && tasks == null && _error == null)

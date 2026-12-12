@@ -430,7 +430,7 @@ void main() {
   });
 
   group('登入中心网盘区', () {
-    testWidgets('五家行渲染：未登录态显示名 + 未登录 + 登录钮', (tester) async {
+    testWidgets('七家行渲染：未登录态显示名 + 未登录 + 登录钮', (tester) async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
       final store = CloudCredentialStore(prefs);
@@ -444,11 +444,11 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      for (final name in ['115网盘', '夸克网盘', '阿里云盘', '百度网盘', '移动云盘']) {
+      for (final name in ['115网盘', '夸克网盘', '阿里云盘', '百度网盘', '移动云盘', 'PikPak网盘', '光鸭云盘']) {
         expect(find.text(name), findsOneWidget);
       }
-      expect(find.text('未登录'), findsNWidgets(5));
-      expect(find.widgetWithText(FilledButton, '登录'), findsNWidgets(5));
+      expect(find.text('未登录'), findsNWidgets(7));
+      expect(find.widgetWithText(FilledButton, '登录'), findsNWidgets(7));
     });
 
     testWidgets('已登录行显示昵称与退出钮', (tester) async {
@@ -475,7 +475,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('已登录 · 夸克昵称'), findsOneWidget);
       expect(find.widgetWithText(OutlinedButton, '退出'), findsOneWidget);
-      expect(find.text('未登录'), findsNWidgets(4));
+      expect(find.text('未登录'), findsNWidgets(6));
     });
   });
 }

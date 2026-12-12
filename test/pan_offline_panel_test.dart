@@ -267,4 +267,24 @@ void main() {
     expect(deleteCalls, 0);
     expect(find.text('排队.mkv'), findsOneWidget);
   });
+
+  testWidgets('档位自动扩展：三家都登录出三档含光鸭', (tester) async {
+    await _openPanel(
+      tester,
+      targets: const {
+        PanOfflineTarget.pan115,
+        PanOfflineTarget.pikpak,
+        PanOfflineTarget.guangya,
+      },
+    );
+    expect(find.text('115 离线'), findsOneWidget);
+    expect(find.text('PikPak 离线'), findsOneWidget);
+    expect(find.text('光鸭 离线'), findsOneWidget);
+  });
+
+  testWidgets('只登录光鸭：单档光鸭并注明无离线接口', (tester) async {
+    await _openPanel(tester, targets: const {PanOfflineTarget.guangya});
+    expect(find.text('离线到 光鸭'), findsOneWidget);
+    expect(find.textContaining('暂未提供离线下载接口'), findsOneWidget);
+  });
 }
