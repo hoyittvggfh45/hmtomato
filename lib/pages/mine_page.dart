@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../models/media_item.dart';
 import '../models/reading_stats.dart';
@@ -12,6 +11,7 @@ import '../widgets/home/home_shelf.dart';
 import '../widgets/mine/mine_entries.dart';
 import '../widgets/mine/mine_heatmap.dart';
 import '../widgets/mine/plugin_market_xp.dart';
+import '../widgets/mine/rainbow_gear_button.dart';
 import '../widgets/mine/mine_summary.dart';
 import '../widgets/mine/mine_top_books.dart';
 import '../widgets/series_detail/moyi_detail_theme.dart';
@@ -130,9 +130,10 @@ class _MinePageState extends State<MinePage> {
         scrolledUnderElevation: 0,
         foregroundColor: moyiInkNow,
         actions: [
-          IconButton(
-            tooltip: '应用设置',
-            icon: const Icon(LucideIcons.settings, size: 21),
+          // 设置齿轮旋转发光七彩祥云圈：默认原始主题浅底下
+          // 白齿轮撞色看不见（2026-12-12 用户报障），深盘垫底
+          // + 七彩光圈，任何背景都看得见。
+          RainbowGearButton(
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute<void>(builder: (_) => const SettingsPage()),
