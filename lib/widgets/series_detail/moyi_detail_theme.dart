@@ -183,9 +183,10 @@ TextStyle moyiGoldLineStyle = TextStyle(
   color: moyiGold,
 );
 
-/// 剧照背景：剧照原图整幅显示，**不模糊**（不用 BackdropFilter /
-/// ImageFilter.blur），只盖一层深紫蓝渐变罩保证文字可读：顶部半透、
-/// 中部透出剧照、下缘收进深紫底。
+/// 剧照背景：剧照/海报原图**完整显示全貌、清晰不模糊**
+/// （2026-12-12 用户令：背景图放大裁切看不了全面貌、不要模糊）——
+/// 主图 contain 按比例整图放进页面顶部，不放大不裁切；图外留白
+/// 由深紫蓝渐变底补齐，再盖一层深色渐变罩保证文字可读。
 ///
 /// [imageUrl] 为空时只画深紫蓝渐变底。调用方按「剧照优先、海报回落」
 /// 算好地址传进来。
@@ -203,23 +204,26 @@ class MoyiDetailBackground extends StatelessWidget {
   Widget build(BuildContext context) {
     return Stack(
       children: [
+        // 渐变底先行：主图完整显示后图外留白由此补齐（纯色/
+        // 渐变，不模糊延展）。
         Positioned.fill(
-          child: imageUrl.isEmpty
-              ? DecoratedBox(
-                  decoration: BoxDecoration(gradient: moyiPageGradient),
-                )
-              : CachedNetworkImage(
-                  key: const ValueKey('moyi-detail-background-image'),
-                  imageUrl: imageUrl,
-                  fit: BoxFit.cover,
-                  errorWidget: (_, _, _) => DecoratedBox(
-                    decoration: BoxDecoration(gradient: moyiPageGradient),
-                  ),
-                  placeholder: (_, _) => DecoratedBox(
-                    decoration: BoxDecoration(gradient: moyiPageGradient),
-                  ),
-                ),
+          child: DecoratedBox(
+            decoration: BoxDecoration(gradient: moyiPageGradient),
+          ),
         ),
+        if (imageUrl.isNotEmpty)
+          Positioned.fill(
+            child: CachedNetworkImage(
+              key: const ValueKey('moyi-detail-background-image'),
+              imageUrl: imageUrl,
+              // contain 整图全貌、顶部对齐：横图按宽适配、
+              // 竖海报按高适配，都不放大裁切。
+              fit: BoxFit.contain,
+              alignment: Alignment.topCenter,
+              errorWidget: (_, _, _) => const SizedBox.shrink(),
+              placeholder: (_, _) => const SizedBox.shrink(),
+            ),
+          ),
         // 深色渐变罩：只用渐变，不用模糊；剧照在中上部完整透出来。
         const Positioned.fill(
           child: DecoratedBox(

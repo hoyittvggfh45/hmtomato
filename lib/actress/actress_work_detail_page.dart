@@ -2751,14 +2751,21 @@ class _ActressWorkDetailPageState extends State<ActressWorkDetailPage> {
         ),
       );
     }
-    // 网盘版式背景：本片剧照/海报整幅垫底 + 深色渐变罩，
+    // 网盘版式背景：本片剧照/海报完整显示全貌、清晰不模糊
+    // （2026-12-12 用户令：放大裁切看不了全面貌、不要模糊），
+    // contain 顶对齐，图外留白由纯色底 + 深色渐变罩补齐，
     // 与网盘/影视详情同一呈现（无图回落纯色底）。
     final backdrop = _stills.isNotEmpty ? _stills.first : _poster;
     return Stack(
       children: [
+        Positioned.fill(child: ColoredBox(color: Neon.bg)),
         if (backdrop.isNotEmpty)
           Positioned.fill(
-            child: ActressNetImage(url: backdrop, fit: BoxFit.cover),
+            child: ActressNetImage(
+              url: backdrop,
+              fit: BoxFit.contain,
+              alignment: Alignment.topCenter,
+            ),
           ),
         Positioned.fill(
           child: DecoratedBox(

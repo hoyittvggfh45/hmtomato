@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:fqapp/services/site_recycle_bin.dart';
 import 'package:fqapp/widgets/site_grid_dialog.dart';
 
-/// 切换站点弹窗（两区版）测试：区签切区、左右滑切区、空区提示、
-/// 搜索只过滤活动区、长按删/藏接线、当前站回落纯函数。
+/// 切换站点弹窗测试：成人/普通两区、区签切区、左右滑切区、
+/// 搜索跨区、长按编辑态卸载进回收站、当前站回落纯函数。
 
 const _entries = <SiteGridEntry>[
   (
@@ -102,12 +105,18 @@ Future<void> _pumpHost(WidgetTester tester, _Host host) async {
 }
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    SiteRecycleBin.instance.entries.value = const [];
+  });
   group('区签与切区', () {
     testWidgets('区签带站数，点签切区', (tester) async {
       await _pumpHost(tester, const _Host());
       await _openDialog(tester);
 
-      expect(find.text('内置区（3）'), findsOneWidget);
+      expect(find.text('普通影视区（4）'), findsOneWidget);
+      expect(find.text('成人区（1）'), findsOneWidget);
+      expect(find.text('内置区（2）'), findsOneWidget);
       expect(find.text('导入区（2）'), findsOneWidget);
       expect(find.text('红果短剧'), findsOneWidget);
       expect(find.text('导入影视站'), findsNothing);
@@ -148,7 +157,11 @@ void main() {
 
       expect(find.text('短剧 1'), findsOneWidget);
       expect(find.text('视频 1'), findsOneWidget);
-      expect(find.text('午夜 1'), findsOneWidget);
+      // 午夜组是成人区，普通影视区不显示；切成人区才有。
+      expect(find.text('午夜 1'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('site-grid-adult-adult')));
+      await tester.pumpAndSettle();
+      expect(find.text('午夜内置'), findsOneWidget);
     });
 
     testWidgets('导入区空时给去处提示', (tester) async {
@@ -168,47 +181,37 @@ void main() {
       );
       await _openDialog(tester);
 
-      expect(
-        find.text('导入区还没有站，去「站源管理」导入一个'),
-        findsOneWidget,
-      );
+      expect(find.text('导入区还没有站，去「站源管理」导入一个'), findsOneWidget);
     });
   });
 
   group('搜索', () {
-    testWidgets('搜索只过滤活动区，不跨区拉站', (tester) async {
+    testWidgets('搜索跨成人/普通与来源区', (tester) async {
       await _pumpHost(tester, const _Host());
       await _openDialog(tester);
 
+      // 当前在普通影视区+内置区，搜导入区的站也能命中。
       await tester.enterText(
         find.byKey(const ValueKey('site-grid-search')),
         '导入影视站',
       );
       await tester.pumpAndSettle();
-      // 内置区里没有匹配的站。站名用行 key 断言：find.text 也会命中
-      // 搜索框里的输入文本（EditableText），不能用来判站名在不在。
-      expect(find.text('没有匹配的站点'), findsOneWidget);
-      expect(
-        find.byKey(const ValueKey('site-grid-row-i-video')),
-        findsNothing,
-      );
-
-      // 切到导入区：同一查询在新区里命中，不用重输。
-      await tester.tap(find.byKey(const ValueKey('site-grid-zone-import')));
-      await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('site-grid-row-i-video')),
         findsOneWidget,
       );
-      expect(
-        find.byKey(const ValueKey('site-grid-row-i-drama')),
-        findsNothing,
+      // 搜成人区的站也跨区命中。
+      await tester.enterText(
+        find.byKey(const ValueKey('site-grid-search')),
+        '午夜内置',
       );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('site-grid-row-b-mid')), findsOneWidget);
     });
   });
 
-  group('长按删/藏', () {
-    testWidgets('长按导入站弹删除确认，确认后调回调并摘行', (tester) async {
+  group('长按编辑态与回收站', () {
+    testWidgets('长按进编辑态，点卸载角标进回收站，可恢复', (tester) async {
       final deleted = <SiteGridEntry>[];
       await _pumpHost(
         tester,
@@ -222,73 +225,72 @@ void main() {
       );
       await _openDialog(tester);
 
+      await tester.ensureVisible(find.text('导入影视站'));
+      await tester.pumpAndSettle();
       await tester.longPress(find.text('导入影视站'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      // 编辑态：卸载角标出现。
+      expect(
+        find.byKey(const ValueKey('site-grid-uninstall-i-video')),
+        findsOneWidget,
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('site-grid-uninstall-i-video')),
+      );
+      await tester.pump(const Duration(milliseconds: 400));
       expect(find.text('删除导入站'), findsOneWidget);
-      expect(find.text('删除'), findsOneWidget);
 
       await tester.tap(
         find.byKey(const ValueKey('site-grid-delete-confirm-ok')),
       );
-      await tester.pumpAndSettle();
-      expect(deleted.map((e) => e.id), ['i-video']);
+      await tester.pump(const Duration(milliseconds: 400));
+      // 进回收站软删：真删回调还没调，列表消失。
+      expect(deleted, isEmpty);
       expect(find.text('导入影视站'), findsNothing);
-      expect(find.text('导入短剧站'), findsOneWidget);
-      // 弹窗还开着，站数跟着变。
-      expect(find.text('导入区（1）'), findsOneWidget);
-    });
+      expect(SiteRecycleBin.instance.count, 1);
 
-    testWidgets('长按内置站弹隐藏确认，确认后调回调、行摘掉站不删',
-        (tester) async {
-      final handled = <SiteGridEntry>[];
-      await _pumpHost(
-        tester,
-        _Host(
-          onDeleteSite: (entry) async {
-            handled.add(entry);
-            return true;
-          },
-        ),
-      );
-      await _openDialog(tester);
-
-      await tester.longPress(find.text('内置影视'));
+      // 点回收站弹窗口，恢复回原位置。
+      await tester.tap(find.byKey(const ValueKey('site-grid-edit-toggle')));
       await tester.pumpAndSettle();
-      // 2026-12-08：内置站已是可装卸模块，确认框写「卸载内置站点」。
-      expect(find.text('卸载内置站点'), findsOneWidget);
-      expect(find.text('卸载'), findsOneWidget);
-
+      await tester.tap(find.byKey(const ValueKey('site-grid-recycle-bin')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('site-recycle-bin-dialog')),
+        findsOneWidget,
+      );
       await tester.tap(
-        find.byKey(const ValueKey('site-grid-delete-confirm-ok')),
+        find.byKey(const ValueKey('site-recycle-restore-i-video')),
       );
       await tester.pumpAndSettle();
-      expect(handled.map((e) => e.id), ['b-video']);
-      expect(handled.single.zone, SiteGridZone.builtin);
-      expect(find.text('内置影视'), findsNothing);
-      expect(find.text('内置区（2）'), findsOneWidget);
+      expect(SiteRecycleBin.instance.count, 0);
+      await tester.tap(find.text('关闭'));
+      await tester.pumpAndSettle();
+      expect(find.text('导入影视站'), findsOneWidget);
     });
 
-    testWidgets('确认框点取消不调回调、不摘行', (tester) async {
-      var called = false;
+    testWidgets('确认框点取消不进回收站、不摘行', (tester) async {
       await _pumpHost(
         tester,
         _Host(
           initialZone: SiteGridZone.import,
-          onDeleteSite: (_) async {
-            called = true;
-            return true;
-          },
+          onDeleteSite: (_) async => true,
         ),
       );
       await _openDialog(tester);
 
-      await tester.longPress(find.text('导入影视站'));
+      await tester.ensureVisible(find.text('导入影视站'));
       await tester.pumpAndSettle();
+      await tester.longPress(find.text('导入影视站'));
+      await tester.pump();
+      await tester.tap(
+        find.byKey(const ValueKey('site-grid-uninstall-i-video')),
+      );
+      await tester.pump(const Duration(milliseconds: 400));
       await tester.tap(
         find.byKey(const ValueKey('site-grid-delete-confirm-cancel')),
       );
-      await tester.pumpAndSettle();
-      expect(called, isFalse);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(SiteRecycleBin.instance.count, 0);
       expect(find.text('导入影视站'), findsOneWidget);
     });
 
@@ -296,7 +298,8 @@ void main() {
       await _pumpHost(tester, const _Host());
       await _openDialog(tester);
 
-      // 站卡改版后（封面区 + 站名）单卡更高，第三组要先滚到位再点。
+      await tester.tap(find.byKey(const ValueKey('site-grid-adult-adult')));
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('午夜内置'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('午夜内置'));
@@ -309,17 +312,11 @@ void main() {
 
   group('resolveCurrentSiteId', () {
     test('当前站在表里就留着', () {
-      expect(
-        resolveCurrentSiteId('b', ['a', 'b', 'c']),
-        'b',
-      );
+      expect(resolveCurrentSiteId('b', ['a', 'b', 'c']), 'b');
     });
 
     test('当前站不在表里就回落首站', () {
-      expect(
-        resolveCurrentSiteId('gone', ['a', 'b']),
-        'a',
-      );
+      expect(resolveCurrentSiteId('gone', ['a', 'b']), 'a');
     });
 
     test('表空了回 null，调用方保留旧站', () {

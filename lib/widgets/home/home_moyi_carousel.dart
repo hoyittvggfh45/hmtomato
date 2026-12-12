@@ -52,7 +52,7 @@ List<MediaItem> moyiHeroMixedItems({
 }
 
 /// hero 预览状态机（纯逻辑口径，widget 按此驱动）：
-/// idle 海报 → resolving 取流 → playing 静音播 10 秒 → 推进下一张；
+/// idle 海报 → resolving 取流 → playing 静音播 30 秒 → 推进下一张；
 /// resolving/playing 失败或超时 → failed 海报并恢复 5 秒自动翻页。
 enum HeroPreviewPhase { idle, resolving, playing, failed }
 
@@ -61,7 +61,8 @@ int heroPreviewNextPage(int page, int count) =>
     count <= 1 ? page : (page + 1) % count;
 
 const Duration kHeroPreviewSettle = Duration(milliseconds: 600);
-const Duration kHeroPreviewPlay = Duration(seconds: 10);
+/// 轮播预览时长（2026-12-12 用户令 10 秒→30 秒，与列表预览同口径）。
+const Duration kHeroPreviewPlay = Duration(seconds: 30);
 const Duration kHeroAutoAdvance = Duration(seconds: 5);
 
 /// hero 取流超时：轮播条目来自随机冷站（短剧+影视混合），详情→第一集

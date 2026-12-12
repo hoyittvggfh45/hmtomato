@@ -36,6 +36,7 @@ import 'cloud_drive_stations.dart';
 import 'cloud_pikpak_share_page.dart';
 import 'cloud_provider_139.dart';
 import 'cloud_provider_pikpak.dart';
+import 'cloud_provider_telegram.dart';
 import 'cloud_providers.dart';
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
 
@@ -47,6 +48,8 @@ const _verifyNotes = <String, String>{
   'baidu': '扫码接口已实测；文件浏览与播放需真账号验证',
   'yun139': '短信登录；文件浏览与播放需真账号验证',
   'pikpak': '邮箱登录/分享解析；免登录分享列文件已实测，登录与播放需真账号验证。免费账号空间小、限速',
+  'telegram':
+      '手机号验证码登录（api_id/api_hash 自填）；收藏夹/频道当文件夹浏览播放。第三方客户端登录有封号风险，见登录弹窗说明。真账号未验',
 };
 
 /// 115 上传的选文件结果：本地路径 + 显示名（路径拿不到时为空串）。
@@ -420,6 +423,7 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
     final pikpakProvider = provider is PikPakProvider ? provider : null;
     final pikpak = pikpakProvider != null;
     final guangya = provider is GuangyaProvider;
+    final telegram = provider is TelegramProvider;
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
       child: Padding(
@@ -469,7 +473,12 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
                     onPressed: () => _startLogin(provider),
                     child: const Text('OAuth 授权登录'),
                   ),
-                if (!loggedIn && !yun139 && !pikpak && !guangya)
+                if (!loggedIn && telegram)
+                  FilledButton(
+                    onPressed: () => _startLogin(provider),
+                    child: const Text('手机号登录'),
+                  ),
+                if (!loggedIn && !yun139 && !pikpak && !guangya && !telegram)
                   FilledButton(
                     onPressed: () => _startLogin(provider),
                     child: const Text('扫码登录'),
@@ -552,7 +561,7 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
                     child: const Text('电视端登录（扫码）'),
                   ),
                 ],
-                if (!loggedIn && !yun139 && !guangya)
+                if (!loggedIn && !yun139 && !guangya && !telegram)
                   OutlinedButton(
                     onPressed: () => _manualLogin(provider),
                     child: const Text('手动粘贴凭证'),
@@ -576,9 +585,9 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
                         store: store,
                         onError: (message) {
                           if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text(message)),
-                            );
+                            ScaffoldMessenger.of(
+                              context,
+                            ).showSnackBar(SnackBar(content: Text(message)));
                           }
                         },
                       );
@@ -611,10 +620,8 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
                   ),
                 if (pikpak)
                   OutlinedButton(
-                    onPressed: () => openPikPakShare(
-                      context,
-                      provider: pikpakProvider,
-                    ),
+                    onPressed: () =>
+                        openPikPakShare(context, provider: pikpakProvider),
                     child: const Text('打开分享链接'),
                   ),
                 if (loggedIn && pikpak)
@@ -630,6 +637,14 @@ class _CloudDriveBodyState extends State<CloudDriveBody> {
                     onPressed: () => showPanOfflineDialog(
                       context,
                       initialTarget: PanOfflineTarget.guangya,
+                    ),
+                    child: const Text('磁力离线下载'),
+                  ),
+                if (loggedIn && telegram)
+                  OutlinedButton(
+                    onPressed: () => showPanOfflineDialog(
+                      context,
+                      initialTarget: PanOfflineTarget.telegram,
                     ),
                     child: const Text('磁力离线下载'),
                   ),

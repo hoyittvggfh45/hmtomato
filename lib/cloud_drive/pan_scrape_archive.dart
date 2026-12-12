@@ -190,6 +190,9 @@ const panDriveMoveCapability = <String, bool>{
   'baidu': true,
   'yun139': true,
   'pikpak': true,
+  // 光鸭/TG：TG 无文件夹移动概念，刮削归档移动跳过（刮削本身走通用链）。
+  'guangya': false,
+  'telegram': false,
 };
 
 /// 真实移动执行器接口。树内实现是

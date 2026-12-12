@@ -37,6 +37,7 @@ import 'cloud_drive_types.dart';
 import 'cloud_m115_crypto.dart';
 import 'cloud_provider_139.dart';
 import 'cloud_provider_pikpak.dart';
+import 'cloud_provider_telegram.dart';
 
 /// 网盘侧的错误（面向用户的中文消息，由引擎转成 AppFailure）。
 class CloudDriveException implements Exception {
@@ -5146,6 +5147,7 @@ List<CloudDriveProvider> createCloudDriveProviders() => [
   Yun139Provider(),
   PikPakProvider(),
   GuangyaProvider(),
+  TelegramProvider(),
 ];
 
 /// 网盘 id → 显示名（界面与站点注册共用）。
@@ -5157,4 +5159,5 @@ const cloudDriveDisplayNames = <String, String>{
   'yun139': '移动云盘',
   'guangya': '光鸭云盘',
   'pikpak': 'PikPak网盘',
+  'telegram': 'TG网盘',
 };

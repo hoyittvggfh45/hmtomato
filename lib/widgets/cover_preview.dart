@@ -128,7 +128,7 @@ abstract class _CoverPreviewEntry {
 }
 
 /// 封面预览层：叠在封面图上，协调器给名额时卡内静音播片头
-/// （10 秒回卷循环），滚出/离页/切后台/关开关立即停播释放，
+/// （30 秒回卷循环，2026-12-12 用户令由 10 秒加长），滚出/离页/切后台/关开关立即停播释放，
 /// 取流失败留封面并进冷却。成人卡同样预览（门禁在进区层）。
 class CoverPreviewLayer extends StatefulWidget {
   const CoverPreviewLayer({

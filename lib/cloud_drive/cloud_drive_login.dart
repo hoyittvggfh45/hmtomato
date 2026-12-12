@@ -30,6 +30,7 @@ import 'cloud_drive_factory.dart';
 import 'cloud_drive_stations.dart';
 import 'cloud_provider_139.dart';
 import 'cloud_provider_pikpak.dart';
+import 'cloud_provider_telegram.dart';
 import 'cloud_providers.dart';
 import 'qr_code_widget.dart';
 import 'package:fqapp/widgets/xp/xp_dialog.dart';
@@ -65,6 +66,12 @@ Future<bool> startCloudDriveLogin(
       barrierDismissible: false,
       builder: (context) =>
           PikPakLoginDialog(provider: provider, client: client),
+    );
+  } else if (provider is TelegramProvider) {
+    credentials = await showDialog<CloudCredentials>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => TelegramLoginDialog(provider: provider),
     );
   } else if (provider is GuangyaProvider) {
     credentials = await showDialog<CloudCredentials>(
@@ -822,7 +829,8 @@ class _Pan115PasswordLoginDialogState extends State<Pan115PasswordLoginDialog> {
       String codeId,
       String ssoMode,
       String message,
-    }) result;
+    })
+    result;
     try {
       result = await widget.provider.loginWithPassword(
         widget.client,
@@ -2479,6 +2487,204 @@ class _PikPakLoginDialogState extends State<PikPakLoginDialog> {
           onPressed: _busy ? null : _login,
           child: Text(_busy ? '登录中…' : '登录'),
         ),
+      ],
+    );
+  }
+}
+
+/// TG 网盘登录弹窗：api_id/api_hash（自填）+ 手机号验证码 +
+/// 两步验证密码。风险提示常驻弹窗（telegramRiskNote）。
+class TelegramLoginDialog extends StatefulWidget {
+  const TelegramLoginDialog({super.key, required this.provider});
+
+  final TelegramProvider provider;
+
+  @override
+  State<TelegramLoginDialog> createState() => _TelegramLoginDialogState();
+}
+
+class _TelegramLoginDialogState extends State<TelegramLoginDialog> {
+  final _apiId = TextEditingController();
+  final _apiHash = TextEditingController();
+  final _phone = TextEditingController();
+  final _code = TextEditingController();
+  final _password = TextEditingController();
+  TelegramLoginFlow? _flow;
+  bool _busy = false;
+  bool _codeSent = false;
+  bool _needPassword = false;
+  String _status = '';
+
+  @override
+  void dispose() {
+    _apiId.dispose();
+    _apiHash.dispose();
+    _phone.dispose();
+    _code.dispose();
+    _password.dispose();
+    unawaited(_flow?.dispose() ?? Future.value());
+    super.dispose();
+  }
+
+  Future<void> _sendCode() async {
+    if (_busy) return;
+    final apiId = int.tryParse(_apiId.text.trim()) ?? 0;
+    final apiHash = _apiHash.text.trim();
+    final phone = _phone.text.trim();
+    if (apiId <= 0 || apiHash.isEmpty) {
+      setState(() => _status = '先填 api_id 和 api_hash（my.telegram.org 申请）');
+      return;
+    }
+    if (!phone.startsWith('+') || phone.length < 8) {
+      setState(() => _status = '手机号带国家码，如 +8613800000000');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _status = '正在连接 Telegram 并发送验证码…';
+    });
+    try {
+      await _flow?.dispose();
+      final flow = TelegramLoginFlow(
+        apiId: apiId,
+        apiHash: apiHash,
+        phone: phone,
+      );
+      _flow = flow;
+      await flow.sendCode();
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _codeSent = true;
+        _status = flow.codeHint;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _status = cloudDriveErrorMessage(e, '发送验证码失败，请检查网络后重试');
+      });
+    }
+  }
+
+  Future<void> _signIn() async {
+    final flow = _flow;
+    if (_busy || flow == null) return;
+    setState(() {
+      _busy = true;
+      _status = '正在登录…';
+    });
+    try {
+      final credentials = _needPassword
+          ? await flow.checkPassword(_password.text)
+          : await flow.signIn(_code.text);
+      if (!mounted) return;
+      Navigator.of(context).pop(credentials);
+    } on TelegramPasswordNeeded {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _needPassword = true;
+        _status = '账号开了两步验证，请输入两步验证密码';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _status = cloudDriveErrorMessage(e, '登录失败，请检查后重试');
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return XpAlertDialog(
+      title: const Text('手机号登录TG网盘'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(telegramRiskNote),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('telegram-api-id'),
+              controller: _apiId,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                labelText: 'api_id（自己申请）',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('telegram-api-hash'),
+              controller: _apiHash,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                labelText: 'api_hash（自己申请）',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('telegram-phone'),
+              controller: _phone,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                labelText: '手机号（带国家码，如 +86…）',
+              ),
+            ),
+            if (_codeSent && !_needPassword) ...[
+              const SizedBox(height: 12),
+              TextField(
+                key: const ValueKey('telegram-code'),
+                controller: _code,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  border: OutlineInputBorder(),
+                  labelText: '验证码',
+                ),
+                onSubmitted: (_) => _signIn(),
+              ),
+            ],
+            if (_needPassword) ...[
+              const SizedBox(height: 12),
+              TextField(
+                key: const ValueKey('telegram-password'),
+                controller: _password,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  border: OutlineInputBorder(),
+                  labelText: '两步验证密码',
+                ),
+                onSubmitted: (_) => _signIn(),
+              ),
+            ],
+            if (_status.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(_status, style: Theme.of(context).textTheme.bodySmall),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        if (!_codeSent)
+          FilledButton(
+            key: const ValueKey('telegram-send-code'),
+            onPressed: _busy ? null : _sendCode,
+            child: Text(_busy ? '发送中…' : '发送验证码'),
+          )
+        else
+          FilledButton(
+            key: const ValueKey('telegram-sign-in'),
+            onPressed: _busy ? null : _signIn,
+            child: Text(_busy ? '登录中…' : '登录'),
+          ),
       ],
     );
   }

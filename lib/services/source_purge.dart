@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'site_category.dart';
+import 'site_recycle_bin.dart';
 import 'source_detect.dart';
 import 'source_registry.dart';
 
@@ -17,7 +19,8 @@ import 'source_registry.dart';
 /// - 整批多数站都是连接类失败时按断网论，整批不删（防断网
 ///   一键清库）；
 /// - 内置站（内置实现/站点库行/种子行）只报告不自动删，坏站
-///   走现行失效角标口径；导入/自定义站判死自动卸载删除，
+///   走现行失效角标口径；导入/自定义站判死自动卸载进回收站
+///   （2026-12-12 用户令：可恢复，清空回收站才真删），
 ///   出清单报告（删了哪些、原因），中途可停、已删如实列。
 enum PurgeVerdict { alive, dead, unknown }
 
@@ -25,8 +28,7 @@ enum PurgeVerdict { alive, dead, unknown }
 PurgeVerdict purgeVerdictOf(List<DetectOutcome> rounds) {
   if (rounds.isEmpty) return PurgeVerdict.unknown;
   for (final outcome in rounds) {
-    if (outcome.state == DetectState.ok ||
-        outcome.state == DetectState.part) {
+    if (outcome.state == DetectState.ok || outcome.state == DetectState.part) {
       return PurgeVerdict.alive;
     }
   }
@@ -111,15 +113,14 @@ class PurgeReport {
   /// 整批连接失败占比过高、按断网论整批不删。
   final bool networkAbort;
 
-  List<PurgeSiteReport> get deleted =>
-      sites.where((s) => s.deleted).toList();
+  List<PurgeSiteReport> get deleted => sites.where((s) => s.deleted).toList();
 
   String get summaryText {
     final lines = <String>[
       if (networkAbort) '多数站点连接失败，疑似断网，本轮不删除任何站点',
       if (cancelled) '检测已中途停止，以下为已完成部分',
-      '共检测 ${sites.length} 个站，自动卸载删除 ${deleted.length} 个',
-      for (final site in deleted) '已删除：${site.entry.name}（${site.reason}）',
+      '共检测 ${sites.length} 个站，自动卸载进回收站 ${deleted.length} 个（站点列表回收站可恢复）',
+      for (final site in deleted) '已移入回收站：${site.entry.name}（${site.reason}）',
       for (final site in sites)
         if (!site.deleted && site.verdict == PurgeVerdict.dead)
           '判死未删（内置站只报告）：${site.entry.name}（${site.reason}）',
@@ -215,9 +216,7 @@ class SourcePurgeService {
       }
     }
 
-    final lanes = targets.length < concurrency
-        ? targets.length
-        : concurrency;
+    final lanes = targets.length < concurrency ? targets.length : concurrency;
     if (lanes > 0) {
       await Future.wait([for (var i = 0; i < lanes; i++) worker()]);
     }
@@ -256,10 +255,26 @@ class SourcePurgeService {
       );
     }
     if (toDelete.isNotEmpty) {
-      final delete =
-          deleteBatch ??
-          (ids) => SourceRegistry.instance.removeCustomBatch(ids);
-      await delete(toDelete);
+      if (deleteBatch != null) {
+        await deleteBatch(toDelete);
+      } else {
+        // 默认进回收站软删（可恢复），清空回收站才真删。
+        final now = DateTime.now().millisecondsSinceEpoch;
+        await SiteRecycleBin.instance.addAll([
+          for (final entry in targets)
+            if (toDelete.contains(entry.id))
+              SiteRecycleEntry(
+                id: entry.id,
+                name: entry.name,
+                zone: 'import',
+                group: siteGridAutoAdult(name: entry.name, groupIsAdult: false)
+                    ? 'adultFilmOther'
+                    : 'video',
+                origin: '源检测自动删除',
+                deletedAtMs: now,
+              ),
+        ]);
+      }
     }
     return PurgeReport(
       sites: reports,

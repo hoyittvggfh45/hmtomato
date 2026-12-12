@@ -8,7 +8,9 @@ import '../hiker/hiker_sites.dart';
 import '../services/site_id_utils.dart';
 import '../services/idj_plugin_store.dart';
 import '../services/playlet_share.dart';
+import '../services/site_category.dart';
 import '../services/site_detect_batch.dart';
+import '../services/site_recycle_bin.dart';
 import '../services/site_health.dart';
 import '../services/site_thumb_cache.dart';
 import '../services/source_registry.dart';
@@ -333,6 +335,374 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
   /// 批量选中态的强调色（深底上够亮，与底部删除钮同色系）。
   static const _batchAccent = Color(0xFFE5484D);
 
+  // --- 成人区/普通影视区 + 编辑态 + 回收站（2026-12-12 用户令）---
+  SiteGridLayout _layout = SiteGridLayout();
+  bool _adultZone = false;
+  bool _editMode = false;
+
+  bool _groupIsAdult(SiteGridGroup group) =>
+      group == SiteGridGroup.midnight ||
+      group == SiteGridGroup.adultFilmPy ||
+      group == SiteGridGroup.adultFilmJar ||
+      group == SiteGridGroup.adultFilmBook ||
+      group == SiteGridGroup.adultFilmOther ||
+      group == SiteGridGroup.adultNovel ||
+      group == SiteGridGroup.adultAudio ||
+      group == SiteGridGroup.adultComic;
+
+  bool _isAdultEntry(SiteGridEntry entry) => _layout.isAdult(
+    id: entry.id,
+    name: entry.name,
+    groupIsAdult: _groupIsAdult(entry.group),
+  );
+
+  /// 可见条目：回收站里的不显示，一键整理隐藏的重复站不显示。
+  List<SiteGridEntry> get _visibleEntries {
+    final recycled = SiteRecycleBin.instance.ids;
+    return [
+      for (final entry in _entries)
+        if (!recycled.contains(entry.id) &&
+            !_layout.hiddenDuplicates.contains(entry.id))
+          entry,
+    ];
+  }
+
+  int _adultCount(bool adult) =>
+      _visibleEntries.where((entry) => _isAdultEntry(entry) == adult).length;
+
+  Future<void> _loadLayoutAndRecycle() async {
+    final layout = await SiteGridLayoutStore.load();
+    await SiteRecycleBin.instance.load();
+    if (!mounted) return;
+    setState(() => _layout = layout);
+    // 打开自动定位当前站：跨成人/普通区先切到所在区再滚动高亮。
+    final focusId = _focusTarget;
+    if (focusId != null) {
+      for (final entry in _visibleEntries) {
+        if (entry.id != focusId) continue;
+        final adult = _isAdultEntry(entry);
+        if (adult != _adultZone) {
+          setState(() => _adultZone = adult);
+        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _scrollToFocus();
+        });
+        break;
+      }
+    }
+  }
+
+  Future<void> _saveLayout() => SiteGridLayoutStore.save(_layout);
+
+  /// 手动改区（长按菜单/拖到页签）：记住，一键整理不覆盖。
+  Future<void> _moveEntryToAdultZone(SiteGridEntry entry, bool adult) async {
+    setState(() {
+      _layout.adultOverrides[entry.id] = adult;
+      _layout.manualIds.add(entry.id);
+    });
+    await _saveLayout();
+    _snackHere('「${entry.name}」已移到${adult ? '成人区' : '普通影视区'}');
+  }
+
+  /// 一键整理分类：自动归区、去重同名、失效标记，出清单。
+  Future<void> _organize() async {
+    final result = siteGridOrganize(
+      layout: _layout,
+      entries: [
+        for (final entry in _visibleEntries)
+          (
+            id: entry.id,
+            name: entry.name,
+            groupIsAdult: _groupIsAdult(entry.group),
+          ),
+      ],
+      isDead: (id) => SiteDetectResults.instance.isDead(id),
+    );
+    await _saveLayout();
+    if (!mounted) return;
+    setState(() {});
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => XpAlertDialog(
+        key: const ValueKey('site-grid-organize-result'),
+        title: const Text(
+          '一键整理完成',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        ),
+        content: Text(result.summaryText, style: const TextStyle(fontSize: 14)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 卸载进回收站（软删）：列表消失，可恢复；清空回收站才真删。
+  Future<void> _recycleEntries(
+    List<SiteGridEntry> targets,
+    String origin,
+  ) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await SiteRecycleBin.instance.addAll([
+      for (final entry in targets)
+        SiteRecycleEntry(
+          id: entry.id,
+          name: entry.name,
+          zone: entry.zone.name,
+          group: entry.group.name,
+          origin: origin,
+          deletedAtMs: now,
+        ),
+    ]);
+    if (!mounted) return;
+    setState(() {});
+    _snackHere(
+      targets.length == 1
+          ? '「${targets.first.name}」已移入回收站，可恢复'
+          : '${targets.length} 个站已移入回收站，可恢复',
+    );
+  }
+
+  /// 点回收站弹窗口：列表逐个恢复/全部恢复/清空（确认后真删）。
+  Future<void> _showRecycleBin() async {
+    await SiteRecycleBin.instance.load();
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) {
+          final recycled = SiteRecycleBin.instance.entries.value;
+          return XpDialogShell(
+            key: const ValueKey('site-recycle-bin-dialog'),
+            title: '回收站（${recycled.length}）',
+            maxWidth: 520,
+            contentColor: moyiSheetFillNow,
+            onMinimize: () => minimizeCurrentDialog(
+              dialogContext,
+              id: 'site-recycle-bin',
+              title: '回收站',
+              labelBuilder: () => '回收站（${SiteRecycleBin.instance.count}）',
+              restoreBuilder: (_) =>
+                  _RecycleBinRestoreHost(onRestore: _showRecycleBin),
+            ),
+            onClose: () => Navigator.of(dialogContext).maybePop(),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 520),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '恢复后回原区原顺序；清空回收站确认后真删，不可恢复。',
+                      style: TextStyle(fontSize: 12, color: moyiMutedOnDark),
+                    ),
+                    const SizedBox(height: 10),
+                    if (recycled.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 24),
+                        child: Text(
+                          '回收站是空的',
+                          style: TextStyle(color: moyiMutedOnDark),
+                        ),
+                      )
+                    else
+                      Flexible(
+                        child: ListView.builder(
+                          shrinkWrap: true,
+                          itemCount: recycled.length,
+                          itemBuilder: (context, index) {
+                            final entry = recycled[index];
+                            return ListTile(
+                              key: ValueKey('site-recycle-row-${entry.id}'),
+                              dense: true,
+                              title: Text(
+                                entry.name,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 14,
+                                ),
+                              ),
+                              subtitle: Text(
+                                entry.origin,
+                                style: TextStyle(
+                                  color: moyiMutedOnDark,
+                                  fontSize: 11,
+                                ),
+                              ),
+                              trailing: TextButton(
+                                key: ValueKey(
+                                  'site-recycle-restore-${entry.id}',
+                                ),
+                                onPressed: () async {
+                                  await SiteRecycleBin.instance.restore([
+                                    entry.id,
+                                  ]);
+                                  setDialogState(() {});
+                                  if (mounted) setState(() {});
+                                },
+                                child: const Text('恢复'),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        TextButton(
+                          key: const ValueKey('site-recycle-restore-all'),
+                          onPressed: recycled.isEmpty
+                              ? null
+                              : () async {
+                                  await SiteRecycleBin.instance.restore([
+                                    for (final entry in recycled) entry.id,
+                                  ]);
+                                  setDialogState(() {});
+                                  if (mounted) setState(() {});
+                                },
+                          child: const Text('全部恢复'),
+                        ),
+                        const Spacer(),
+                        TextButton(
+                          key: const ValueKey('site-recycle-clear'),
+                          onPressed: recycled.isEmpty
+                              ? null
+                              : () async {
+                                  final cleared = await _clearRecycleBin(
+                                    dialogContext,
+                                  );
+                                  if (cleared) {
+                                    setDialogState(() {});
+                                    if (mounted) setState(() {});
+                                  }
+                                },
+                          child: Text(
+                            '清空回收站',
+                            style: TextStyle(color: XpPalette.destructiveInk),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => Navigator.of(dialogContext).pop(),
+                          child: const Text('关闭'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  /// 清空回收站：确认后逐个真删，失败的留在回收站如实报。
+  Future<bool> _clearRecycleBin(BuildContext dialogContext) async {
+    final recycled = SiteRecycleBin.instance.entries.value;
+    final confirmed = await showDialog<bool>(
+      context: dialogContext,
+      builder: (confirmContext) => XpAlertDialog(
+        key: const ValueKey('site-recycle-clear-confirm'),
+        title: const Text(
+          '清空回收站',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+        ),
+        content: Text(
+          '将真删回收站里 ${recycled.length} 个站（导入站删登记与文件、'
+          '内置站删模块、海阔站删规则），不可恢复。确定清空吗？',
+          style: const TextStyle(fontSize: 14),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(confirmContext, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            key: const ValueKey('site-recycle-clear-ok'),
+            onPressed: () => Navigator.pop(confirmContext, true),
+            child: Text(
+              '真删清空',
+              style: TextStyle(color: XpPalette.destructiveInk),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return false;
+    final doneIds = <String>[];
+    var failed = 0;
+    for (final recycledEntry in recycled) {
+      final entry = (
+        id: recycledEntry.id,
+        name: recycledEntry.name,
+        zone: SiteGridZone.values.firstWhere(
+          (zone) => zone.name == recycledEntry.zone,
+          orElse: () => SiteGridZone.import,
+        ),
+        group: SiteGridGroup.values.firstWhere(
+          (group) => group.name == recycledEntry.group,
+          orElse: () => SiteGridGroup.video,
+        ),
+      );
+      try {
+        bool done;
+        if (isHikerSiteId(entry.id) && widget.onUninstallHiker != null) {
+          done = await widget.onUninstallHiker!(entry);
+        } else if (widget.onDeleteSite != null &&
+            entry.zone != SiteGridZone.plugin) {
+          done = await widget.onDeleteSite!(entry);
+        } else {
+          done = await deleteSiteGridEntry(entry);
+        }
+        if (done) {
+          doneIds.add(entry.id);
+        } else {
+          failed++;
+        }
+      } catch (_) {
+        failed++;
+      }
+    }
+    await SiteRecycleBin.instance.clearRecords(doneIds);
+    if (mounted) {
+      setState(() {
+        _entries.removeWhere((entry) => doneIds.contains(entry.id));
+      });
+      _snackHere(
+        failed == 0
+            ? '回收站已清空，真删 ${doneIds.length} 个站'
+            : '真删 ${doneIds.length} 个，$failed 个没删成留在回收站',
+      );
+    }
+    return true;
+  }
+
+  /// 编辑态拖动换位（自动补位）：当前显示顺序里把拖动站挪到
+  /// 目标站位置，松手落位保存全局顺序。
+  void _reorderVisible(
+    List<SiteGridEntry> visible,
+    String draggedId,
+    String targetId,
+  ) {
+    if (draggedId == targetId) return;
+    final ids = [for (final entry in visible) entry.id];
+    final from = ids.indexOf(draggedId);
+    final to = ids.indexOf(targetId);
+    if (from < 0 || to < 0) return;
+    ids.removeAt(from);
+    ids.insert(to, draggedId);
+    setState(() => _layout.applyZoneOrder(ids));
+  }
+
+  Future<void> _persistOrder() => _saveLayout();
+
   /// 定位目标：显式 focusSiteId 优先，否则用「当前选中的站」。
   ///
   /// 2026-12-08 用户令：站点列表**每次打开**都要自动跳到选中站的位置，
@@ -364,8 +734,9 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
   SiteGridZone get _currentZone => _zones[_zoneIndex];
 
   List<SiteGridEntry> _zoneEntries(int zone) => [
-    for (final entry in _entries)
-      if (entry.zone == _zones[zone]) entry,
+    for (final entry in _visibleEntries)
+      if (entry.zone == _zones[zone] && _isAdultEntry(entry) == _adultZone)
+        entry,
   ];
 
   int _zoneEntryCount(int zone) => _zoneEntries(zone).length;
@@ -389,6 +760,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     // 站卡上的「失效」角标与「有效置顶」排序立刻生效；检测过程中
     // 每站落一条就 revision+1，这里跟着重画。
     unawaited(SiteDetectResults.instance.load());
+    unawaited(_loadLayoutAndRecycle());
     SiteHealthStore.instance.revision.addListener(_onHealthChanged);
     SiteHealthPrefs.instance.pickerSort.addListener(_onHealthChanged);
     SiteDetectResults.instance.revision.addListener(_onHealthChanged);
@@ -626,8 +998,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
   /// 的执行入口；成了就把该行从列表摘掉。插件站不走这里——弹窗
   /// 插件区只留显示，卸载在「我的 → 插件管理」页（见 _canDelete）。
   Future<void> _confirmDelete(SiteGridEntry entry) async {
-    final handler = widget.onDeleteSite;
-    if (handler == null) return;
+    if (widget.onDeleteSite == null) return;
     final isImport = entry.zone == SiteGridZone.import;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -638,10 +1009,8 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         ),
         content: Text(
-          isImport
-              ? '确定删除「${entry.name}」吗？删除后从站点列表移除；Python 导入站同时删除本地文件副本。操作不可恢复。'
-              : '「${entry.name}」会从站点列表卸载，模块文件一并删除（真删）。'
-                    '随时可在「站源管理 → 内置站点模块」里装回，或从外部导入。',
+          '「${entry.name}」会移入回收站，从站点列表消失；'
+          '在回收站可恢复回原位置，清空回收站才真删。',
           style: const TextStyle(fontSize: 14),
         ),
         actions: [
@@ -664,11 +1033,9 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    final done = await handler(entry);
-    if (!mounted || !done) return;
-    setState(() {
-      _entries.removeWhere((item) => item.id == entry.id);
-    });
+    // 长按卸载进回收站（软删可恢复），清空回收站才真删；
+    // handler 保留给清空时真删用。
+    await _recycleEntries([entry], '长按卸载');
   }
 
   /// 插件站永不挂长按（管理只留「我的 → 插件管理」一处）；其余站
@@ -688,9 +1055,6 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
   /// 非内置区条目的长按菜单：爬取数据（调用方给了回调时）、
   /// 海阔站的分享/导出/卸载、导入站的删除。内置区长按仍是原来的
   /// 隐藏确认，行为不变。
-  bool _canSiteMenu(SiteGridEntry entry) =>
-      _canHikerMenu(entry) ||
-      (widget.onCrawlSite != null && entry.zone != SiteGridZone.builtin);
 
   /// 单个站长按菜单：爬取数据 / 分享 / 导出规则 / 卸载 / 删除。
   Future<void> _showSiteMenu(SiteGridEntry entry) async {
@@ -750,6 +1114,19 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                 ),
                 onTap: () => Navigator.pop(menuContext, 'export'),
               ),
+            ListTile(
+              key: const ValueKey('site-grid-site-move-zone'),
+              leading: Icon(Icons.swap_horiz, color: XpPalette.iconAccent),
+              title: Text(
+                _isAdultEntry(entry) ? '移到普通影视区' : '移到成人区',
+                style: const TextStyle(fontSize: 15),
+              ),
+              subtitle: const Text(
+                '手动改区记住，一键整理不覆盖',
+                style: TextStyle(fontSize: 12),
+              ),
+              onTap: () => Navigator.pop(menuContext, 'move-zone'),
+            ),
             if (!hikerMenu && _canDelete(entry))
               ListTile(
                 key: const ValueKey('site-grid-site-delete'),
@@ -759,14 +1136,9 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                       : Icons.visibility_off_outlined,
                   color: XpPalette.destructiveInk,
                 ),
-                title: Text(
-                  entry.zone == SiteGridZone.import ? '删除' : '隐藏',
-                  style: const TextStyle(fontSize: 15),
-                ),
+                title: Text('卸载到回收站', style: const TextStyle(fontSize: 15)),
                 subtitle: Text(
-                  entry.zone == SiteGridZone.import
-                      ? '从站点列表移除这个导入站'
-                      : '从列表藏起来，站不删',
+                  '移入回收站，可恢复；清空回收站才真删',
                   style: const TextStyle(fontSize: 12),
                 ),
                 onTap: () => Navigator.pop(menuContext, 'delete'),
@@ -780,7 +1152,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                 ),
                 title: const Text('卸载', style: TextStyle(fontSize: 15)),
                 subtitle: const Text(
-                  '从站点列表移除，规则一并删除',
+                  '移入回收站，可恢复；清空才真删',
                   style: TextStyle(fontSize: 12),
                 ),
                 onTap: () => Navigator.pop(menuContext, 'uninstall'),
@@ -803,6 +1175,8 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
       // 先关掉选择站点弹窗，爬取窗口在干净的上层开。
       Navigator.of(context).pop();
       await handler(entry);
+    } else if (action == 'move-zone') {
+      await _moveEntryToAdultZone(entry, !_isAdultEntry(entry));
     } else if (action == 'delete') {
       await _confirmDelete(entry);
     } else if (action == 'share') {
@@ -881,8 +1255,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
   /// 为当前站，弹窗关闭后由调用方的现行回落逻辑处理（与删导入
   /// 站同路：picked 为空时回落校正）。
   Future<void> _confirmUninstallHiker(SiteGridEntry entry) async {
-    final handler = widget.onUninstallHiker;
-    if (handler == null) return;
+    if (widget.onUninstallHiker == null) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (confirmContext) => XpAlertDialog(
@@ -892,7 +1265,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         ),
         content: Text(
-          '确定卸载「${entry.name}」吗？卸载后从站点列表移除，规则一并删除。操作不可恢复。',
+          '「${entry.name}」会移入回收站，从站点列表消失；可恢复，清空回收站才真删规则。',
           style: const TextStyle(fontSize: 14),
         ),
         actions: [
@@ -913,12 +1286,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    final done = await handler(entry);
-    if (!mounted || !done) return;
-    setState(() {
-      _entries.removeWhere((item) => item.id == entry.id);
-    });
-    _snackHere('已卸载「${entry.name}」');
+    await _recycleEntries([entry], '长按卸载');
   }
 
   /// 批量模式下能勾的条目：导入站走真删除、海阔站走真卸载、内置站只
@@ -999,34 +1367,17 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
       _exitBatchMode();
       return;
     }
-    final hiker = <SiteGridEntry>[];
-    final registry = <SiteGridEntry>[];
-    final hidden = <SiteGridEntry>[];
-    for (final entry in targets) {
-      if (isHikerSiteId(entry.id) && widget.onUninstallHiker != null) {
-        hiker.add(entry);
-      } else if (entry.zone == SiteGridZone.builtin) {
-        hidden.add(entry);
-      } else {
-        registry.add(entry);
-      }
-    }
-    final parts = <String>[
-      if (registry.isNotEmpty) '删除 ${registry.length} 个导入站',
-      if (hiker.isNotEmpty) '卸载 ${hiker.length} 个海阔站',
-      if (hidden.isNotEmpty) '卸载 ${hidden.length} 个内置站（可在「站源管理」装回）',
-    ];
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (confirmContext) => XpAlertDialog(
         key: const ValueKey('site-grid-batch-confirm'),
         title: const Text(
-          '批量删除站点',
+          '批量卸载到回收站',
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
         ),
         content: Text(
-          '将${parts.join('，')}。'
-          '\n删除／卸载后从站点列表移除，导入的 Python 脚本和本地文件一并清理；操作不可恢复。',
+          '将 ${targets.length} 个站移入回收站，从站点列表消失；'
+          '在回收站可逐个/全部恢复，清空回收站才真删。',
           style: const TextStyle(fontSize: 14),
         ),
         actions: [
@@ -1039,7 +1390,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
             key: const ValueKey('site-grid-batch-confirm-ok'),
             onPressed: () => Navigator.pop(confirmContext, true),
             child: Text(
-              '删除',
+              '移入回收站',
               style: TextStyle(color: XpPalette.destructiveInk),
             ),
           ),
@@ -1048,40 +1399,13 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     );
     if (confirmed != true || !mounted) return;
     setState(() => _batchBusy = true);
-    var handled = 0;
-    try {
-      if (hiker.isNotEmpty) {
-        handled += await uninstallHikerSites([
-          for (final entry in hiker) entry.id,
-        ]);
-      }
-      if (registry.isNotEmpty) {
-        handled += await SourceRegistry.instance.removeCustomBatch([
-          for (final entry in registry) entry.id,
-        ]);
-      }
-      for (final entry in hidden) {
-        await SourceRegistry.instance.setBuiltinEnabled(
-          adultSiteIdForUnifiedId(entry.id),
-          false,
-        );
-        handled++;
-      }
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _batchBusy = false);
-      _snackHere('删除时出了点问题，重试一次或去「站源管理」逐条删');
-      return;
-    }
+    await _recycleEntries(targets, '批量卸载');
     if (!mounted) return;
-    final goneIds = {for (final entry in targets) entry.id};
     setState(() {
-      _entries.removeWhere((entry) => goneIds.contains(entry.id));
       _batchSelected.clear();
       _batchMode = false;
       _batchBusy = false;
     });
-    _snackHere(handled == 0 ? '没有可删除的站点' : '已删除／卸载 $handled 个站点');
   }
 
   void _snackHere(String text) {
@@ -1094,10 +1418,10 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
   Widget build(BuildContext context) {
     final selectedColor = moyiCyan;
     final searching = _query.isNotEmpty;
-    // 搜索只过滤活动区内的站，不跨区拉别的区的站进来。
+    // 搜索跨成人/普通两区与来源区（2026-12-12 用户令）。
     final zoneEntries = _zoneEntries(_zoneIndex);
     final filtered = searching
-        ? zoneEntries
+        ? _visibleEntries
               .where((entry) => entry.name.toLowerCase().contains(_query))
               .toList()
         : zoneEntries;
@@ -1152,10 +1476,13 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                   ),
                   if (!_batchMode) ...[
                     const SizedBox(width: 8),
-                    Text(
-                      '共 ${_entries.length} 站',
-                      key: const ValueKey('site-grid-count'),
-                      style: TextStyle(fontSize: 12, color: moyiMutedOnDark),
+                    Flexible(
+                      child: Text(
+                        '共 ${_visibleEntries.length} 站',
+                        key: const ValueKey('site-grid-count'),
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: moyiMutedOnDark),
+                      ),
                     ),
                   ],
                   const Spacer(),
@@ -1165,6 +1492,50 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                       onPressed: _batchBusy ? null : _toggleSelectAllVisible,
                       style: TextButton.styleFrom(foregroundColor: moyiCyan),
                       child: Text(_batchAllVisibleSelected ? '取消全选' : '全选'),
+                    ),
+                  if (!_batchMode)
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 34,
+                        minHeight: 34,
+                      ),
+                      key: const ValueKey('site-grid-organize'),
+                      tooltip: '一键整理分类',
+                      icon: Icon(Icons.auto_fix_high, color: moyiCyan),
+                      onPressed: _organize,
+                    ),
+                  if (!_batchMode)
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 34,
+                        minHeight: 34,
+                      ),
+                      key: const ValueKey('site-grid-recycle-bin'),
+                      tooltip: '回收站（${SiteRecycleBin.instance.count}）',
+                      icon: Badge(
+                        isLabelVisible: SiteRecycleBin.instance.count > 0,
+                        label: Text('${SiteRecycleBin.instance.count}'),
+                        child: Icon(Icons.delete_outline, color: moyiCyan),
+                      ),
+                      onPressed: _showRecycleBin,
+                    ),
+                  if (!_batchMode)
+                    TextButton(
+                      key: const ValueKey('site-grid-edit-toggle'),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        minimumSize: const Size(40, 34),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      onPressed: () => setState(() => _editMode = !_editMode),
+                      child: Text(
+                        _editMode ? '完成' : '编辑',
+                        style: TextStyle(color: moyiCyan),
+                      ),
                     ),
                   if (!_batchMode && widget.onDeleteSite != null)
                     IconButton(
@@ -1232,10 +1603,14 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
               ] else if (widget.onDeleteSite != null) ...[
                 const SizedBox(height: 8),
                 Text(
-                  '长按站点可删除或隐藏，右上角可批量管理',
+                  _editMode
+                      ? '拖动排序自动补位，拖到成人/普通页签改区，点左上角角标卸载到回收站，点「完成」退出'
+                      : '长按站点进编辑态可拖动排序/卸载，右上角可批量管理',
                   style: TextStyle(fontSize: 12, color: moyiMutedOnDark),
                 ),
               ],
+              const SizedBox(height: 8),
+              _adultZoneTabs(),
               const SizedBox(height: 8),
               _zoneTabs(),
               const SizedBox(height: 8),
@@ -1266,7 +1641,9 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                     ),
                     child: KeyedSubtree(
                       key: ValueKey('site-grid-zone-$_zoneIndex'),
-                      child: _currentZone == SiteGridZone.plugin
+                      child: _editMode && !searching && !_batchMode
+                          ? _editGrid(filtered, selectedColor)
+                          : _currentZone == SiteGridZone.plugin
                           ? _pluginZoneBody(
                               filtered,
                               visibleGroups,
@@ -1349,6 +1726,146 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
             label: Text(_batchBusy ? '处理中…' : '删除／卸载'),
           ),
         ],
+      ),
+    );
+  }
+
+  /// 成人区 / 普通影视区页签（带计数，拖站到页签可跨区改归属）。
+  Widget _adultZoneTabs() {
+    Widget tab(bool adult, String label, String key) {
+      final selected = _adultZone == adult;
+      final count = _adultCount(adult);
+      return Expanded(
+        child: DragTarget<SiteGridEntry>(
+          onWillAcceptWithDetails: (details) =>
+              _isAdultEntry(details.data) != adult,
+          onAcceptWithDetails: (details) =>
+              _moveEntryToAdultZone(details.data, adult),
+          builder: (context, candidate, rejected) => InkWell(
+            key: ValueKey(key),
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => setState(() => _adultZone = adult),
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              decoration: BoxDecoration(
+                color: candidate.isNotEmpty
+                    ? moyiCyan.withValues(alpha: 0.45)
+                    : selected
+                    ? moyiCyan
+                    : moyiDarkCardFill,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              alignment: Alignment.center,
+              child: Text(
+                '$label（$count）',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: selected ? Colors.white : moyiBodyOnDark,
+                  fontWeight: selected ? FontWeight.w600 : null,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        tab(false, '普通影视区', 'site-grid-adult-normal'),
+        const SizedBox(width: 8),
+        tab(true, '成人区', 'site-grid-adult-adult'),
+      ],
+    );
+  }
+
+  /// 站卡拖动包装：长按进编辑态并直接拖（苹果桌面同款），
+  /// 编辑态内按住即拖；拖过其他站自动换位补位，松手落位保存。
+  Widget _draggableTile(
+    SiteGridEntry entry,
+    Color selectedColor,
+    List<SiteGridEntry> siblings,
+  ) {
+    final tile = _tile(entry, selectedColor);
+    if (_batchMode || _query.isNotEmpty) return tile;
+    final target = DragTarget<SiteGridEntry>(
+      onWillAcceptWithDetails: (details) => details.data.id != entry.id,
+      onAcceptWithDetails: (_) {},
+      onMove: (details) => _reorderVisible(siblings, details.data.id, entry.id),
+      builder: (context, candidate, rejected) => tile,
+    );
+    final feedback = Material(
+      color: Colors.transparent,
+      child: Transform.scale(
+        scale: 1.08,
+        child: SizedBox(width: 120, child: _tile(entry, selectedColor)),
+      ),
+    );
+    final childWhenDragging = Opacity(opacity: 0.25, child: tile);
+    void started() => setState(() {
+      _editMode = true;
+    });
+    void ended() {
+      unawaited(_persistOrder());
+    }
+
+    if (!_editMode) {
+      // 长按先进编辑态（站卡 InkWell onLongPress），编辑态内拖动。
+      return tile;
+    }
+    if (_editMode) {
+      return Draggable<SiteGridEntry>(
+        data: entry,
+        feedback: feedback,
+        childWhenDragging: childWhenDragging,
+        onDragStarted: started,
+        onDragEnd: (_) => ended(),
+        child: target,
+      );
+    }
+    return target;
+  }
+
+  /// 编辑态扁平网格：AnimatedPositioned 让位补位动画。
+  Widget _editGrid(List<SiteGridEntry> filtered, Color selectedColor) {
+    final entries = _layout.sorted(filtered, (entry) => entry.id);
+    if (entries.isEmpty) {
+      return Center(
+        child: Text(
+          '这一区没有站点',
+          style: TextStyle(fontSize: 14, color: moyiMutedOnDark),
+        ),
+      );
+    }
+    return SingleChildScrollView(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final columns = width >= 500 ? 4 : 3;
+          const spacing = 8.0;
+          const runSpacing = 10.0;
+          final tileWidth = (width - spacing * (columns - 1)) / columns;
+          final extent = tileWidth * 9 / 16 + 42;
+          final rows = (entries.length + columns - 1) ~/ columns;
+          return SizedBox(
+            height: rows * extent + (rows - 1) * runSpacing + 12,
+            child: Stack(
+              children: [
+                for (var i = 0; i < entries.length; i++)
+                  AnimatedPositioned(
+                    key: ValueKey('site-grid-edit-pos-${entries[i].id}'),
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOut,
+                    left: (i % columns) * (tileWidth + spacing),
+                    top: (i ~/ columns) * (extent + runSpacing) + 6,
+                    width: tileWidth,
+                    height: extent,
+                    child: _draggableTile(entries[i], selectedColor, entries),
+                  ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }
@@ -1495,11 +2012,14 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
       final hasDetect = entries.any(
         (entry) => SiteDetectResults.instance.recordOf(entry.id) != null,
       );
-      if (!hasDetect) return healthSorted;
-      return stableDetectSort(
-        healthSorted,
-        (entry) => SiteDetectResults.instance.rankOf(entry.id),
-      );
+      final detectSorted = !hasDetect
+          ? healthSorted
+          : stableDetectSort(
+              healthSorted,
+              (entry) => SiteDetectResults.instance.rankOf(entry.id),
+            );
+      // 拖动排序（用户手动顺序）优先于健康/检测排序。
+      return _layout.sorted(detectSorted, (entry) => entry.id);
     }
 
     return [
@@ -1536,7 +2056,8 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                 mainAxisExtent: extent,
               ),
               itemCount: entries.length,
-              itemBuilder: (ctx, index) => _tile(entries[index], selectedColor),
+              itemBuilder: (ctx, index) =>
+                  _draggableTile(entries[index], selectedColor, entries),
             );
           },
         ),
@@ -1564,14 +2085,12 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
       key: ValueKey('site-grid-row-${entry.id}'),
       onTap: _batchMode
           ? (selectable && !_batchBusy ? () => _toggleBatchEntry(entry) : null)
-          : () => Navigator.pop(context, entry.id),
-      onLongPress: _batchMode
-          ? null
-          : _canSiteMenu(entry)
+          : _editMode
           ? () => _showSiteMenu(entry)
-          : _canDelete(entry)
-          ? () => _confirmDelete(entry)
-          : null,
+          : () => Navigator.pop(context, entry.id),
+      onLongPress: _batchMode || _editMode
+          ? null
+          : () => setState(() => _editMode = true),
       borderRadius: BorderRadius.circular(12),
       child: Container(
         decoration: BoxDecoration(
@@ -1616,7 +2135,7 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                       ),
                     ),
                   ),
-                  if (tier != null)
+                  if (tier != null && !_editMode)
                     Positioned(
                       top: 6,
                       left: 6,
@@ -1657,6 +2176,37 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
                             height: 1.3,
                             color: Colors.white,
                             fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (_editMode && !_batchMode)
+                    Positioned(
+                      top: 2,
+                      left: 2,
+                      child: GestureDetector(
+                        key: ValueKey('site-grid-uninstall-${entry.id}'),
+                        onTap: () {
+                          if (_canHikerMenu(entry)) {
+                            unawaited(_confirmUninstallHiker(entry));
+                          } else if (_canDelete(entry)) {
+                            unawaited(_confirmDelete(entry));
+                          } else {
+                            _snackHere('插件站卸载去「我的 → 插件管理」');
+                          }
+                        },
+                        child: Container(
+                          width: 22,
+                          height: 22,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFD64541),
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white, width: 1.5),
+                          ),
+                          child: const Icon(
+                            Icons.remove,
+                            size: 14,
+                            color: Colors.white,
                           ),
                         ),
                       ),
@@ -1715,11 +2265,14 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
         ),
       ),
     );
+    final wrapped = _editMode && !_batchMode
+        ? _SiteGridJiggle(child: tile)
+        : tile;
     // 定位目标站卡套一层 GlobalKey 壳，供首帧后 ensureVisible 滚动定位。
     if (entry.id == _focusTarget) {
-      return KeyedSubtree(key: _focusTileKey, child: tile);
+      return KeyedSubtree(key: _focusTileKey, child: wrapped);
     }
-    return tile;
+    return wrapped;
   }
 
   static Color _healthTierColor(SiteHealthTier tier) => switch (tier) {
@@ -1728,4 +2281,61 @@ class _SiteGridDialogState extends State<SiteGridDialog> {
     SiteHealthTier.bad => const Color(0xFFD64541),
     SiteHealthTier.unknown => const Color(0xFF9E9E9E),
   };
+}
+
+/// 回收站最小化恢复宿主：浮条点开先关自己，再重开回收站窗口。
+class _RecycleBinRestoreHost extends StatefulWidget {
+  const _RecycleBinRestoreHost({required this.onRestore});
+  final Future<void> Function() onRestore;
+  @override
+  State<_RecycleBinRestoreHost> createState() => _RecycleBinRestoreHostState();
+}
+
+class _RecycleBinRestoreHostState extends State<_RecycleBinRestoreHost> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      unawaited(widget.onRestore());
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
+}
+
+/// 编辑态图标抖动（苹果桌面同款小角度往复）。
+class _SiteGridJiggle extends StatefulWidget {
+  const _SiteGridJiggle({required this.child});
+  final Widget child;
+  @override
+  State<_SiteGridJiggle> createState() => _SiteGridJiggleState();
+}
+
+class _SiteGridJiggleState extends State<_SiteGridJiggle>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 140),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, child) => Transform.rotate(
+        angle: (_controller.value - 0.5) * 0.035,
+        child: child,
+      ),
+      child: widget.child,
+    );
+  }
 }

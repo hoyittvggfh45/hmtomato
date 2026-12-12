@@ -51,7 +51,8 @@ const int kFilmStripMaxConcurrent = 3;
 const double kFilmStripPreviewHeight = 196;
 
 /// 每张卡预览片段时长：播满回卷到头继续（预告式循环）。
-const Duration kFilmStripPreviewLoop = Duration(seconds: 10);
+/// 2026-12-12 用户令：预览前 10 秒加到 30 秒（不做预告片区）。
+const Duration kFilmStripPreviewLoop = Duration(seconds: 30);
 
 /// 单卡取流超时：超时保持海报，不报错、不重试轰炸（本轮只试一次）。
 /// 12 秒与各区取流预算对齐（演员库换线链总预算 8 秒、站点冷启详情

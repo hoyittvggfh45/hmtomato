@@ -56,13 +56,14 @@ typedef Pan115TaskDeleter = Future<bool> Function(Pan115OfflineTask task);
 /// 离线提交目标：按已登录网盘自动扩展（2026-12-12
 /// 用户令）：登入哪家出哪家档，档位行按本枚举顺序
 /// 自动排布不写死。额度各家分开记。
-enum PanOfflineTarget { pan115, pikpak, guangya }
+enum PanOfflineTarget { pan115, pikpak, guangya, telegram }
 
 extension PanOfflineTargetLabel on PanOfflineTarget {
   String get label => switch (this) {
     PanOfflineTarget.pan115 => '115',
     PanOfflineTarget.pikpak => 'PikPak',
     PanOfflineTarget.guangya => '光鸭',
+    PanOfflineTarget.telegram => 'TG',
   };
 }
 
@@ -196,12 +197,22 @@ class CloudPan115OfflinePage extends StatefulWidget {
     );
   }
 
+  /// TG 离线：Telegram 没有磁力离线下载概念，登入 TG 后档位
+  /// 照常出现（档位自动扩展口径），提交如实报错不假装成功。
+  static Future<Pan115SubmitResult> _defaultTelegramSubmit(String url) async {
+    throw CloudDriveException(
+      'Telegram 没有磁力离线下载，磁力无法提交到 TG；'
+      '可改交 115 / PikPak，或把文件发到自己收藏夹后在 TG网盘里浏览播放',
+    );
+  }
+
   static Future<Set<PanOfflineTarget>> _defaultLoadTargets() async {
     final store = await CloudDriveFactory.credentialStore();
     return {
       if (store.load('pan115') != null) PanOfflineTarget.pan115,
       if (store.load('pikpak') != null) PanOfflineTarget.pikpak,
       if (store.load('guangya') != null) PanOfflineTarget.guangya,
+      if (store.load('telegram') != null) PanOfflineTarget.telegram,
     };
   }
 
@@ -288,12 +299,15 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
       widget.pikpakSubmit ?? CloudPan115OfflinePage._defaultPikpakSubmit;
   Pan115MagnetSubmitter get _submitGuangya =>
       widget.guangyaSubmit ?? CloudPan115OfflinePage._defaultGuangyaSubmit;
+  Pan115MagnetSubmitter get _submitTelegram =>
+      CloudPan115OfflinePage._defaultTelegramSubmit;
 
   /// 提交分发：磁力批量与种子处理共用，按当前目标走
   /// 115 / PikPak（额度分开记，界面切换明示）。
   Future<Pan115SubmitResult> _submit(String url) => switch (_target) {
     PanOfflineTarget.pikpak => _submitPikpak(url),
     PanOfflineTarget.guangya => _submitGuangya(url),
+    PanOfflineTarget.telegram => _submitTelegram(url),
     PanOfflineTarget.pan115 => _submit115(url),
   };
 
@@ -441,9 +455,7 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
 
   Future<bool> _wasSubmitted(String url) async {
     try {
-      return await SubmittedOfflineLinks.contains(
-        offlineLinkFingerprint(url),
-      );
+      return await SubmittedOfflineLinks.contains(offlineLinkFingerprint(url));
     } catch (_) {
       return false;
     }
@@ -821,9 +833,7 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
                         onPressed: _submittingBatch || _importingTorrents
                             ? null
                             : () => unawaited(_importTorrents()),
-                        child: Text(
-                          _importingTorrents ? '导入中…' : '导入种子文件',
-                        ),
+                        child: Text(_importingTorrents ? '导入中…' : '导入种子文件'),
                       ),
                     ],
                   ),
@@ -900,7 +910,10 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
               key: const ValueKey('pan-offline-pikpak-note'),
               padding: EdgeInsets.only(top: 4, bottom: 12),
               child: Text(
-                _target == PanOfflineTarget.guangya
+                _target == PanOfflineTarget.telegram
+                    ? 'Telegram 没有磁力离线下载，磁力提交会如实报错；'
+                          '把文件发到自己收藏夹后，可在 TG网盘里浏览播放。'
+                    : _target == PanOfflineTarget.guangya
                     ? '光鸭开放平台暂未提供离线下载接口，磁力提交会如实报错；'
                           '在光鸭 App 内离线完成后，可在光鸭网盘里浏览播放。'
                     : 'PikPak 离线额度与 115 分开记；免费账号空间小，'
@@ -944,28 +957,28 @@ class _CloudPan115OfflinePageState extends State<CloudPan115OfflinePage> {
             ),
           if (!isPikpak)
             for (var i = 0; i < rows.length; i++)
-            Card(
-              key: ValueKey('pan115-offline-task-$i'),
-              margin: const EdgeInsets.only(bottom: 8),
-              child: ListTile(
-                title: Text(
-                  rows[i].name,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
+              Card(
+                key: ValueKey('pan115-offline-task-$i'),
+                margin: const EdgeInsets.only(bottom: 8),
+                child: ListTile(
+                  title: Text(
+                    rows[i].name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(pan115OfflineTaskStatusLabel(rows[i])),
+                  trailing: rows[i].failed
+                      ? Icon(
+                          Icons.error_outline,
+                          color: Theme.of(context).colorScheme.error,
+                        )
+                      : rows[i].done
+                      ? const Icon(Icons.play_circle_outline)
+                      : null,
+                  onTap: () => unawaited(_onTaskTap(rows[i])),
+                  onLongPress: () => unawaited(_onTaskLongPress(rows[i])),
                 ),
-                subtitle: Text(pan115OfflineTaskStatusLabel(rows[i])),
-                trailing: rows[i].failed
-                    ? Icon(
-                        Icons.error_outline,
-                        color: Theme.of(context).colorScheme.error,
-                      )
-                    : rows[i].done
-                    ? const Icon(Icons.play_circle_outline)
-                    : null,
-                onTap: () => unawaited(_onTaskTap(rows[i])),
-                onLongPress: () => unawaited(_onTaskLongPress(rows[i])),
               ),
-            ),
         ],
       ),
     );

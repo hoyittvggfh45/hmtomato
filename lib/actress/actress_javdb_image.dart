@@ -17,11 +17,15 @@ class ActressNetImage extends StatelessWidget {
     super.key,
     required this.url,
     this.fit = BoxFit.cover,
+    this.alignment = Alignment.center,
     this.onRetry,
   });
 
   final String url;
   final BoxFit fit;
+
+  /// 图在框内的对齐（详情背景 contain 完整显示时顶对齐）。
+  final Alignment alignment;
 
   /// 失败占位上的点按回调（海报位传重载，其余可不传）。
   final VoidCallback? onRetry;
@@ -30,11 +34,12 @@ class ActressNetImage extends StatelessWidget {
   Widget build(BuildContext context) {
     if (url.isEmpty) return const _ImagePlaceholder();
     if (javdbIsImageUrl(url)) {
-      return _JavdbDecodedImage(url: url, fit: fit, onRetry: onRetry);
+      return _JavdbDecodedImage(url: url, fit: fit, alignment: alignment, onRetry: onRetry);
     }
     return Image.network(
       url,
       fit: fit,
+      alignment: alignment,
       loadingBuilder: (context, child, progress) {
         if (progress == null) return child;
         return const _ImagePlaceholder(loading: true);
@@ -82,11 +87,13 @@ class _JavdbDecodedImage extends StatefulWidget {
   const _JavdbDecodedImage({
     required this.url,
     required this.fit,
+    this.alignment = Alignment.center,
     this.onRetry,
   });
 
   final String url;
   final BoxFit fit;
+  final Alignment alignment;
   final VoidCallback? onRetry;
 
   @override
@@ -158,6 +165,7 @@ class _JavdbDecodedImageState extends State<_JavdbDecodedImage> {
       return Image.memory(
         bytes,
         fit: widget.fit,
+        alignment: widget.alignment,
         errorBuilder: (context, error, stack) =>
             _ImagePlaceholder(onRetry: widget.onRetry),
       );

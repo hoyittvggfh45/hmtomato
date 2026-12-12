@@ -47,6 +47,8 @@ bool _isCloudShelfItem(MediaItem item) {
     'aliyun',
     'yun139',
     'pikpak',
+    'guangya',
+    'telegram',
   ]) {
     if (id.startsWith('$provider:')) return true;
   }
