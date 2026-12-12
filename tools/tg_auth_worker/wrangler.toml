@@ -3,26 +3,20 @@ main = "worker.js"
 compatibility_date = "2025-06-01"
 workers_dev = true
 
-# TG 群/频道鉴权 Worker（叠加层，只管内置源解锁；原鉴权 Worker
-# hongmeng-auth / hmauth.ystv.top 不动）。
-# 部署前必须：
-#   1. wrangler kv namespace create TG_AUTH，把 id 填到下面
-#   2. wrangler secret put BOT_TOKEN        机器人 Token（绝不进仓/进包）
-#   3. wrangler secret put SOURCE_KEY       内置源解密密钥（base64 32 字节）
-#   4. wrangler secret put SIGNING_KEY_JWK  凭证签名私钥 JWK（ECDSA P-256）
-#   5. wrangler secret put WEBHOOK_SECRET   webhook 校验串（自拟长随机串）
-#   6. 下面 CHAT_ID 改成皇帝频道 ID（现值 -1004456248152）
-# 部署后：
-#   curl "https://api.telegram.org/bot<TOKEN>/setWebhook" \
-#     -d url=https://hongmeng-tg-auth.<子域>.workers.dev/bot \
-#     -d secret_token=<WEBHOOK_SECRET>
-# 再把 Worker 地址与签名公钥 JWK 填进 App
-# （lib/auth/tg_group_auth.dart 的 kTgAuthServerUrl / kTgAuthPublicKeyJwk）
-# 重新构建，TG 鉴权才生效；未填时壳侧休眠、不锁任何人。
+# TG 频道鉴权 Worker（唯一鉴权；原 feed.txt/hmauth 签名鉴权已移除）。
+# 已部署：https://tgauth.ystv.top，机器人 @minsaav_bot 已是皇帝频道
+# -1004456248152 管理员，getChatMember 真验通。
+# 注意：CF 账户 Workers 免费额度满时接口回 429/1027，额度重置或
+# 升级付费后恢复；代码与部署配置不受影响。
+# secrets（绝不进仓）：BOT_TOKEN / SOURCE_KEY / SIGNING_KEY_JWK /
+# WEBHOOK_SECRET，均已在部署侧设置，改版部署不用重设。
 
 [vars]
 CHAT_ID = "-1004456248152"
+PANEL_URL = "https://tgauth.ystv.top/panel"
+RELEASE_REPO = "hoyittvggfh45/wanyuan-tongguan"
+# CHANNEL_URL = ""  # 频道公开链接，填了按钮面板「进频道」直达
 
 [[kv_namespaces]]
 binding = "TG_AUTH"
-id = "REPLACE_WITH_KV_NAMESPACE_ID"
+id = "b147cbf896114b77bb9e3db03e4d8011"

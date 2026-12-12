@@ -1,51 +1,90 @@
-# TG 群/频道鉴权 Worker
+# TG 频道鉴权 Worker
 
-叠加层：原鉴权（仓库 `auth/feed.txt` → CF `hmauth.ystv.top` → 24h 缓存）
-不动；本 Worker 只管内置源解锁——绑定 TG 号 ↔ 设备、查在群/频道、
-在群才下发内置源解密密钥，退群锁死。
+唯一鉴权（2026-12-12 用户连令定版）：原签名鉴权链（仓库
+`auth/feed.txt` 验签 → CF `hmauth.ystv.top` → 24h 缓存）已整项
+移除。用户私聊机器人 @minsaav_bot 要一次性注册 ID（在皇帝频道
+-1004456248152 内才发），回软件填 ID 绑定；未验证软件 2 分钟
+退出，退频道锁死。
 
-## 用户要做的事（一次性）
+已部署：`https://tgauth.ystv.top`，机器人已是频道管理员，
+`getChatMember` 真验通。**CF 账户 Workers 免费额度满时接口回
+429/1027**，额度重置或升级付费后恢复，代码照常部署。
 
-1. **建机器人**：私聊 @BotFather → `/newbot`，拿到 Token（只进 Worker
-   secret，绝不发进仓/包/聊天记录以外的地方）。
-2. **机器人拉进皇帝频道**（-1004456248152）：频道管理员把机器人加为
-   管理员（频道里查成员需要管理员权限；群里普通成员即可）。
-   `getChatMember` 对频道同样适用，订阅者 status=`member`。
-3. **给 CF token 部署**：需要带 Workers Scripts edit + KV edit 权限的
-   Cloudflare API token（现无此 token，部署卡在这里）。
-4. 部署命令（在有 token 的机器上）：
-   ```
-   cd tools/tg_auth_worker
-   wrangler kv namespace create TG_AUTH   # id 填回 wrangler.toml
-   wrangler secret put BOT_TOKEN
-   wrangler secret put SOURCE_KEY         # openssl rand -base64 32
-   wrangler secret put SIGNING_KEY_JWK    # 见下生成
-   wrangler secret put WEBHOOK_SECRET     # 自拟长随机串
-   wrangler deploy
-   curl "https://api.telegram.org/bot<TOKEN>/setWebhook" \
-     -d url=https://hongmeng-tg-auth.<子域>.workers.dev/bot \
-     -d secret_token=<WEBHOOK_SECRET>
-   ```
-   签名密钥对生成（私钥进 secret，公钥 JWK 填 App）：
-   ```
-   node -e "crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']).then(async p=>{console.log('私钥JWK',JSON.stringify(await crypto.subtle.exportKey('jwk',p.privateKey)));console.log('公钥JWK',JSON.stringify(await crypto.subtle.exportKey('jwk',p.publicKey)))})"
-   ```
-5. **填 App 三处常量后重新构建**：`lib/auth/tg_group_auth.dart` 的
-   `kTgAuthServerUrl`（Worker 地址）、`kTgAuthPublicKeyJwk`（公钥 JWK）、
-   `kTgAuthBotUsername`（机器人用户名）。未填时壳侧休眠、不锁任何人。
+## 机器人面板（按钮面板 + Mini App 并存）
 
-## 内置源真加密（真锁）
+- **按钮面板**：`/start` 欢迎语 + 内联按钮（要注册 ID / 查绑定
+  状态 / 打开鸿蒙视界面板 / 使用说明 / 进频道），callback_query
+  走 webhook。私聊任意消息也直接发注册 ID（查在频道后）。
+- **Mini App 面板**：Worker 托管 `GET /panel`（鸿蒙视界面板），
+  三页签——我的绑定（TG ID/频道关注/在群状态/鉴权状态/注册 ID/
+  绑定说明）、站点大厅（分区清单/接口状态/线路测速）、软件下载
+  （最新版动态读 GitHub Release，版本号与 SHA-256 同显）。
+  `initData` 在 Worker 侧 HMAC 验签防伪，BOT_TOKEN 只在 secret。
+- **软件下载动态口径**：Worker 调 GitHub API 读
+  `hoyittvggfh45/wanyuan-tongguan` 最新 Release（KV 缓存 10 分钟
+  防限流），不写死版本。以后每版照常发 Release（APK + .sha256），
+  面板自动变最新，用户在面板找下载；发布流程不用改面板。
 
-当前随包内置源仍是明文资产，壳侧是装载门（未解锁不装载内置模块）。
-要真锁：用 `encrypt_builtin.mjs` 把内置源清单加密成 `.bin` 随包，
-明文资产下线，壳侧 `TgGroupAuth.decryptBuiltinBlob` 用服务器下发的
-密钥解密——没密钥连清单都读不出来。切换时机须在 Worker 部署、机器人
-进频道之后，否则现用户全被锁。
+## 部署侧要执行（主批）
+
+改版部署后补两条 Bot API 设置（Token 只在部署侧，不进仓）：
+
+```bash
+# 1. 命令菜单 setMyCommands
+curl "https://api.telegram.org/bot<TOKEN>/setMyCommands" \
+  -H 'content-type: application/json' \
+  -d '{"commands":[
+    {"command":"start","description":"主菜单·要注册ID"},
+    {"command":"panel","description":"打开面板"},
+    {"command":"mydev","description":"我的设备"},
+    {"command":"status","description":"鉴权状态"},
+    {"command":"download","description":"软件下载"},
+    {"command":"help","description":"使用帮助"}]}'
+
+# 2. 菜单按钮打开 Mini App 面板 setChatMenuButton
+curl "https://api.telegram.org/bot<TOKEN>/setChatMenuButton" \
+  -H 'content-type: application/json' \
+  -d '{"menu_button":{"type":"web_app","text":"鸿蒙视界面板",
+       "web_app":{"url":"https://tgauth.ystv.top/panel"}}}'
+
+# webhook 若未设（已设则跳过）：secret_token 与 WEBHOOK_SECRET 一致
+curl "https://api.telegram.org/bot<TOKEN>/setWebhook" \
+  -d url=https://tgauth.ystv.top/bot \
+  -d secret_token=<WEBHOOK_SECRET>
+```
+
+部署：`cd tools/tg_auth_worker && wrangler deploy`（KV id 已填
+wrangler.toml；secrets 已在部署侧，改版不用重设）。
+
+## 接口
+
+| 接口 | 说明 |
+|---|---|
+| `POST /bind/claim` `{device_id, reg_id}` | 校验注册 ID → 绑 device↔tg → 回凭证+密钥 |
+| `POST /check` `{device_id}` | 查在频道续期凭证+密钥 |
+| `POST /bot` | Telegram webhook（消息 + callback_query） |
+| `GET /panel` | Mini App 面板页 |
+| `POST /api/panel` `{initData}` | 面板数据（验签后） |
+| `POST /api/reg` `{initData}` | 面板内要注册 ID |
+| `GET /api/ping` | 线路测速探针 |
+
+旧 `/bind/start` 发码 + `/bind/poll` 轮询已下线。
 
 ## 安全口径
 
-- 绑定码 8 位、一次性、10 分钟过期；webhook 带 secret 头校验。
-- 一号一设备：新绑顶旧绑，防账号共享给多人解锁。
-- 凭证 ECDSA P-256 签名、24h 过期、绑 device_id；断网宽限与原
-  鉴权链 24h 对齐，服务器明确回不在群立即锁。
-- Token/密钥/私钥只在 Worker secret，不进仓不进包。
+- 注册 ID 10 位、一次性、10 分钟过期、每人同时只留一个；
+  不在频道不发 ID，claim 时不在频道不消费 ID。
+- 一号一设备：新绑顶旧绑，防账号共享。
+- 凭证 ECDSA P-256 签名、24h 过期、绑 device_id、带密钥指纹
+  `key_fp` 与下发密钥对账；无有效凭证软件 2 分钟退出，断网不宽限。
+- initData HMAC 验签 + auth_date 24h 新鲜度；webhook secret 头校验。
+- Token/密钥/私钥只在 Worker secret，不进仓不进包；公钥进 App
+  （`lib/auth/tg_auth_config.dart`，同时参与核心三路派生）。
+
+## 内置源真加密（.bin）本批未切
+
+当前随包内置源仍是明文资产，壳侧是装载门 + 2 分钟退出硬门。
+接口 429 期间切 .bin 会让额度恢复前全员锁死（连已绑定用户也
+拿不到密钥解清单），故本批不切；额度恢复、真机验通 claim 全链
+后再切：用 `encrypt_builtin.mjs` 把内置源清单加密成 `.bin` 随包，
+明文资产下线，壳侧 `TgGroupAuth.decryptBuiltinBlob` 已备齐。

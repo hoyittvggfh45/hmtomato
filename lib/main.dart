@@ -1,7 +1,7 @@
 import 'services/shell_only.dart';
-import 'auth/auth_block_page.dart';
 import 'auth/auth_gate.dart';
 import 'auth/tg_group_auth.dart';
+import 'auth/tg_group_auth_page.dart';
 import 'services/audio_downloader.dart';
 import 'hiker/hiker_sites.dart';
 import 'widgets/desktop_app_frame.dart';
@@ -130,18 +130,18 @@ Future<void> main() async {
     } catch (_) {
       // 非安卓/通道不可用时静默退回默认。
     }
-    // 网络容灾（DoH）先装再跑鉴权门：鉴权帖拉取走 package:http，
-    // 此前 HttpOverrides 在鉴权之后才装，仓库/CF 在 DNS 污染网络下裸直连
-    // 必挂、部分用户整页「鉴权异常」。只调装配顺序，不改鉴权源与判定。
+    // 网络容灾（DoH）先装再跑鉴权：TG 鉴权请求走 package:http，
+    // HttpOverrides 先装，DNS 污染网络下才连得上鉴权服务器。
     try {
       await NetResiliencePreferences.instance.load();
       HttpOverrides.global = ResilientHttpOverrides();
     } catch (_) {
       // 容灾装配失败不挡鉴权门，拉取退回系统 DNS。
     }
-    // 启动第一步：鉴权门（包名自检 → 签名自检 → 仓库/CF 鉴权帖状态 → 解密核心）。
-    // 换包名/换签名/核心解不开 = 篡改，直接退出进程，不显示任何界面；
-    // 拉闸、鉴权源拉不到、断网无缓存 = 整页提示，不进主界面。
+    // 启动第一步：鉴权门（包名自检 → 自身签名自检 → 解密核心）。
+    // 原签名鉴权链（feed.txt/hmauth）已移除，只留 TG 频道鉴权；
+    // 换包名/换签名/改删 TG 鉴权常量 = 核心解不开，直接退出进程。
+    // TG 未验证不拦主界面，靠 2 分钟退出倒计时 + 内置源装载门。
     Future<void> bootAfterAuth() async {
       try {
         await _prepareRuntime();
@@ -156,25 +156,19 @@ Future<void> main() async {
     }
 
     final auth = await AuthGate.instance.enforce();
-    if (auth.verdict == AuthVerdict.tampered) {
+    if (!auth.allowed) {
       // killProcess 的返回类型是 Future<Never>：进程在这里就没了。
       await AuthGate.instance.killProcess();
     }
-    if (!auth.allowed) {
-      runApp(AuthBlockApp(
-        message: auth.message ?? '鉴权异常',
-        onRetry: () async {
-          final again = await AuthGate.instance.enforce();
-          if (again.verdict == AuthVerdict.tampered) {
-            await AuthGate.instance.killProcess();
-          }
-          if (!again.allowed) return again.message ?? '鉴权异常';
-          await bootAfterAuth();
-          return null;
-        },
-      ));
-      return;
-    }
+    // TG 鉴权 2 分钟退出门（用户令）：从启动起计时，未验证通过
+    // 2 分钟直接退出；验证通过自动取消。解锁后重装载内置源
+    // （启动时锁着没装的那份补上）。
+    TgGroupAuth.instance.onUnlocked = () {
+      unawaited(BuiltinSiteModules.load());
+    };
+    TgGroupAuth.instance.armExitDeadline(
+      onExpire: () => unawaited(AuthGate.instance.killProcess()),
+    );
     // 装配失败不许挡住界面：记一条错误后照常 runApp，各页面自行退化。
     await bootAfterAuth();
   }, (error, stack) => AppLog.e('zone', '未捕获异步异常', error: error, stack: stack));
@@ -276,9 +270,9 @@ Future<void> _initializeLocalData() async {
   // 必须在读站表前定模式，否则首帧会把摘除站露出来。
   await BuiltinCoreMode.load();
   await ActressModuleGate.load();
-  // TG 群/频道鉴权叠加层（2026-12-12 用户令）：原鉴权链不动，本层只管
-  // 内置源解锁。未配置服务器时休眠不锁；配置后未绑定/不在频道则内置
-  // 模块不装载，其余功能照常。断网吃 24h 凭证宽限（与原链对齐）。
+  // TG 频道鉴权（唯一鉴权）：缓存凭证有效直接解锁免退出；无有效
+  // 凭证未绑定/锁定，内置模块不装载，2 分钟倒计时已在 main 武装，
+  // 断网不宽限。
   await TgGroupAuth.instance.ensureStartupState();
   await BuiltinSiteModules.load();
 
@@ -668,9 +662,28 @@ class _FqAppState extends State<FqApp> {
                   locale: const Locale('zh', 'CN'),
                   supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
                   localizationsDelegates: GlobalMaterialLocalizations.delegates,
-                  home: AppBootstrap(
-                    backendStarter: BackendService.instance.start,
-                    child: const RootShell(),
+                  // TG 鉴权首启门（用户令「安装后第一弹窗输入 ID」）：
+                  // 未验证通过时全屏验证页（找机器人要注册 ID 说明+
+                  // 输入框+2 分钟倒计时）盖住主界面，验证通过才进；
+                  // 已绑定且凭证有效启动直进。运行时凭证失效同样
+                  // 回到验证页。主界面保持挂载在下层，解锁不重初始化。
+                  home: ValueListenableBuilder<TgAuthState>(
+                    valueListenable: TgGroupAuth.instance.state,
+                    builder: (context, tgState, _) {
+                      final tgLocked = TgGroupAuth.instance.enforced &&
+                          (tgState == TgAuthState.unbound ||
+                              tgState == TgAuthState.locked);
+                      return Stack(
+                        children: [
+                          AppBootstrap(
+                            backendStarter: BackendService.instance.start,
+                            child: const RootShell(),
+                          ),
+                          if (tgLocked)
+                            const Positioned.fill(child: TgGroupAuthPage()),
+                        ],
+                      );
+                    },
                   ),
                 );
               },

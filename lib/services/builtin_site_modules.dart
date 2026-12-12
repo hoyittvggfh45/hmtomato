@@ -240,9 +240,13 @@ class BuiltinSiteModules {
   /// 装载：刷新随包快照 → 读墓碑 → 播种新站/清墓碑残留 → 扫磁盘建表。
   /// 可重复调用。
   static Future<void> load() async {
-    // TG 群/频道鉴权叠加层：未绑定/不在频道时内置源锁定，不装载
-    // 内置模块（其余功能照常）；未配置服务器时休眠、不锁。
-    if (TgGroupAuth.instance.builtinLocked) {
+    // TG 频道鉴权装载门（运行时触发点）：每次装载重新验凭证全套，
+    // 且运行时密钥须能三路派生（下发密钥+核心 boot+TG 公钥指纹）。
+    // 未验证/派生断裂 → 内置模块不装载；空壳/桌面休眠不锁。
+    final tgAuth = TgGroupAuth.instance;
+    if (tgAuth.enforced &&
+        (!await tgAuth.guardRuntime('builtin') ||
+            tgAuth.runtimeKey() == null)) {
       _byId.clear();
       _bundled.clear();
       _loaded = true;

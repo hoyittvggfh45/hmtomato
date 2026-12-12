@@ -9,6 +9,7 @@ import 'audio_preferences.dart';
 import 'loopback_preheat.dart';
 import 'player_preferences.dart';
 import 'player_tracks.dart';
+import '../auth/tg_group_auth.dart';
 
 // create 的签名里带 ExternalSubtitle（A8 外挂字幕），随本文件一并
 // 导出，免得每个调用/假实现文件都得再引一遍 player_tracks。
@@ -528,7 +529,15 @@ class NativePlayer {
     }
   }
 
-  Future<void> play() => _setPlayWhenReady(true);
+  Future<void> play() {
+    // TG 鉴权运行时触发点：每次正式播放重新验凭证（预览不触发）。
+    // 凭证失效 → 锁内置源 + 2 分钟倒计时；不挡本次播放起播，
+    // 已验证用户零感知。
+    if (!preview) {
+      unawaited(TgGroupAuth.instance.guardRuntime('playback'));
+    }
+    return _setPlayWhenReady(true);
+  }
   Future<void> pause() => _setPlayWhenReady(false);
 
   Future<void> _setPlayWhenReady(bool value) async {
