@@ -41,6 +41,7 @@ import 'cached_books_page.dart';
 import 'cached_dramas_page.dart';
 import 'content_filter_page.dart';
 import 'hongguo_device_page.dart';
+import '../auth/tg_group_auth_page.dart';
 import 'hongguo_login_page.dart';
 import 'hongguo_route_status_page.dart';
 import 'library_backup_page.dart';
@@ -192,6 +193,15 @@ class SettingsPage extends StatelessWidget {
             onTap: (context, _) => Navigator.push(
               context,
               MaterialPageRoute(builder: (_) => const HongguoLoginPage()),
+            ),
+          ),
+          SettingsItem(
+            icon: LucideIcons.shield_check,
+            title: 'TG 频道鉴权',
+            subtitle: '绑定 TG 号，在频道解锁内置源',
+            onTap: (context, _) => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const TgGroupAuthPage()),
             ),
           ),
           SettingsItem(

@@ -1,6 +1,7 @@
 import 'services/shell_only.dart';
 import 'auth/auth_block_page.dart';
 import 'auth/auth_gate.dart';
+import 'auth/tg_group_auth.dart';
 import 'services/audio_downloader.dart';
 import 'hiker/hiker_sites.dart';
 import 'widgets/desktop_app_frame.dart';
@@ -275,6 +276,10 @@ Future<void> _initializeLocalData() async {
   // 必须在读站表前定模式，否则首帧会把摘除站露出来。
   await BuiltinCoreMode.load();
   await ActressModuleGate.load();
+  // TG 群/频道鉴权叠加层（2026-12-12 用户令）：原鉴权链不动，本层只管
+  // 内置源解锁。未配置服务器时休眠不锁；配置后未绑定/不在频道则内置
+  // 模块不装载，其余功能照常。断网吃 24h 凭证宽限（与原链对齐）。
+  await TgGroupAuth.instance.ensureStartupState();
   await BuiltinSiteModules.load();
 
   await Future.wait<void>([

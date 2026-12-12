@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../auth/tg_group_auth.dart';
 import 'app_log.dart';
 
 /// 内置站点模块层（2026-12-07 用户令，2026-12-08 改「真删」）：
@@ -239,6 +240,15 @@ class BuiltinSiteModules {
   /// 装载：刷新随包快照 → 读墓碑 → 播种新站/清墓碑残留 → 扫磁盘建表。
   /// 可重复调用。
   static Future<void> load() async {
+    // TG 群/频道鉴权叠加层：未绑定/不在频道时内置源锁定，不装载
+    // 内置模块（其余功能照常）；未配置服务器时休眠、不锁。
+    if (TgGroupAuth.instance.builtinLocked) {
+      _byId.clear();
+      _bundled.clear();
+      _loaded = true;
+      revision.value++;
+      return;
+    }
     _memoryMode = false;
     try {
       final dir = await storeDir();
